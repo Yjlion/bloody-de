@@ -17,7 +17,9 @@ pub struct Settings {
     pub wallpaper_color: u32 = 0x243b55
     /// XKB layouts such as `us` or `de(neo)`, in switching order.
     pub layouts: Vec<str> = ["us"]
-    pub layout_options: str = "grp:alt_shift_toggle"
+    /// Which of them is in use.
+    pub layout: u64 = 0
+    pub layout_options: str = ""
     /// Open the on-screen keyboard when a text field is focused.
     pub osk_auto: bool = false
     pub osk_size: f64 = 1.0
@@ -28,6 +30,9 @@ pub struct Settings {
     pub screen_reader: bool = false
     pub show_hidden: bool = false
 }
+
+/// The fit's name in the settings file.
+pub fn fit_name(f: Fit) -> str { match f { .Fill => "fill", .Contain => "contain", .Center => "center", .Tile => "tile", .Stretch => "stretch" } }
 
 pub fn user_file() -> str needs { std.sys.Env } { "${xdg.config_home()}/bloody-de/settings.toml" }
 
@@ -85,6 +90,8 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
         for item in list { if item is .Str { v } && valid_layout(v) { found.push(v.clone()) } }
         if found.len() > 0 { s.layouts = found }
     }
+    if t.get_int("current") is .Some(n) && n >= 0 { s.layout = n.to_u64() }
+    if s.layout >= s.layouts.len() { s.layout = 0 }
     if t.get_str("options") is .Some(v) && plain(v) { s.layout_options = v }
     t = table(doc, "on_screen_keyboard")
     if t.get_bool("automatic") is .Some(v) { s.osk_auto = v }
@@ -153,7 +160,7 @@ test "settings read, clamp and refuse nonsense" {
     s.read("[region]\nlanguage = \"pt_BR.UTF-8\"\n[appearance]\nmode = \"light\"\naccent = \"#ED5b00\"\nscale = 9\nwallpaper_color = \"red\"\nwallpaper_fit = \"tile\"\n[keyboard]\nlayouts = [\"de\", \"x y\", \"ara(qwerty)\", 3]\noptions = \"grp:x; rm\"\n[lock]\nafter_minutes = -1\nscreen_off_minutes = 0\n")?
     assert s.language == "pt-BR" && !s.dark && s.accent == 0xed5b00 && s.scale == 2.0
     assert s.wallpaper_color == 0x243b55 && s.wallpaper_fit is .Tile
-    assert s.layouts.len() == 2 && s.layouts[1] == "ara(qwerty)" && s.layout_options == "grp:alt_shift_toggle"
+    assert s.layouts.len() == 2 && s.layouts[1] == "ara(qwerty)" && s.layout_options == ""
     assert s.lock_after == 10 && s.screen_off_after == 0
     assert color_text(0x00ab09) == "#00ab09"
 }

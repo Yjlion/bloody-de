@@ -1,0 +1,239 @@
+/// `bloody-desktop`: draws the wallpaper on every display and the Desktop folder on the first.
+namespace desktop
+
+const CELL_W: f32 = 104.0
+const CELL_H: f32 = 98.0
+
+struct Item { path: str, name: str, symbol: str, icon: str = "" }
+
+enum Msg {
+    Settings, Displays, Folder
+    Pick(u64)
+    Open(u64)
+    /// A right click at a place on the screen, on an item or beside them.
+    Menu { item: Option<u64>, x: f32, y: f32 }
+    Shut
+    Trash(u64)
+    Reveal
+    NewFolder
+    Run(str)
+}
+
+struct State {
+    ctx: shell.Context
+    displays: wl.Outputs
+    folder: str = ""
+    watch: ipc.Watch
+    items: Vec<Item> = []
+    picked: Option<u64> = .None
+    menu: Option<(Option<u64>, f32, f32)> = .None
+    icons: shell.AppIcons
+    pics: Vec<shell.Pictures> = []
+    done: bool = false
+}
+
+fn State.read(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let folder = xdg.user_dir(.Desktop) ?? ""
+    if folder != s.folder { s.watch.clear(); s.folder = folder; if s.folder != "" { let _ = s.watch.add(s.folder) } }
+    s.items.clear()
+    s.picked = .None
+    s.menu = .None
+    if s.folder == "" { return }
+    let types = xdg.load_types()
+    let entries = std.sys.Fs.list(s.folder) catch { _ => return }
+    for e in entries {
+        if e.name.starts_with(".") || e.name.ends_with("~") { continue }
+        let path = "${s.folder}/${e.name}"
+        let kind = if shell.is_dir(path) { "inode/directory" } else { types.of(e.name) }
+        let item = Item { path, name: e.name.clone(), symbol: shell.symbol_for(kind) }
+        if e.name.ends_with(".desktop") {
+            let text = std.sys.Fs.read_text(item.path) catch { _ => "" }
+            if xdg.parse_app(e.name, item.path, text, s.ctx.tr.lang) is .Some(a) { item.name = a.name.clone(); item.icon = a.icon.clone() }
+        }
+        s.items.push(item)
+    }
+    // Folders first, then by name.
+    s.items.sort_by(|a: Item, b: Item| -> std.Ordering { order(a).cmp(order(b)) })
+}
+
+fn order(i: Item) -> str { "${if i.symbol == "folder" { "0" } else { "1" }}${i.name.lower()}" }
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match m {
+        .Settings => if s.ctx.refresh() { s.read() }
+        .Displays => { let _ = s.displays.refresh() catch { wl.Error { what } => { std.sys.Stdio.eprintln("bloody-desktop: $what"); s.done = true; false } } }
+        .Folder => if s.watch.changed() { s.read() }
+        .Pick(i) => { s.picked = .Some(i); s.menu = .None }
+        .Open(i) => { s.menu = .None; if i < s.items.len() && !shell.open_path(s.items[i].path, s.ctx.tr.lang) { let _ = shell.start(["bloody-files", "--choose-program", s.items[i].path.clone()]) } }
+        .Menu { item, x, y } => { s.menu = .Some((item, x, y)); if item is .Some(_) { s.picked = item } }
+        .Shut => { s.menu = .None; s.picked = .None }
+        .Trash(i) => {
+            s.menu = .None
+            if i < s.items.len() {
+                let _ = xdg.trash(s.items[i].path, ipc.Sock.uid(), shell.stamp()) catch { _ => { std.sys.Stdio.eprintln("bloody-desktop: cannot move ${s.items[i].path} to the trash"); return } }
+            }
+        }
+        .Reveal => { s.menu = .None; let _ = shell.start(["bloody-files", s.folder.clone()]) }
+        .NewFolder => {
+            s.menu = .None
+            let n: u64 = 1
+            let base = s.ctx.t("desktop.new_folder")
+            loop {
+                let path = "${s.folder}/${xdg.numbered(base, n)}"
+                n += 1
+                if xdg.exists(path) && n < 1000 { continue }
+                std.sys.Fs.make_dir_all(path) catch { _ => std.sys.Stdio.eprintln("bloody-desktop: cannot make $path") }
+                break
+            }
+        }
+        .Run(cmd) => {
+            s.menu = .None
+            let words: Vec<str> = []
+            for w in cmd.split(" ") { words.push(w.clone()) }
+            let _ = shell.start(words)
+        }
+    }
+    if s.done { cmds.quit() }
+}
+
+fn draw(s: State, id: u32, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    let t = s.ctx.look.colors()
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(s.ctx.settings.wallpaper_color, 1.0)), direction: s.ctx.tr.direction() })
+    v.stack("desktop", ui.Box { style: ground, h: .Fill }) { mut v =>
+        if id.to_u64() < s.pics.len() { let _ = s.pics[id.to_u64()].draw(mut v, "wallpaper", "wallpaper", w, h) }
+        if id != 0 { return }
+        let pad = v.style(ui.Style { pad: ui.Insets.all(10.0) })
+        // The panel covers the bottom edge.
+        let down = std.num.max<u64>(((h - 70.0) / CELL_H).to_u64(), 1)
+        v.row("columns", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+            for c in 0u64..(s.items.len() + down - 1) / down {
+                v.col_ix(c, ui.Box { w: .Fixed { pt: CELL_W } }) { mut v =>
+                    for r in 0u64..down { let i = c * down + r; if i < s.items.len() { icon(mut v, s, i, t) } }
+                }
+            }
+        }
+        if s.menu is .Some((item, x, y)) { menu(mut v, s, item, x, y, w, h) }
+    }
+    // A container takes a handler only once it is closed.
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+        match e.kind { .Down { button, .. } => if button is .Right { .Send(.Menu { item: .None, x: e.x, y: e.y }) } else { .Send(.Shut) }, _ => .Pass }
+    }
+}
+
+fn icon(mut v: ui.View<Msg>, s: State, i: u64, t: ui.Theme) {
+    let item = s.items[i]
+    let on = s.picked is .Some(p) && p == i
+    let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    let clear = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    v.stack("i-${item.path}", ui.Box { w: .Fixed { pt: CELL_W }, h: .Fixed { pt: CELL_H } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(if on { t.accent.with_alpha(0.55) } else { clear }), hover_bg: .Some(if on { t.accent.with_alpha(0.65) } else { white.with_alpha(0.14) }), radius: 9.0, color: .Some(white)
+            font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets { left: 5.0, right: 5.0, top: 60.0, bottom: 4.0 }, focus_for: v.scope_id().child("open")
+        })
+        v.button_box("open", item.name, .Fill, .Fill, st, .Pick(i))
+        v.on_key(.Enter, ui.Mods {}, .Open(i))
+        v.on_key(.Delete, ui.Mods {}, .Trash(i))
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+            match e.kind {
+                .Down { button, clicks } => if button is .Right { .Send(.Menu { item: .Some(i), x: e.rect.x + e.x, y: e.rect.y + e.y }) } else if clicks == 2 { .Send(.Open(i)) } else { .Send(.Pick(i)) }
+                _ => .Pass
+            }
+        }
+        let over = v.style(ui.Style { pad: ui.Insets { left: (CELL_W - 44.0) * 0.5, top: 10.0, right: 0.0, bottom: 0.0 } })
+        v.col("over", ui.Box { style: over, w: .Hug, h: .Fill }) { mut v =>
+            v.decorative()
+            if item.icon != "" && s.pics.len() > 0 { shell.app_icon(mut v, "icon", s.pics[0], item.icon, 44.0, white) } else { kit.icon(mut v, "icon", item.symbol, 44.0, white) }
+        }
+    }
+}
+
+fn menu(mut v: ui.View<Msg>, s: State, item: Option<u64>, x: f32, y: f32, w: f32, h: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let mw: f32 = 250.0
+    let mh: f32 = if item is .Some(_) { 110.0 } else { 200.0 }
+    let left = std.num.clamp<f32>(if v.rtl() { x - mw } else { x }, 4.0, w - mw - 4.0)
+    // Insets follow the reading direction, so measure from the side text starts on.
+    let near = if v.rtl() { w - left - mw } else { left }
+    let place = v.style(ui.Style { pad: ui.Insets { left: if v.rtl() { 0.0 } else { near }, right: if v.rtl() { near } else { 0.0 }, top: std.num.clamp<f32>(y, 4.0, h - mh - 50.0), bottom: 0.0 } })
+    v.col("place", ui.Box { style: place, h: .Fill, w: .Fill }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(6.0) })
+        v.col("menu", ui.Box { style: card, w: .Fixed { pt: mw }, gap: 2.0 }) { mut v =>
+            if item is .Some(i) {
+                entry(mut v, "open", "open", s.ctx.t("common.open"), look, .Open(i))
+                entry(mut v, "trash", "trash", s.ctx.t("desktop.trash"), look, .Trash(i))
+                entry(mut v, "reveal", "folder", s.ctx.t("desktop.reveal"), look, .Reveal)
+            } else {
+                if s.folder != "" {
+                    entry(mut v, "new", "folder-plus", s.ctx.t("desktop.new_folder"), look, .NewFolder)
+                    entry(mut v, "reveal", "folder", s.ctx.t("desktop.reveal"), look, .Reveal)
+                }
+                entry(mut v, "terminal", "terminal", s.ctx.t("desktop.terminal"), look, .Run("bloody-session terminal"))
+                entry(mut v, "wallpaper", "picture", s.ctx.t("desktop.wallpaper"), look, .Run("bloody-settings appearance"))
+                entry(mut v, "settings", "settings", s.ctx.t("panel.settings"), look, .Run("bloody-settings"))
+            }
+            v.key(.Escape, ui.Mods {}, .Shut)
+        }
+        // Keeps presses between the entries from reaching the desktop.
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+}
+
+fn entry(mut v: ui.View<Msg>, key: str, icon: str, label: str, look: kit.Palette, move msg: Msg) {
+    kit.labelled_icon_button(mut v, key, icon, label, kit.ButtonStyle { kind: .Ghost, fill: true }, look, move msg)
+}
+
+fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { wl.Error } {
+    let s = State { ctx: shell.Context.open(), displays: wl.Outputs.open()?, watch: ipc.Watch.open(), icons: shell.AppIcons.open(88) }
+    s.read()
+    let r = ui.app.Runner.open<u32, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    // What each display's wallpaper was painted for.
+    let painted: Vec<(u32, u32, str)> = []
+    let scales: Vec<u64> = []
+    while r.next(mut s,
+        { s, mut sh =>
+            for i in 0u64..s.displays.count {
+                sh.window_with(i.to_u32(), "Desktop", ui.app.WindowSpec {
+                    kind: .FloatingPanel { size: ui.Size { w: 800.0, h: 600.0 } }, theme: s.ctx.theme()
+                    wayland: .Some(ui.WaylandOptions { layer: .Some(.Background), top: .Some(0), bottom: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: -1, output: .Some(i.to_u32()) })
+                })
+            }
+            sh.fd(s.ctx.fd(), .Settings)
+            sh.fd(s.displays.fd(), .Displays)
+            sh.fd(s.watch.fd, .Folder)
+        },
+        { id, s, mut v => draw(s, id, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let set = s.ctx.settings.clone()
+        let look = "${set.wallpaper} ${set.wallpaper_color} ${shell.fit_name(set.wallpaper_fit)}"
+        for i in 0u64..s.displays.count {
+            let id = i.to_u32()
+            if s.pics.len() <= i { s.pics.push(shell.Pictures.new()); painted.push((0, 0, "")); scales.push(0) }
+            if !r.is_open(id) { s.pics[i] = shell.Pictures.new(); painted[i] = (0, 0, ""); scales[i] = 0; continue }
+            let want = (set.scale * 1000.0).to_u64()
+            if scales[i] != want && r.with_window(id, { mut w => let _ = w.set_ui_scale(want) }) { scales[i] = want }
+            if r.window(id) is .Some(info) && info.w > 0.0 {
+                let pw = (info.w * info.scale + 0.5).to_u32()
+                let ph = (info.h * info.scale + 0.5).to_u32()
+                if painted[i].0 != pw || painted[i].1 != ph || painted[i].2 != look {
+                    painted[i] = (pw, ph, look.clone())
+                    s.pics[i].add("wallpaper", shell.wallpaper(set, pw, ph))
+                }
+            }
+            if i == 0 { for k in 0..s.items.len() { let name = s.items[k].icon.clone(); if name != "" { let _ = s.icons.offer(name, mut s.pics[0]) } } }
+            if s.pics[i].waiting() && r.with_window(id, { mut w => s.pics[i].flush(mut w) }) { r.invalidate(id) }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } {
+        run() catch { wl.Error { what } => std.sys.Stdio.eprintln("bloody-desktop: $what") }
+        // It is meant to stay, so any end is a failure and the session starts it again.
+        1
+    }
+}

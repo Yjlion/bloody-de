@@ -81,7 +81,9 @@ pub fn user_dirs() -> Vec<(Folder, str)> needs { std.sys.Env, std.sys.Fs } {
 
 pub fn user_dir(want: Folder) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     for (f, path) in user_dirs() { if f == want { return .Some(path.clone()) } }
-    .None
+    // Without a setting, the desktop alone has a customary place.
+    let usual = "${home()}/Desktop"
+    if want == .Desktop && exists(usual) { .Some(usual) } else { .None }
 }
 
 /// Replaces a file in one step, creating its directory when needed.

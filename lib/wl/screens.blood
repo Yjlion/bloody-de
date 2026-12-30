@@ -1,0 +1,31 @@
+/// Turning displays off and on through `zwlr_output_power_manager_v1`.
+namespace wl
+
+/// Displays stay off only while this is open.
+pub struct Dark { client: Client, powers: Vec<u32> = [] }
+
+pub fn Dark.open() -> Dark needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let c = Client.open()?
+    let .Some(m) = c.bind("zwlr_output_power_manager_v1", 1)? else { c.conn.close(); fail Error { what: "the compositor cannot turn displays off" } }
+    let d = Dark { client: move c }
+    let powers: Vec<u32> = []
+    for name in d.client.names("wl_output") {
+        let out = d.client.bind_name(name, "wl_output", 1)?
+        let p = d.client.new_id()
+        d.client.request(m, 0, [Arg.Uint(p), Arg.Uint(out)])?
+        powers.push(p)
+    }
+    for p in powers { d.client.request(p, 0, [Arg.Uint(0)])? }
+    d.client.sync()?
+    d.powers = powers
+    d
+}
+
+/// Turns the displays on again.
+pub fn Dark.close(mut d: Dark) needs { ipc.Sock } {
+    try {
+        for p in d.powers { d.client.request(p, 0, [Arg.Uint(1)])? }
+        d.client.sync()?
+    } catch { _ => {} }
+    d.client.conn.close()
+}

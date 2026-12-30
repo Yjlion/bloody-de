@@ -1,0 +1,274 @@
+/// How the bar and its menus look.
+namespace panel
+
+fn bar(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let root = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.xy(6.0, 5.0), direction: s.ctx.tr.direction() })
+    let w = v.width()
+    v.row("bar", ui.Box { style: root, gap: 4.0, h: .Fill, align: .Center }) { mut v =>
+        bar_icon(mut v, "menu", "apps", s.ctx.t("panel.menu"), s.popup is .Menu, look, .Open(.Menu))
+        v.row("tasks", ui.Box { gap: 4.0, w: .Fill, h: .Fixed { pt: 36.0 } }) { mut v =>
+            if s.windows is .Some(ws) && ws.list.len() > 0 {
+                let each = std.num.clamp<f32>((w - 330.0) / ws.list.len().to_f32() - 4.0, 40.0, 190.0)
+                for i in 0..ws.list.len() { task(mut v, s, i, ws.list[i], each) }
+            }
+        }
+        if s.ctx.settings.layouts.len() > 1 {
+            bar_text(mut v, "layout", layout_label(s.ctx.settings.layouts[s.ctx.settings.layout]), "${s.ctx.t("panel.layout")}: ${s.ctx.settings.layouts[s.ctx.settings.layout]}", false, look, .Layout)
+        }
+        status(mut v, s)
+        bar_text(mut v, "clock", "${s.ctx.tr.date(s.now.date, "date.bar")}  ${s.ctx.tr.time(s.now)}", "${s.ctx.tr.time(s.now)}, ${s.ctx.tr.date(s.now.date, "date.full")}", s.popup is .Calendar, look, .Open(.Calendar))
+        bar_icon(mut v, "power", "power", s.ctx.t("panel.power"), s.popup is .Power, look, .Open(.Power))
+    }
+}
+
+/// `de(neo)` as `DE`.
+fn layout_label(l: str) -> str { l[0..(l.find("(") catch { _ => l.len() })].upper() }
+
+fn bar_icon(mut v: ui.View<Msg>, key: str, icon: str, label: str, on: bool, look: kit.Palette, move msg: Msg) {
+    kit.icon_button(mut v, key, label, icon, .Md, if on { .Primary } else { .Ghost }, look, move msg)
+}
+
+fn bar_text(mut v: ui.View<Msg>, key: str, text: str, spoken: str, on: bool, look: kit.Palette, move msg: Msg) {
+    kit.button(mut v, key, text, kit.ButtonStyle { kind: if on { .Primary } else { .Ghost } }, look, move msg)
+    v.describe_label(spoken)
+}
+
+fn task(mut v: ui.View<Msg>, s: State, i: u64, w: wl.Toplevel, each: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let icon = if s.app_of(w.app) is .Some(a) { a.icon } else { "" }
+    let ground = if w.active { ui.Color.over_srgb(t.surface, t.text, 0.14) } else { t.surface }
+    v.stack("task$i", ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: 36.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(ground), hover_bg: .Some(ui.Color.over_srgb(ground, t.text, 0.08)), radius: 7.0, color: .Some(if w.minimized { t.muted } else { t.text })
+            font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Left), pad: ui.Insets { left: 34.0, right: 8.0, top: 9.0, bottom: 9.0 }, focus_for: v.scope_id().child("open")
+        })
+        let title = if w.title != "" { w.title.clone() } else { w.app.clone() }
+        v.button_box("open", if each < 70.0 { "" } else { title.clone() }, .Fill, .Fill, st, .Task(i))
+        v.describe_label(title)
+        v.on_right_click(.Open(.Window(i)))
+        let over = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 9.0, right: 0.0, bottom: 0.0 } })
+        v.col("over", ui.Box { style: over, w: .Hug, h: .Fill }) { mut v => v.decorative(); shell.app_icon(mut v, "icon", s.on_bar, icon, 18.0, t.text) }
+        if w.active {
+            let line = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 10.0, top: 33.0, bottom: 0.0 } })
+            v.col("line", ui.Box { style: line, h: .Fill }) { mut v => v.decorative(); let c = v.style(ui.Style { bg: .Some(t.accent), radius: 1.5 }); v.rect("mark", ui.Box { style: c, h: .Fixed { pt: 3.0 } }) }
+        }
+    }
+}
+
+fn volume_icon(n: Option<audio.Node>) -> str {
+    let Some(x) = n else { return "volume-mute" }
+    if x.muted || x.volume < 0.005 { "volume-mute" } else if x.volume < 0.34 { "volume-0" } else if x.volume < 0.67 { "volume-1" } else { "volume-2" }
+}
+
+fn State.level(s: State) -> f64 { if s.volume is .Some(x) { x.to_f64() } else if s.sound.main(.Output) is .Some(n) { n.volume } else { 0.0 } }
+
+/// One button for sound, battery and quick settings.
+fn status(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let on = s.popup is .Status
+    let ink = if on { look.on_accent() } else { t.text }
+    let spoken = "${s.ctx.t("panel.status")}. ${s.ctx.tr.f("panel.volume_is", [("n", s.ctx.tr.percent(s.level()))])}"
+    if s.battery is .Some(b) { spoken = "$spoken. ${battery_text(s, b)}" }
+    let w: f32 = if s.battery is .Some(_) { 66.0 } else { 36.0 }
+    v.stack("status", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if on { t.accent } else { t.surface }), hover_bg: .Some(if on { t.accent } else { ui.Color.over_srgb(t.surface, t.text, 0.08) }), radius: 6.0, focus_for: v.scope_id().child("open") })
+        v.button_box("open", "", .Fill, .Fill, st, .Open(.Status))
+        v.describe_label(spoken)
+        let now = s.level().to_f32()
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => match e.kind { .Wheel { dy, .. } => .Send(.Volume(std.num.clamp<f32>(now - (if dy > 0.0 { 0.05 } else { -0.05 }), 0.0, 1.0))), _ => .Pass } }
+        let over = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+        v.row("icons", ui.Box { style: over, gap: 10.0, h: .Fill }) { mut v =>
+            v.decorative()
+            kit.icon(mut v, "sound", volume_icon(s.sound.main(.Output)), 20.0, ink)
+            if s.battery is .Some(b) { kit.battery_icon(mut v, "battery", b.percent.to_f32() / 100.0, 20.0, if b.percent <= 10 && !b.charging && !on { look.danger() } else { ink }) }
+        }
+    }
+}
+
+fn battery_text(s: State, b: system.Battery) -> str {
+    let level = s.ctx.tr.percent(b.percent.to_f64() / 100.0)
+    if b.full { return s.ctx.t("panel.battery_full") }
+    if b.minutes == 0 { return s.ctx.tr.f(if b.charging { "panel.battery_charging" } else { "panel.battery" }, [("n", level)]) }
+    s.ctx.tr.f(if b.charging { "panel.battery_until_full" } else { "panel.battery_left" }, [("n", level), ("time", "${b.minutes / 60}:${if b.minutes % 60 < 10 { "0" } else { "" }}${b.minutes % 60}")])
+}
+
+/// A menu over a transparent window; pressing anywhere else closes it.
+fn popup(s: State, mut v: ui.View<Msg>) {
+    let t = s.ctx.look.colors()
+    v.key(.Escape, ui.Mods {}, .Close)
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), direction: s.ctx.tr.direction() })
+    v.stack("page", ui.Box { style: clear, h: .Fill }) { mut v =>
+        let (key, w, left) = match s.popup { .Menu => ("menu", 560.0f32, true), .Window(_) => ("window", 260.0f32, true), .Status => ("status", 340.0f32, false), .Calendar => ("calendar", 320.0f32, false), _ => ("power", 260.0f32, false) }
+        // The page's own children decide the place: at the bottom, on the side of the button.
+        let edge = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+        v.col("place", ui.Box { style: edge, h: .Fill, justify: .End, align: if left { .Start } else { .End } }) { mut v =>
+            let card = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 12.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(12.0) })
+            v.col(key, ui.Box { style: card, w: .Fixed { pt: w }, gap: 8.0 }) { mut v =>
+                match s.popup {
+                    .Menu => menu(mut v, s)
+                    .Status => quick(mut v, s)
+                    .Calendar => calendar(mut v, s)
+                    .Window(i) => window_menu(mut v, s, i)
+                    _ => power(mut v, s)
+                }
+            }
+            v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Send(.Close), _ => .Pass } }
+}
+
+fn entry(mut v: ui.View<Msg>, key: str, icon: str, label: str, on: bool, look: kit.Palette, move msg: Msg) {
+    kit.labelled_icon_button(mut v, key, icon, label, kit.ButtonStyle { kind: if on { .Primary } else { .Ghost }, fill: true }, look, move msg)
+}
+
+fn menu(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let h = std.num.clamp<f32>(v.height() - 150.0, 200.0, 400.0)
+    kit.input(mut v, "find", s.ctx.t("panel.find"), s.find, look, { move x => Msg.Find(move x) })
+    v.on_key(.Enter, ui.Mods {}, .Start)
+    v.key(.Down, ui.Mods {}, .Move(1))
+    v.key(.Up, ui.Mods {}, .Move(-1))
+    let list = s.found()
+    v.row("body", ui.Box { gap: 10.0, h: .Fixed { pt: h } }) { mut v =>
+        v.scroll("categories", ui.Box { w: .Fixed { pt: 170.0 }, h: .Fill, gap: 2.0 }) { mut v =>
+            entry(mut v, "all", "grid", s.ctx.t("panel.all"), s.find == "" && s.category == "", look, .Category(""))
+            for (id, icon, name) in CATEGORIES {
+                let any = false
+                for a in s.apps { if a.categories.contains(id) { any = true } }
+                if any { entry(mut v, "c-$name", icon, s.ctx.t("panel.$name"), s.find == "" && s.category == id, look, .Category(id.clone())) }
+            }
+        }
+        v.scroll("apps", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            if list.len() == 0 { let st = v.style(ui.Style { color: .Some(t.muted), pad: ui.Insets.all(10.0) }); v.text("nothing", s.ctx.t("panel.nothing"), st) }
+            for i in 0..list.len() {
+                let a = list[i]
+                let on = i == s.picked && s.find != ""
+                v.stack("a-${a.id}", ui.Box { h: .Fixed { pt: 42.0 } }) { mut v =>
+                    let ground = if on { t.accent } else { t.surface }
+                    let ink = if on { look.on_accent() } else { t.text }
+                    let st = v.style(ui.Style {
+                        bg: .Some(ground), hover_bg: .Some(if on { ground } else { ui.Color.over_srgb(ground, t.text, 0.08) }), color: .Some(ink), radius: 7.0
+                        font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Left), pad: ui.Insets { left: 48.0, right: 8.0, top: 11.0, bottom: 11.0 }, focus_for: v.scope_id().child("run")
+                    })
+                    v.button_box("run", a.name, .Fill, .Fill, st, .Launch(a.id.clone()))
+                    if a.comment != "" { v.describe(0, a.comment) }
+                    let over = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 7.0, right: 0.0, bottom: 0.0 } })
+                    v.col("over", ui.Box { style: over, w: .Hug, h: .Fill }) { mut v => v.decorative(); shell.app_icon(mut v, "icon", s.on_popup, a.icon, 28.0, ink) }
+                }
+            }
+        }
+    }
+    kit.divider_h(mut v, "line", look)
+    v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
+        entry(mut v, "files", "folder", s.ctx.t("panel.files"), false, look, .Run("bloody-files"))
+        entry(mut v, "settings", "settings", s.ctx.t("panel.settings"), false, look, .Run("bloody-settings"))
+        kit.icon_button(mut v, "lock", s.ctx.t("power.lock"), "lock", .Md, .Ghost, look, .Lock)
+        kit.icon_button(mut v, "leave", s.ctx.t("panel.power"), "power", .Md, .Ghost, look, .Open(.Power))
+    }
+}
+
+fn quick(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let out = s.sound.main(.Output)
+    if out is .Some(n) {
+        v.row("volume", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            kit.icon_button(mut v, "mute", s.ctx.t(if n.muted { "panel.unmute" } else { "panel.mute" }), volume_icon(out), .Md, .Ghost, look, .Mute)
+            kit.slider(mut v, "level", s.ctx.t("panel.volume"), s.level().to_f32(), kit.SliderSpec { width: 200.0, step: 0.05 }, look, { x => Msg.Volume(x) })
+            v.label(s.ctx.tr.percent(s.level()))
+        }
+        let outs: u64 = 0
+        for x in s.sound.nodes { if x.role is .Output { outs += 1 } }
+        if outs > 1 { for x in s.sound.nodes { if x.role is .Output { entry(mut v, "out${x.id}", "speaker", x.label, x.name == s.sound.output, look, .Output(x.id)) } } }
+    } else { let st = v.style(ui.Style { color: .Some(t.muted), pad: ui.Insets.all(6.0) }); v.text("no-sound", s.ctx.t("panel.no_sound"), st) }
+    if s.lit is .Some(b) {
+        v.row("light", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let pad = v.style(ui.Style { pad: ui.Insets.all(6.0) })
+            v.col("icon", ui.Box { style: pad, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 } }) { mut v => v.decorative(); kit.icon(mut v, "i", "sun", 20.0, t.text) }
+            kit.slider(mut v, "level", s.ctx.t("panel.brightness"), b.to_f32(), kit.SliderSpec { min: 0.01, width: 200.0, step: 0.05 }, look, { x => Msg.Brightness(x) })
+            v.label(s.ctx.tr.percent(b))
+        }
+    }
+    if s.battery is .Some(b) {
+        v.row("battery", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            let pad = v.style(ui.Style { pad: ui.Insets.all(6.0) })
+            v.col("icon", ui.Box { style: pad, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 } }) { mut v => v.decorative(); kit.battery_icon(mut v, "i", b.percent.to_f32() / 100.0, 20.0, t.text) }
+            v.label(battery_text(s, b))
+        }
+    }
+    kit.divider_h(mut v, "line", look)
+    kit.switch(mut v, "dark", s.ctx.t("panel.dark"), look.dark, .Dark, look)
+    kit.switch(mut v, "reader", s.ctx.t("auth.screen_reader"), s.ctx.settings.screen_reader, .Reader, look)
+    entry(mut v, "keyboard", "keyboard", s.ctx.t("auth.keyboard"), false, look, .Run("bloody-keyboard"))
+    entry(mut v, "settings", "settings", s.ctx.t("panel.settings"), false, look, .Run("bloody-settings"))
+}
+
+fn calendar(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let rtl = s.ctx.tr.rtl
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        kit.icon_button(mut v, "before", s.ctx.t("panel.month_before"), if rtl { "chevron-right" } else { "chevron-left" }, .Md, .Ghost, look, .Month(-1))
+        let st = v.style(ui.Style { font: ui.Font.aligned(15.0, ui.FACE_BOLD, .Center), color: .Some(t.text) })
+        v.text_box("month", s.ctx.tr.date(s.month, "date.month_year"), .Fill, .Hug, st)
+        kit.icon_button(mut v, "after", s.ctx.t("panel.month_after"), if rtl { "chevron-left" } else { "chevron-right" }, .Md, .Ghost, look, .Month(1))
+    }
+    let first = add_months(s.month, 0)
+    let start = s.ctx.tr.first_weekday()
+    let lead = (i18n.weekday_index(first) + 7 - start) % 7
+    let zero = std.time.days_from_civil(first) - lead.to_i64()
+    let today = std.time.days_from_civil(s.now.date)
+    let small = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(t.muted) })
+    v.row("days", ui.Box {}) { mut v => for i in 0u64..7u64 { v.text_box("d$i", s.ctx.t("date.wday.${(start + i) % 7}"), .Fill, .Fixed { pt: 20.0 }, small) } }
+    for week in 0i64..6i64 {
+        v.row_ix(week.to_u64(), ui.Box {}) { mut v =>
+            for i in 0i64..7i64 {
+                let n = zero + week * 7 + i
+                let d = std.time.civil_from_days(n)
+                let ours = d.month.to_u64() == first.month.to_u64()
+                // A text node paints no ground of its own, so today's sits in a box.
+                let ground = v.style(ui.Style { bg: .Some(if n == today { t.accent } else { t.surface }), radius: 8.0 })
+                let st = v.style(ui.Style {
+                    pad: ui.Insets.xy(0.0, 7.0)
+                    color: .Some(if n == today { look.on_accent() } else if ours { t.text } else { t.muted }), font: ui.Font.aligned(14.0, if n == today { ui.FACE_BOLD } else { ui.FACE_REGULAR }, .Center)
+                })
+                v.col("n$i", ui.Box { style: ground, h: .Fixed { pt: 34.0 } }) { mut v => v.text_box("n", "${d.day.to_u64()}", .Fill, .Fill, st) }
+            }
+        }
+    }
+}
+
+fn window_menu(mut v: ui.View<Msg>, s: State, i: u64) {
+    let Some(ws) = s.windows else { return }
+    if i >= ws.list.len() { return }
+    let look = s.ctx.look
+    kit.section_heading(mut v, "title", ws.list[i].title, look)
+    entry(mut v, "show", "app", s.ctx.t("panel.show"), false, look, .Raise(i))
+    entry(mut v, "min", "minimize", s.ctx.t("panel.minimize"), false, look, .Minimize(i))
+    entry(mut v, "max", "maximize", s.ctx.t(if ws.list[i].maximized { "panel.restore" } else { "panel.maximize" }), false, look, .Maximize(i))
+    entry(mut v, "close", "close", s.ctx.t("common.close"), false, look, .Shut(i))
+}
+
+fn power(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    if s.leaving is .Some(l) {
+        let what = s.ctx.t(match l { .Logout => "power.log_out", .Sleep => "power.sleep", .Restart => "power.restart", .Off => "power.off" })
+        kit.section_heading(mut v, "sure", what, look)
+        let st = v.style(ui.Style { color: .Some(look.colors().text), pad: ui.Insets.xy(4.0, 4.0) })
+        v.text_box("warn", s.ctx.t("panel.leave_warning"), .Fill, .Hug, st)
+        kit.button(mut v, "yes", what, kit.ButtonStyle { kind: .Primary, fill: true }, look, .Sure)
+        kit.button(mut v, "no", s.ctx.t("common.cancel"), kit.ButtonStyle { fill: true }, look, .Close)
+        return
+    }
+    entry(mut v, "lock", "lock", s.ctx.t("power.lock"), false, look, .Lock)
+    entry(mut v, "logout", "logout", s.ctx.t("power.log_out"), false, look, .Leave(.Logout))
+    entry(mut v, "sleep", "sleep", s.ctx.t("power.sleep"), false, look, .Leave(.Sleep))
+    entry(mut v, "restart", "restart", s.ctx.t("power.restart"), false, look, .Leave(.Restart))
+    entry(mut v, "off", "power", s.ctx.t("power.off"), false, look, .Leave(.Off))
+}

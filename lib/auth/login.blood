@@ -68,12 +68,7 @@ pub struct Login {
 
 pub fn Login.new(move ctx: shell.Context, greeter: bool, move user: User) -> Login needs { std.sys.Clock } {
     let reader = ctx.settings.screen_reader
-    Login { ctx, greeter, user, secret: kit.Secret.new(), now: local_now(), reader }
-}
-
-pub fn local_now() -> std.time.DateTime needs { std.sys.Clock } {
-    let t = std.sys.Clock.wall()
-    std.time.local(t) catch { _ => std.time.utc(t) }
+    Login { ctx, greeter, user, secret: kit.Secret.new(), now: shell.local_now(), reader }
 }
 
 /// The descriptor to wait on for `.Talk`, or -1.
@@ -215,7 +210,7 @@ pub fn Login.on(mut l: Login, move e: Event) -> After needs { osk.Xkb, ipc.Sock,
         .Held(n) => { if std.mem.replace(mut l.board, .None) is .Some(b) { let _ = b.on(.Held { n }); l.board = .Some(move b) }; .Nothing }
         .Talk => l.heard() catch { ipc.Error { what } => { l.broken(what); .Focus } }
         .Clock => {
-            l.now = local_now()
+            l.now = shell.local_now()
             l.ticks += 1
             // Without a helper there is no way in, so keep trying to get one.
             if l.talk is .None && !l.naming() { let note = l.note.clone(); l.begin(); if l.note == "" { l.note = note } }

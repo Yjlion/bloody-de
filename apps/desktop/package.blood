@@ -1,0 +1,15 @@
+/// `bloody-desktop`: the wallpaper and the files in the Desktop folder.
+Package {
+    name: "desktop"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "shell" }
+        Dep { name: "xdg" }
+        Dep { name: "wl" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

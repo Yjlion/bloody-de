@@ -1,0 +1,7 @@
+/// `audio`: PipeWire's state from `pw-dump` and changes through `wpctl`.
+Package {
+    name: "audio"
+    deps: [
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

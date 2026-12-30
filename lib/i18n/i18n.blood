@@ -34,6 +34,8 @@ pub fn match_lang(locale: str) -> Option<str> {
 
 /// The language the environment asks for, following gettext's order of variables.
 pub fn env_lang() -> str needs { std.sys.Env } {
+    // The login screen passes on the language chosen there.
+    if std.sys.Env.var_non_empty("BLOODY_LANGUAGE") is .Some(v) && match_lang(v) is .Some(code) { return code }
     for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if std.sys.Env.var_non_empty(name) is .Some(v) {
             if v != "C" && v != "C.UTF-8" && v != "POSIX" && std.sys.Env.var_non_empty("LANGUAGE") is .Some(list) {

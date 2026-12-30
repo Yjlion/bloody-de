@@ -9,6 +9,11 @@ pub extern service Sock {
     fn close(fd: i32) = "bloody_ipc_close"
     fn uid() -> u32 = "bloody_ipc_uid"
     priv fn spawn(argv: [u8]) -> i32 = "bloody_ipc_spawn"
+    priv fn child(argv: [u8]) -> i32 = "bloody_ipc_child"
+    priv fn reap(fd: i32) -> i32 = "bloody_ipc_reap"
+    priv fn poll(fds: [i32], mut ready: [u8], timeout_ms: i32) = "bloody_ipc_poll"
+    priv fn exec(argv: [u8]) -> i32 = "bloody_ipc_exec"
+    priv fn set_env(pair: [u8]) = "bloody_ipc_setenv"
     priv fn watch_open() -> i32 = "bloody_ipc_watch_open"
     priv fn watch_add(fd: i32, path: [u8]) -> i32 = "bloody_ipc_watch_add"
     priv fn watch_remove(fd: i32, wd: i32) = "bloody_ipc_watch_remove"
@@ -35,12 +40,16 @@ pub fn Conn.open(path: str) -> Conn needs { Sock } fails { Error } {
     Conn { fd, rx: std.bytes.Bytes.new() }
 }
 
+fn words(argv: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for a in argv { b.push_str(a); b.push_byte(0) }
+    b.into_vec()
+}
+
 /// Starts a program and connects to its standard input and output. It runs on its own: closing the
 /// connection is how to tell it to stop.
 pub fn Conn.spawn(argv: [str]) -> Conn needs { Sock } fails { Error } {
-    let b = std.bytes.Bytes.new()
-    for a in argv { b.push_str(a); b.push_byte(0) }
-    let fd = Sock.spawn(b.view_of())
+    let fd = Sock.spawn(words(argv))
     if fd < 0 { fail Error { what: "cannot start ${if argv.len() > 0 { argv[0].clone() } else { "nothing" }} (error ${0 - fd})" } }
     Conn { fd, rx: std.bytes.Bytes.new() }
 }
@@ -93,3 +102,34 @@ pub fn Watch.clear(mut w: Watch) needs { Sock } {
 
 /// Whether anything changed since the last call.
 pub fn Watch.changed(w: Watch) -> bool needs { Sock } { w.fd >= 0 && Sock.watch_drain(w.fd) > 0 }
+
+/// A program this one keeps an eye on.
+pub struct Child { pub fd: i32 = -1 }
+
+/// Starts a program. Its `fd` becomes readable when it ends.
+pub fn Child.start(argv: [str]) -> Child needs { Sock } { Child { fd: Sock.child(words(argv)) } }
+
+/// The exit status once it has ended, 255 if a signal ended it or it never started.
+pub fn Child.ended(mut c: Child) -> Option<i32> needs { Sock } {
+    if c.fd < 0 { return .Some(255) }
+    let r = Sock.reap(c.fd)
+    if r < 0 { return .None }
+    Sock.close(c.fd)
+    c.fd = -1
+    .Some(r)
+}
+
+/// Waits until one of `fds` can be read or the time is up, and says which can. Negative ones are skipped.
+pub fn wait(fds: [i32], timeout_ms: i32) -> Vec<bool> needs { Sock } {
+    let ready: Vec<u8> = Vec.filled(fds.len(), 0u8)
+    Sock.poll(fds, mut ready, timeout_ms)
+    let out: Vec<bool> = []
+    for r in ready { out.push(r != 0) }
+    out
+}
+
+/// Becomes another program. Returns only if that fails.
+pub fn exec(argv: [str]) -> Error needs { Sock } { Error { what: "cannot start ${argv[0]} (error ${0 - Sock.exec(words(argv))})" } }
+
+/// Sets a variable for this program and those it starts.
+pub fn set_env(name: str, value: str) needs { Sock } { Sock.set_env(std.bytes.of_str("$name=$value")) }

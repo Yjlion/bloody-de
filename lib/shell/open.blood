@@ -1,0 +1,51 @@
+/// Opening files with the right program, and the symbols that stand for them.
+namespace shell
+
+/// Our symbol for a kind of file.
+pub fn symbol_for(kind: str) -> str {
+    if kind == "inode/directory" { return "folder" }
+    for (start, name) in [("image/", "picture"), ("video/", "video"), ("audio/", "music"), ("text/", "file-text"), ("application/pdf", "file-text"), ("application/x-desktop", "app"), ("application/x-executable", "terminal"), ("application/x-shellscript", "terminal")] {
+        if kind.starts_with(start) { return name.clone() }
+    }
+    "file"
+}
+
+/// Opens a file, folder or desktop entry. Returns false if no program knows what to do with it.
+pub fn open_path(path: str, lang: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if is_dir(path) { return start(["bloody-files", path.clone()]) }
+    if path.ends_with(".desktop") {
+        let text = std.sys.Fs.read_text(path) catch { _ => return false }
+        let Some(a) = xdg.parse_app(xdg.base(path), path, text, lang) else { return false }
+        a.launch([]) catch { _ => return false }
+        return true
+    }
+    let kind = xdg.load_types().of(xdg.base(path))
+    let apps = xdg.load_defaults().apps_for(xdg.all_apps(lang), kind)
+    if apps.len() == 0 { return false }
+    apps[0].launch([path.clone()]) catch { _ => return false }
+    true
+}
+
+pub fn start(argv: [str]) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    xdg.spawn(argv, xdg.home()) catch { _ => return false }
+    true
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.list(path) catch { _ => return false }
+    true
+}
+
+/// The current time where the user is.
+pub fn local_now() -> std.time.DateTime needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    std.time.local(t) catch { _ => std.time.utc(t) }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Local time as `YYYY-MM-DDThh:mm:ss`.
+pub fn stamp() -> str needs { std.sys.Clock } {
+    let t = local_now()
+    "${t.date.year}-${two(t.date.month.to_u64())}-${two(t.date.day.to_u64())}T${two(t.time.hour.to_u64())}:${two(t.time.minute.to_u64())}:${two(t.time.second.to_u64())}"
+}

@@ -1,0 +1,263 @@
+/// `bloody-polkit`: the session's polkit agent. polkitd calls it over the system bus; the password
+/// goes only to polkit's own helper, which tells polkitd the outcome.
+namespace polkit
+
+const AGENT: str = "org.freedesktop.PolicyKit1.AuthenticationAgent"
+const PATH: str = "/org/bloody/PolkitAgent"
+const HELPER_SOCKET: str = "/run/polkit/agent-helper.socket"
+const HELPERS: [str; 3] = ["/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1", "/usr/lib/policykit-1/polkit-agent-helper-1"]
+
+/// One question from polkitd. It gets its answer when the user is done.
+struct Request { call: dbus.Message, message: str, cookie: str, user: auth.User }
+
+enum Msg { Bus, Talk, Settings, Secret(ui.FieldChange), Allow, Cancel, Shown(bool) }
+
+struct State {
+    ctx: shell.Context
+    bus: dbus.Bus
+    waiting: Vec<Request> = []
+    talk: Option<auth.Talk> = .None
+    /// Kept open until the next helper runs, so that the event loop never sees its descriptor number reused.
+    spent: Option<auth.Talk> = .None
+    ask: str = ""
+    asked: bool = false
+    busy: bool = false
+    note: str = ""
+    secret: kit.Secret
+    failed: u64 = 0
+    /// The prompt's window is new and has not had the keyboard yet.
+    fresh: bool = true
+    done: bool = false
+}
+
+/// The user to ask: this one if polkit accepts them, otherwise the first it names.
+fn pick_user(identities: dbus.Value, uid: u32, passwd: str) -> Option<auth.User> {
+    let best: Option<auth.User> = .None
+    for id in identities.items() {
+        let kv = id.items()
+        if kv.len() < 2 || kv[0].text() != "unix-user" { continue }
+        let Some(v) = kv[1].at("uid") else { continue }
+        let n = v.int()
+        for line in passwd.split("\n") {
+            let f: Vec<str> = []
+            for x in line.split(":") { f.push(x.clone()) }
+            if f.len() < 7 || f[2] != "$n" { continue }
+            let cut = f[4].find(",") catch { _ => f[4].len() }
+            let u = auth.User { name: f[0].clone(), full: f[4][0..cut].clone() }
+            if n == uid.to_i64() { return .Some(move u) }
+            if best is .None { best = .Some(move u) }
+            break
+        }
+    }
+    best
+}
+
+fn State.retire(mut s: State) needs { ipc.Sock } {
+    let Some(t) = std.mem.replace(mut s.talk, .None) else { return }
+    if std.mem.replace(mut s.spent, .Some(move t)) is .Some(old) { old.close() }
+}
+
+fn State.begin(mut s: State) needs { ipc.Sock, std.sys.Fs } {
+    s.retire()
+    s.secret.wipe()
+    s.asked = false
+    s.busy = false
+    s.ask = ""
+    if s.waiting.len() == 0 { return }
+    try {
+        let t = open_helper(s.waiting[0].user.name)?
+        // Not an argument, because others can read those.
+        t.answer(s.waiting[0].cookie)?
+        s.talk = .Some(move t)
+    } catch { ipc.Error { what } => s.note = s.ctx.tr.f("auth.failed", [("reason", what)]) }
+}
+
+/// Newer polkit versions run the helper as a service, older ones as a setuid program.
+fn open_helper(user: str) -> auth.Talk needs { ipc.Sock, std.sys.Fs } fails { ipc.Error } {
+    if auth.Talk.service(HELPER_SOCKET) is .Some(t) {
+        t.answer(user) catch { ipc.Error { what } => { t.close(); fail ipc.Error { what } } }
+        return move t
+    }
+    for h in HELPERS { if xdg.exists(h) { return auth.Talk.helper([h.clone(), user.clone()])? } }
+    fail ipc.Error { what: "polkit's helper program is missing" }
+}
+
+/// Ends the first request and turns to the next.
+fn State.finish(mut s: State, error: str) needs { ipc.Sock, std.sys.Fs } fails { dbus.Error } {
+    if s.waiting.len() == 0 { return }
+    let r = s.waiting.remove(0) catch { _ => return }
+    if error == "" { s.bus.reply(r.call, [])? } else { s.bus.refuse(r.call, "org.freedesktop.PolicyKit1.Error.$error", "the user said no")? }
+    s.note = ""
+    s.failed = 0
+    s.begin()
+}
+
+fn State.calls(mut s: State) needs { ipc.Sock, std.sys.Fs } fails { dbus.Error } {
+    loop {
+        let .Some(m) = s.bus.next(0)? else { return }
+        if !(m.kind == dbus.Kind.Call) { continue }
+        if m.names(AGENT, "BeginAuthentication") {
+            let passwd = std.sys.Fs.read_text("/etc/passwd") catch { _ => "" }
+            let Some(user) = pick_user(m.arg(5), ipc.Sock.uid(), passwd) else {
+                s.bus.refuse(m, "org.freedesktop.PolicyKit1.Error.Failed", "nobody here may allow this")?
+                continue
+            }
+            let r = Request { message: m.arg(1).text(), cookie: m.arg(4).text(), user, call: move m }
+            s.waiting.push(move r)
+            if s.waiting.len() == 1 { s.begin() }
+        } else if m.names(AGENT, "CancelAuthentication") {
+            let cookie = m.arg(0).text()
+            s.bus.reply(m, [])?
+            for i in 0..s.waiting.len() {
+                if s.waiting[i].cookie != cookie { continue }
+                if i == 0 { s.finish("Cancelled")? } else {
+                    let r = s.waiting.remove(i) catch { _ => break }
+                    s.bus.refuse(r.call, "org.freedesktop.PolicyKit1.Error.Cancelled", "cancelled")?
+                }
+                break
+            }
+        } else { s.bus.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "no such method")? }
+    }
+}
+
+fn State.answer(mut s: State) needs { ipc.Sock } fails { ipc.Error } {
+    let Some(t) = std.mem.replace(mut s.talk, .None) else { return }
+    let text = s.secret.reveal()
+    let wrong = try { t.answer(text)?; "" } catch { ipc.Error { what } => what }
+    std.text.zeroize(mut text)
+    s.talk = .Some(move t)
+    if wrong != "" { fail ipc.Error { what: wrong } }
+    s.secret.wipe()
+    s.asked = false
+}
+
+fn State.heard(mut s: State) needs { ipc.Sock, std.sys.Fs } fails { dbus.Error, ipc.Error } {
+    loop {
+        let Some(t) = std.mem.replace(mut s.talk, .None) else { return }
+        // The helper going away without a verdict means no.
+        let got = try { t.next()? } catch { _ => .Some(auth.Step.Refused("")) }
+        s.talk = .Some(move t)
+        let Some(step) = got else { return }
+        match step {
+            .Ask { text, .. } => {
+                s.asked = true
+                s.ask = if text.lower().starts_with("password") { "" } else { text.trim().clone() }
+                if s.busy { s.answer()? }
+            }
+            .Info(x) | .Problem(x) => s.note = x.clone()
+            .Done => return s.finish("")?
+            .Refused(_) => {
+                s.failed += 1
+                if s.failed >= 3 { return s.finish("Failed")? }
+                s.begin()
+                s.note = s.ctx.t("auth.wrong")
+                return
+            }
+        }
+    }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        match m {
+            .Bus => s.calls()?
+            .Talk => s.heard()?
+            .Settings => { let _ = s.ctx.refresh() }
+            .Secret(c) => if !s.busy { s.secret.edit(move c); s.note = "" }
+            .Allow => if !s.busy { s.busy = true; s.note = ""; if s.asked { s.answer()? } }
+            .Cancel => s.finish("Cancelled")?
+            .Shown(focused) => if focused && s.fresh { s.fresh = false; cmds.focus(ui.Id.root().child("root").child("entry").child("field")) }
+        }
+    } catch {
+        dbus.Error { what, .. } => { std.sys.Stdio.eprintln("bloody-polkit: $what"); s.done = true }
+        ipc.Error { what } => { s.begin(); s.note = s.ctx.tr.f("auth.failed", [("reason", what)]) }
+    }
+    if s.done { cmds.quit() }
+    if s.waiting.len() == 0 { s.fresh = true }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.waiting.len() == 0 { return }
+    let r = s.waiting[0]
+    let look = s.ctx.look
+    let t = look.colors()
+    s.ctx.root(mut v, 20.0) { mut v =>
+        v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            kit.icon(mut v, "icon", "lock", 28.0, t.accent)
+            let big = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(t.text) })
+            v.text_box("title", s.ctx.t("polkit.title"), .Fill, .Hug, big)
+            v.describe_heading()
+        }
+        let body = v.style(ui.Style { color: .Some(t.text), pad: ui.Insets.xy(0.0, 10.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+        v.text_box("message", r.message, .Fill, .Hug, body)
+        let who = if r.user.full != "" { r.user.full.clone() } else { r.user.name.clone() }
+        let small = v.style(ui.Style { color: .Some(t.muted), pad: ui.Insets.xy(0.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        v.text_box("who", s.ctx.tr.f("polkit.user", [("name", who)]), .Fill, .Hug, small)
+        v.col("entry", ui.Box {}) { mut v =>
+            kit.secret_input(mut v, "field", if s.ask != "" { s.ask.clone() } else { s.ctx.t("auth.password") }, s.secret, look, { move c => Msg.Secret(move c) })
+            v.on_key(.Enter, ui.Mods {}, .Allow)
+        }
+        let bad = v.style(ui.Style { color: .Some(if s.busy { t.muted } else { look.danger() }), pad: ui.Insets.xy(0.0, 8.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        v.text_box("note", if s.busy { s.ctx.t("auth.checking") } else { s.note.clone() }, .Fill, .Fill, bad)
+        v.describe_live_polite()
+        v.row("buttons", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            kit.button(mut v, "cancel", s.ctx.t("common.cancel"), kit.ButtonStyle {}, look, .Cancel)
+            kit.button(mut v, "allow", s.ctx.t("polkit.allow"), kit.ButtonStyle { kind: .Primary, disabled: s.busy }, look, .Allow)
+        }
+        v.key(.Escape, ui.Mods {}, .Cancel)
+    }
+}
+
+/// Registers with polkitd for this login session.
+fn register(mut b: dbus.Bus, lang: str) needs { ipc.Sock, std.sys.Env } fails { dbus.Error } {
+    let id = std.sys.Env.var_non_empty("XDG_SESSION_ID") ?? ""
+    let subject = dbus.Value.Struct([dbus.s("unix-session"), dbus.dict([("session-id", dbus.s(id))])])
+    let _ = b.call("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority", "RegisterAuthenticationAgent"
+        [subject, dbus.s(lang.replace("-", "_")), dbus.s(PATH)], 10000)?
+}
+
+fn run() needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { dbus.Error } {
+    let bus = dbus.Bus.system()?
+    let ctx = shell.Context.open()
+    register(mut bus, ctx.tr.lang)?
+    let s = State { ctx, bus, secret: kit.Secret.new() }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    while r.next(mut s,
+        { s, mut sh =>
+            if s.waiting.len() > 0 {
+                sh.window_with(ui.app.MAIN, "Permission needed", ui.app.WindowSpec {
+                    kind: .FloatingPanel { size: ui.Size { w: 440.0, h: 300.0 } }, theme: s.ctx.theme()
+                    // Above everything and holding the keyboard, so that no other window can catch the password.
+                    wayland: .Some(ui.WaylandOptions { layer: .Some(.Overlay), keyboard: .Exclusive })
+                })
+                sh.on_change { info => Msg.Shown(info.focused) }
+            }
+            sh.fd(s.bus.conn.fd, .Bus)
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.talk is .Some(t) { sh.fd(t.conn.fd, .Talk) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {}
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, auth.Pam } {
+        auth.guard()
+        // Without polkit, or with another agent already there, there is nothing to do and no point in trying again.
+        run() catch { dbus.Error { what, .. } => std.sys.Stdio.eprintln("bloody-polkit: $what") }
+        0
+    }
+}
+
+fn who(n: u32) -> dbus.Value { dbus.Value.Struct([dbus.s("unix-user"), dbus.dict([("uid", dbus.Value.U32(n))])]) }
+
+test "polkit's user list prefers the person sitting here" {
+    let passwd = "root:x:0:0:root:/root:/bin/sh\nana:x:1000:1000:Ana,,:/home/ana:/bin/sh\n"
+    let list = dbus.array("(sa{sv})", [who(0), who(1000)])
+    let Some(a) = pick_user(list, 1000, passwd) else { assert false; return }
+    assert a.name == "ana" && a.full == "Ana"
+    let Some(b) = pick_user(list, 1001, passwd) else { assert false; return }
+    assert b.name == "root"
+}

@@ -1,0 +1,26 @@
+/// Program icons, found and decoded once and then shared by all windows.
+namespace shell
+
+pub struct AppIcons { priv themes: xdg.IconThemes, priv px: u32, priv made: Map<str, image.Image> = Map.new(), priv missing: Map<str, bool> = Map.new() }
+
+pub fn AppIcons.open(px: u32) -> AppIcons needs { std.sys.Env, std.sys.Fs } {
+    AppIcons { themes: xdg.load_icon_themes(["Papirus", "breeze", "Adwaita", "AdwaitaLegacy"]), px }
+}
+
+/// Puts the icon called `name` into `to`, loading it if needed. Returns false if there is none.
+pub fn AppIcons.offer(mut a: AppIcons, name: str, mut to: Pictures) -> bool needs { std.sys.Fs } {
+    if name == "" || a.missing.lookup_str(name) is .Some(_) { return false }
+    if to.knows(name) { return true }
+    if a.made.lookup_str(name) is .None {
+        let img: Option<image.Image> = if a.themes.find(name, a.px.to_u64()) is .Some(path) { load_picture(path, a.px, a.px) } else { .None }
+        let Some(i) = move img else { let _ = a.missing.put(name.clone(), true); return false }
+        let _ = a.made.put(name.clone(), move i)
+    }
+    if a.made.lookup_str(name) is .Some(i) { to.add(name, image.Image { w: i.w, h: i.h, pixels: i.pixels.clone() }) }
+    true
+}
+
+/// Draws a program's icon, or a plain one while it is loading or if it has none.
+pub fn app_icon<Msg>(mut v: ui.View<Msg>, key: str, from: Pictures, name: str, size: f32, ink: ui.Color) {
+    if !from.draw(mut v, key, name, size, size) { kit.icon(mut v, key, "app", size, ink); v.decorative() }
+}

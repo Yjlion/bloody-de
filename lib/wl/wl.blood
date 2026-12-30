@@ -110,9 +110,21 @@ pub fn Client.bind(mut c: Client, iface: str, version: u32) -> Option<u32> needs
     let found: Option<(u32, u32)> = .None
     for g in c.globals { if g.iface == iface && found.is_none() { found = .Some((g.name, std.num.min(g.version, version))) } }
     let .Some((name, v)) = found else { return .None }
+    .Some(c.bind_name(name, iface, v)?)
+}
+
+/// Binds one particular global.
+pub fn Client.bind_name(mut c: Client, name: u32, iface: str, version: u32) -> u32 needs { ipc.Sock } fails { Error } {
     let id = c.new_id()
-    c.request(REGISTRY, 0, [Arg.Uint(name), Arg.Text(iface.clone()), Arg.Uint(v), Arg.Uint(id)])?
-    .Some(id)
+    c.request(REGISTRY, 0, [Arg.Uint(name), Arg.Text(iface.clone()), Arg.Uint(version), Arg.Uint(id)])?
+    id
+}
+
+/// The names of all globals called `iface`.
+pub fn Client.names(c: Client, iface: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for g in c.globals { if g.iface == iface { out.push(g.name) } }
+    out
 }
 
 /// The next event, waiting up to `timeout_ms` (0 only polls, -1 waits forever).

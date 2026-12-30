@@ -1,0 +1,73 @@
+/// The open windows of all programs, through `zwlr_foreign_toplevel_manager_v1`.
+namespace wl
+
+@derive(Eq)
+pub struct Toplevel {
+    priv id: u32
+    pub title: str = ""
+    pub app: str = ""
+    pub active: bool = false
+    pub minimized: bool = false
+    pub maximized: bool = false
+}
+
+pub struct Windows { pub client: Client, priv manager: u32, priv seat: u32, pub list: Vec<Toplevel> = [] }
+
+pub fn Windows.open() -> Windows needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let c = Client.open()?
+    let .Some(seat) = c.bind("wl_seat", 1)? else { c.conn.close(); fail Error { what: "the compositor has no seat" } }
+    let .Some(m) = c.bind("zwlr_foreign_toplevel_manager_v1", 3)? else { c.conn.close(); fail Error { what: "the compositor does not list windows" } }
+    c.sync()?
+    Windows { client: move c, manager: m, seat }
+}
+
+/// Handles what has arrived. Returns whether the list changed.
+pub fn Windows.refresh(mut w: Windows) -> bool needs { ipc.Sock } fails { Error } {
+    let changed = false
+    loop {
+        let .Some(e) = w.client.next(0)? else { return changed }
+        if e.object == w.manager {
+            if e.code == 0 { w.list.push(Toplevel { id: e.uint()? }) }
+            continue
+        }
+        let at = w.list.len()
+        for i in 0..w.list.len() { if w.list[i].id == e.object { at = i } }
+        if at == w.list.len() { continue }
+        match e.code {
+            0 => w.list[at].title = e.text()?
+            1 => w.list[at].app = e.text()?
+            4 => {
+                let states = e.array()?
+                w.list[at].active = false
+                w.list[at].minimized = false
+                w.list[at].maximized = false
+                let i: u64 = 0
+                while i + 3 < states.len() {
+                    match states[i] { 0 => w.list[at].maximized = true, 1 => w.list[at].minimized = true, 2 => w.list[at].active = true, _ => {} }
+                    i += 4
+                }
+            }
+            // `done` ends a group of changes.
+            5 => changed = true
+            6 => {
+                w.client.request(e.object, 7, [])?
+                let _ = w.list.remove(at) catch { _ => continue }
+                changed = true
+            }
+            _ => {}
+        }
+    }
+}
+
+fn Windows.ask(w: Windows, i: u64, code: u16) needs { ipc.Sock } fails { Error } { if i < w.list.len() { w.client.request(w.list[i].id, code, [])? } }
+
+/// Brings a window to the front.
+pub fn Windows.activate(w: Windows, i: u64) needs { ipc.Sock } fails { Error } {
+    if i >= w.list.len() { return }
+    w.ask(i, 3)?
+    w.client.request(w.list[i].id, 4, [Arg.Uint(w.seat)])?
+}
+
+pub fn Windows.minimize(w: Windows, i: u64) needs { ipc.Sock } fails { Error } { w.ask(i, 2)? }
+pub fn Windows.maximize(w: Windows, i: u64, on: bool) needs { ipc.Sock } fails { Error } { w.ask(i, if on { 0 } else { 1 })? }
+pub fn Windows.close(w: Windows, i: u64) needs { ipc.Sock } fails { Error } { w.ask(i, 5)? }

@@ -1,0 +1,323 @@
+/// `bloody-panel [menu|status|calendar|power]`
+///
+/// The first copy stays running and shows the bar; later ones open one of its menus.
+namespace panel
+
+const BAR: f32 = 46.0
+
+@derive(Copy, Eq)
+enum Win { Bar, Popup }
+
+@derive(Copy, Eq)
+enum Popup { None, Menu, Status, Calendar, Power, Window(u64) }
+
+@derive(Copy, Eq)
+enum Leave { Logout, Sleep, Restart, Off }
+
+enum Msg {
+    Clock, Settings, Command, Windows, Audio, System, Apps
+    Open(Popup)
+    Close
+    /// The pop-up's window changed; true when it has the keyboard.
+    Shown(bool)
+    /// A button in the window list.
+    Task(u64)
+    Raise(u64)
+    Minimize(u64)
+    Maximize(u64)
+    Shut(u64)
+    Find(str)
+    Category(str)
+    Move(i64)
+    Start
+    Launch(str)
+    Run(str)
+    Volume(f32)
+    Brightness(f32)
+    /// Applies the last slider positions; dragging would otherwise start hundreds of programs.
+    Slide
+    Mute
+    Output(u64)
+    Dark
+    Reader
+    Layout
+    Month(i64)
+    Lock
+    Leave(Leave)
+    Sure
+}
+
+struct State {
+    ctx: shell.Context
+    remote: dbus.Remote
+    windows: Option<wl.Windows>
+    sound: audio.Audio
+    system: Option<dbus.Bus>
+    battery: Option<system.Battery> = .None
+    apps: Vec<xdg.App> = []
+    apps_watch: ipc.Watch
+    icons: shell.AppIcons
+    on_bar: shell.Pictures
+    on_popup: shell.Pictures
+    now: std.time.DateTime
+    popup: Popup = .None
+    /// The pop-up has just been opened and has not had the keyboard yet.
+    fresh: bool = false
+    find: str = ""
+    category: str = ""
+    picked: u64 = 0
+    month: std.time.Date
+    leaving: Option<Leave> = .None
+    volume: Option<f32> = .None
+    light: Option<f32> = .None
+    lit: Option<f64> = .None
+    sliding: bool = false
+    done: bool = false
+}
+
+const CATEGORIES: [(str, str, str); 9] = [
+    ("Network", "globe", "internet"), ("Office", "file-text", "office"), ("Graphics", "picture", "graphics"), ("AudioVideo", "music", "media")
+    ("Game", "play", "games"), ("Development", "terminal", "development"), ("Education", "info", "education"), ("Utility", "calculator", "tools"), ("System", "settings", "system")
+]
+
+/// The programs the menu shows: a category, or everything that matches the search.
+fn State.found(s: State) -> Vec<xdg.App> {
+    let out: Vec<xdg.App> = []
+    let want = s.find.trim().lower()
+    let first: u64 = 0
+    for a in s.apps {
+        if want == "" {
+            if s.category == "" || a.categories.contains(s.category) { out.push(a.clone()) }
+            continue
+        }
+        let name = a.name.lower()
+        // Names that start with the search come first.
+        if name.starts_with(want) { out.insert(first, a.clone()) catch { _ => {} }; first += 1; continue }
+        let hit = name.contains(want) || a.generic.lower().contains(want) || a.comment.lower().contains(want)
+        for k in a.keywords { if k.lower().starts_with(want) { hit = true } }
+        if hit { out.push(a.clone()) }
+    }
+    out
+}
+
+/// The desktop entry a window belongs to.
+fn State.app_of(s: State, id: str) -> Option<xdg.App> {
+    let low = id.lower()
+    for a in s.apps { if a.id.lower() == "$low.desktop" || (a.wm_class != "" && a.wm_class.lower() == low) { return .Some(a.clone()) } }
+    // Many programs use only the last part of their reverse domain name.
+    for a in s.apps { if a.id.lower().ends_with(".$low.desktop") { return .Some(a.clone()) } }
+    .None
+}
+
+fn State.watch_apps(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    s.apps = xdg.menu_apps(s.ctx.tr.lang)
+    s.apps_watch.clear()
+    for d in xdg.data_dirs() { let _ = s.apps_watch.add("$d/applications") }
+}
+
+fn State.show(mut s: State, p: Popup) needs { std.sys.Clock, std.sys.Fs } {
+    s.popup = if s.popup == p { .None } else { p }
+    s.fresh = true
+    s.find = ""
+    s.category = ""
+    s.picked = 0
+    s.leaving = .None
+    s.now = shell.local_now()
+    s.month = s.now.date
+    s.lit = system.brightness()
+    s.on_popup = shell.Pictures.new()
+}
+
+fn State.command(mut s: State, c: str) needs { std.sys.Clock, std.sys.Fs } {
+    match c { "menu" => s.show(.Menu), "status" => s.show(.Status), "calendar" => s.show(.Calendar), "power" => s.show(.Power), "quit" => s.done = true, _ => {} }
+}
+
+fn go(what: str) needs { ipc.Sock, std.sys.Env } { let _ = dbus.tell("org.bloody.Session", what) }
+
+fn State.launch(mut s: State, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    s.popup = .None
+    for a in s.apps { if a.id == id { a.launch([]) catch { _ => std.sys.Stdio.eprintln("bloody-panel: cannot start $id") } } }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        match m {
+            .Clock => { s.now = shell.local_now(); if s.sound.fd() < 0 { let _ = s.sound.refresh() } }
+            .Settings => { let lang = s.ctx.tr.lang.clone(); if s.ctx.refresh() && s.ctx.tr.lang != lang { s.watch_apps() } }
+            .Command => for c in s.remote.commands()? { s.command(c) }
+            .Windows => if std.mem.replace(mut s.windows, .None) is .Some(w) { let _ = w.refresh()?; s.windows = .Some(move w) }
+            .Audio => { let _ = s.sound.refresh() }
+            .System => if std.mem.replace(mut s.system, .None) is .Some(b) {
+                loop { let .Some(_) = b.next(0)? else { break } }
+                s.battery = system.battery(mut b)
+                s.system = .Some(move b)
+            }
+            .Apps => if s.apps_watch.changed() { s.watch_apps() }
+            .Open(p) => s.show(p)
+            .Close => s.popup = .None
+            // Only messages from the pop-up's own window can move the focus there.
+            .Shown(focused) => if focused && s.fresh {
+                s.fresh = false
+                if s.popup is .Menu { cmds.focus(ui.Id.root().child("page").child("place").child("menu").child("find")) }
+            }
+            .Task(i) => if s.windows is .Some(w) && i < w.list.len() { if w.list[i].active { w.minimize(i)? } else { w.activate(i)? } }
+            .Raise(i) => { s.popup = .None; if s.windows is .Some(w) { w.activate(i)? } }
+            .Minimize(i) => { s.popup = .None; if s.windows is .Some(w) { w.minimize(i)? } }
+            .Maximize(i) => { s.popup = .None; if s.windows is .Some(w) && i < w.list.len() { w.maximize(i, !w.list[i].maximized)?; w.activate(i)? } }
+            .Shut(i) => { s.popup = .None; if s.windows is .Some(w) { w.close(i)? } }
+            .Find(x) => { s.find = x; s.picked = 0 }
+            .Category(c) => { s.category = c; s.find = ""; s.picked = 0 }
+            .Move(by) => {
+                let n = s.found().len().to_i64()
+                if n > 0 { s.picked = ((s.picked.to_i64() + by + n) % n).to_u64() }
+            }
+            .Start => { let list = s.found(); if s.picked < list.len() { s.launch(list[s.picked].id) } }
+            .Launch(id) => s.launch(id)
+            .Run(cmd) => { s.popup = .None; xdg.spawn([cmd.clone()], xdg.home()) catch { _ => std.sys.Stdio.eprintln("bloody-panel: cannot start $cmd") } }
+            .Volume(x) => { s.volume = .Some(x); s.slide(mut cmds) }
+            .Brightness(x) => { s.light = .Some(x); s.lit = .Some(x.to_f64()); s.slide(mut cmds) }
+            .Slide => {
+                s.sliding = false
+                if s.volume is .Some(x) && s.sound.main(.Output) is .Some(n) { audio.set_volume(n.id, x.to_f64()); if n.muted && x > 0.0 { audio.set_muted(n.id, false) } }
+                if s.light is .Some(x) { let _ = system.set_brightness(x.to_f64()) }
+                s.volume = .None
+                s.light = .None
+            }
+            .Mute => if s.sound.main(.Output) is .Some(n) { audio.set_muted(n.id, !n.muted) }
+            .Output(id) => audio.set_default(id)
+            .Dark => { let _ = shell.save_text("appearance.mode", if s.ctx.look.dark { "light" } else { "dark" }) }
+            .Reader => go("screen-reader")
+            .Layout => go("next-layout")
+            .Month(by) => s.month = add_months(s.month, by)
+            .Lock => { s.popup = .None; go("lock") }
+            .Leave(l) => { if l is .Sleep { s.popup = .None; let _ = system.power(.Sleep, true) } else { s.leaving = .Some(l) } }
+            .Sure => {
+                s.popup = .None
+                match s.leaving { .Some(.Logout) => go("logout"), .Some(.Restart) => { let _ = system.power(.Restart, true) }, .Some(.Off) => { let _ = system.power(.Off, true) }, _ => {} }
+            }
+        }
+    } catch {
+        dbus.Error { what, .. } => s.broken(what)
+        wl.Error { what } => s.broken(what)
+    }
+    if s.done { cmds.quit() }
+}
+
+/// Leaves with an error, so that the session starts a fresh panel.
+fn State.broken(mut s: State, what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloody-panel: $what"); s.done = true }
+
+fn State.slide(mut s: State, mut cmds: ui.Cmds<Msg>) { if !s.sliding { s.sliding = true; cmds.after(std.time.millis(60), .Slide) } }
+
+/// The first day of the month `by` months away.
+fn add_months(d: std.time.Date, by: i64) -> std.time.Date {
+    let n = d.year.to_i64() * 12 + d.month.to_u64().to_i64() - 1 + by
+    let first = std.time.days_from_civil(std.time.Date { year: d.year, month: d.month, day: d.day }) - d.day.to_u64().to_i64() + 1
+    // Steps a day at a time from the edge of the month; there are never more than a few hundred.
+    let step: i64 = if by >= 0 { 1 } else { -1 }
+    let at = first
+    loop {
+        let c = std.time.civil_from_days(at)
+        if c.year.to_i64() * 12 + c.month.to_u64().to_i64() - 1 == n && c.day.to_u64() == 1 { return c }
+        at += step
+    }
+}
+
+fn specs(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let theme = s.ctx.theme()
+    sh.window_with(Win.Bar, "Panel", ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.Size { w: 800.0, h: BAR } }, theme
+        wayland: .Some(ui.WaylandOptions { layer: .Some(.Top), bottom: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: BAR.to_i32(), keyboard: .OnDemand })
+    })
+    if !(s.popup is .None) {
+        sh.window_with(Win.Popup, "Panel menu", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.Size { w: 800.0, h: 600.0 } }, theme
+            wayland: .Some(ui.WaylandOptions { layer: .Some(.Overlay), top: .Some(0), bottom: .Some(0), left: .Some(0), right: .Some(0), keyboard: .Exclusive })
+        })
+        sh.on_change { info => Msg.Shown(info.focused) }
+    }
+    sh.every("clock", std.time.millis(5000), .Clock)
+    sh.fd(s.ctx.fd(), .Settings)
+    sh.fd(s.remote.fd(), .Command)
+    sh.fd(s.apps_watch.fd, .Apps)
+    if s.windows is .Some(w) { sh.fd(w.client.conn.fd, .Windows) }
+    if s.sound.fd() >= 0 { sh.fd(s.sound.fd(), .Audio) }
+    if s.system is .Some(b) { sh.fd(b.conn.fd, .System) }
+}
+
+/// Loads a few missing icons at a time, so that the menu opens at once. Returns whether some are left.
+fn State.more_icons(mut s: State) -> bool needs { std.sys.Fs } {
+    let want: Vec<str> = []
+    let ids: Vec<str> = []
+    if s.windows is .Some(w) { for t in w.list { ids.push(t.app.clone()) } }
+    for id in ids { if s.app_of(id) is .Some(a) { let _ = s.icons.offer(a.icon, mut s.on_bar) } }
+    if !(s.popup is .Menu) { return false }
+    let n: u64 = 0
+    for a in s.found() {
+        if s.on_popup.knows(a.icon) { continue }
+        want.push(a.icon.clone())
+        n += 1
+        if n == 8 { break }
+    }
+    let got = false
+    for name in want { if s.icons.offer(name, mut s.on_popup) { got = true } }
+    got
+}
+
+fn run(command: str) -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { dbus.Error } {
+    let Some(remote) = dbus.Remote.open("org.bloody.Panel")? else {
+        return if command != "" && dbus.tell("org.bloody.Panel", command) { 0u8 } else { 1u8 }
+    }
+    let now = shell.local_now()
+    let s = State {
+        ctx: shell.Context.open(), remote, windows: open_windows(), sound: audio.Audio.open(), system: open_system(), apps_watch: ipc.Watch.open()
+        icons: shell.AppIcons.open(64), on_bar: shell.Pictures.new(), on_popup: shell.Pictures.new(), now, month: now.date
+    }
+    if std.mem.replace(mut s.system, .None) is .Some(b) { s.battery = system.battery(mut b); s.system = .Some(move b) }
+    s.watch_apps()
+    if command != "" { s.command(command) }
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let scales: (u64, u64) = (0, 0)
+    while r.next(mut s,
+        { s, mut sh => specs(s, mut sh) },
+        { id, s, mut v => match id { .Bar => bar(s, mut v), .Popup => popup(s, mut v) } },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let want = (s.ctx.settings.scale * 1000.0).to_u64()
+        if scales.0 != want && r.with_window(Win.Bar, { mut w => let _ = w.set_ui_scale(want) }) { scales.0 = want }
+        if s.popup is .None { scales.1 = 0 } else if scales.1 != want && r.with_window(Win.Popup, { mut w => let _ = w.set_ui_scale(want) }) { scales.1 = want }
+        let more = s.more_icons()
+        if s.on_bar.waiting() && r.with_window(Win.Bar, { mut w => s.on_bar.flush(mut w) }) { r.invalidate(Win.Bar) }
+        if s.on_popup.waiting() && r.with_window(Win.Popup, { mut w => s.on_popup.flush(mut w) }) { r.invalidate(Win.Popup) }
+        if more { r.wake_now() }
+    }
+    s.sound.close()
+    // Only "quit" is a proper end; the session starts the panel again after anything else.
+    1
+}
+
+fn open_windows() -> Option<wl.Windows> needs { ipc.Sock, std.sys.Env } {
+    let w = wl.Windows.open() catch { _ => return .None }
+    .Some(move w)
+}
+
+fn open_system() -> Option<dbus.Bus> needs { ipc.Sock, std.sys.Env } {
+    let b = dbus.Bus.system() catch { _ => return .None }
+    system.watch_battery(mut b) catch { _ => {} }
+    .Some(move b)
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } {
+        run(args.get(0) ?? "") catch { dbus.Error { what, .. } => { std.sys.Stdio.eprintln("bloody-panel: $what"); 1u8 } }
+    }
+}
+
+test "months step over year ends" {
+    let d = std.time.civil_from_days(20088)
+    let b = add_months(d, -1)
+    assert b.day.to_u64() == 1
+    let c = add_months(d, 13)
+    assert (c.year.to_i64() * 12 + c.month.to_u64().to_i64()) - (d.year.to_i64() * 12 + d.month.to_u64().to_i64()) == 13
+}

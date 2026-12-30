@@ -1,0 +1,16 @@
+/// `bloody-polkit`: asks for a password when a program wants to change the system.
+Package {
+    name: "polkit"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "auth", allow_ffi: true }
+        Dep { name: "i18n" }
+        Dep { name: "shell" }
+        Dep { name: "kit" }
+        Dep { name: "xdg" }
+        Dep { name: "dbus" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

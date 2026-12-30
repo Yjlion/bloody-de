@@ -6,10 +6,12 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -99,26 +101,90 @@ int32_t bloody_ipc_memfd(const uint8_t *data, size_t len) {
     return fd;
 }
 
-// Starts a program with both ends of its standard input and output on one socket. `argv` is a list of
-// NUL-terminated words. Returns our end or -errno. The program is nobody's child, so it leaves no zombie.
-int32_t bloody_ipc_spawn(const uint8_t *argv, size_t len) {
-    char *words[32];
-    int n = 0, sv[2];
+#define MAX_WORDS 64
+
+// Points `words` at the NUL-terminated words in `argv`.
+static int split(const uint8_t *argv, size_t len, char **words) {
+    int n = 0;
     if (len == 0 || argv[len - 1] != 0) return -EINVAL;
     for (size_t at = 0; at < len; at += strlen((const char *)argv + at) + 1) {
-        if (n == 31) return -E2BIG;
+        if (n == MAX_WORDS - 1) return -E2BIG;
         words[n++] = (char *)(uintptr_t)(argv + at);
     }
     words[n] = NULL;
+    return 0;
+}
+
+// Undoes signal settings a new program should not inherit. Async-signal-safe.
+static void fresh_signals(void) {
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    signal(SIGPIPE, SIG_DFL);
+}
+
+// Starts a child with no input. Returns a pidfd, which becomes readable when the child ends, or -errno.
+int32_t bloody_ipc_child(const uint8_t *argv, size_t len) {
+    char *words[MAX_WORDS];
+    int bad = split(argv, len, words);
+    if (bad) return bad;
+    pid_t p = fork();
+    if (p < 0) return -errno;
+    if (p == 0) {
+        fresh_signals();
+        int null = open("/dev/null", O_RDONLY);
+        if (null >= 0) dup2(null, 0);
+        execvp(words[0], words);
+        _exit(127);
+    }
+    int fd = (int)syscall(SYS_pidfd_open, p, 0);
+    return fd < 0 ? -errno : fd;
+}
+
+// The exit status of a child that has ended (255 for a signal), or -1 while it runs.
+int32_t bloody_ipc_reap(int32_t fd) {
+    siginfo_t i = { 0 };
+    if (waitid(P_PIDFD, (id_t)fd, &i, WEXITED | WNOHANG) < 0) return 255;
+    if (i.si_pid == 0) return -1;
+    return i.si_code == CLD_EXITED ? i.si_status : 255;
+}
+
+void bloody_ipc_poll(const int32_t *fds, size_t n, uint8_t *ready, size_t cap, int32_t timeout_ms) {
+    struct pollfd p[64];
+    if (n > 64) n = 64;
+    if (n > cap) n = cap;
+    for (size_t i = 0; i < n; i++) p[i] = (struct pollfd){ fds[i], POLLIN, 0 };
+    if (poll(p, n, timeout_ms) <= 0) return;
+    for (size_t i = 0; i < n; i++) ready[i] = p[i].revents != 0;
+}
+
+int32_t bloody_ipc_exec(const uint8_t *argv, size_t len) {
+    char *words[MAX_WORDS];
+    int bad = split(argv, len, words);
+    if (bad) return bad;
+    fresh_signals();
+    execvp(words[0], words);
+    return -errno;
+}
+
+// `pair` is NAME=value. The copy is never freed, as putenv keeps it.
+void bloody_ipc_setenv(const uint8_t *pair, size_t len) {
+    char *copy = strndup((const char *)pair, len);
+    if (copy && strchr(copy, '=')) putenv(copy);
+}
+
+// Starts a program with both ends of its standard input and output on one socket. `argv` is a list of
+// NUL-terminated words. Returns our end or -errno. The program is nobody's child, so it leaves no zombie.
+int32_t bloody_ipc_spawn(const uint8_t *argv, size_t len) {
+    char *words[MAX_WORDS];
+    int sv[2], bad = split(argv, len, words);
+    if (bad) return bad;
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0) return -errno;
     pid_t p = fork();
     if (p == 0) {
         // Only async-signal-safe calls from here on: other threads may hold locks.
         if (fork() != 0) _exit(0);
-        sigset_t none;
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        signal(SIGPIPE, SIG_DFL);
+        fresh_signals();
         dup2(sv[1], 0);
         dup2(sv[1], 1);
         execvp(words[0], words);

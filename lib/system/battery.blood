@@ -1,0 +1,29 @@
+/// The battery, through UPower.
+namespace system
+
+const UPOWER: str = "org.freedesktop.UPower"
+const DISPLAY_DEVICE: str = "/org/freedesktop/UPower/devices/DisplayDevice"
+
+@derive(Copy, Eq, Show)
+pub struct Battery { pub percent: u64, pub charging: bool, pub full: bool, pub minutes: u64 }
+
+/// Follows the battery that stands for all of them. `bus` signals changes; call `read` after each.
+pub fn watch_battery(mut b: dbus.Bus) needs { ipc.Sock } fails { dbus.Error } {
+    b.watch("type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='$DISPLAY_DEVICE'")?
+}
+
+/// Nothing on computers without a battery or without UPower.
+pub fn battery(mut b: dbus.Bus) -> Option<Battery> needs { ipc.Sock } {
+    let p = b.get_all(UPOWER, DISPLAY_DEVICE, "org.freedesktop.UPower.Device") catch { _ => return .None }
+    let get = "IsPresent"
+    if p.at(get) is .Some(v) && !v.truthy() { return .None }
+    // 2 is a battery; the display device is a line power source on desktops.
+    if (if p.at("Type") is .Some(v) { v.int() } else { 0 }) != 2 { return .None }
+    let state = if p.at("State") is .Some(v) { v.int() } else { 0 }
+    let left = p.at(if state == 1 { "TimeToFull" } else { "TimeToEmpty" })
+    .Some(Battery {
+        percent: if p.at("Percentage") is .Some(v) { (v.float() + 0.5).to_u64() } else { 0 }
+        charging: state == 1 || state == 5, full: state == 4
+        minutes: if left is .Some(v) { (std.num.max<i64>(v.int(), 0) / 60).to_u64() } else { 0 }
+    })
+}

@@ -1,0 +1,286 @@
+/// `bloody-session [COMMAND]`
+///
+/// Without a command it starts the desktop: first outside the compositor to prepare it, then again
+/// inside (`inside`) to run and watch the panel, the desktop and the rest. Other commands go to the
+/// running session: lock, logout, next-layout, screen-reader, screenshot, terminal, brighter, darker.
+namespace session
+
+const BUS_NAME: str = "org.bloody.Session"
+
+/// A program that belongs to the session and is started again if it crashes.
+struct Program { argv: Vec<str>, child: ipc.Child, since: i64, crashes: u64 = 0, again_at: i64 = 0 }
+
+struct Session {
+    ctx: shell.Context
+    remote: dbus.Remote
+    system: Option<dbus.Bus> = .None
+    /// Holds sleep back until the screen is locked.
+    hold: i32 = -1
+    programs: Vec<Program> = []
+    locker: Option<Program> = .None
+    idle_lock: Option<wl.Idle> = .None
+    idle_dark: Option<wl.Idle> = .None
+    dark: Option<wl.Dark> = .None
+    reader: bool = false
+    done: bool = false
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloody-session: $what") }
+
+fn start(move argv: Vec<str>) -> Program needs { ipc.Sock, std.sys.Clock } {
+    let child = ipc.Child.start(argv)
+    Program { argv, child, since: now_ms() }
+}
+
+/// Runs a short command to its end, ignoring failure: these are all niceties.
+fn quietly(program: str, args: [str]) needs { std.sys.Process } {
+    let list: Vec<str> = []
+    for a in args { list.push(a.clone()) }
+    let _ = std.sys.Process.run_status(std.sys.Command { program: program.clone(), args: list, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 10_000_000_000 }) catch { _ => return }
+}
+
+/// The system locale for a language, such as `de_DE.utf8`, if it is installed.
+fn locale_for(lang: str) -> Option<str> needs { std.sys.Process } {
+    let out = std.sys.Process.run(std.sys.Command { program: "locale", args: ["-a"], cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 5_000_000_000 }) catch { _ => return .None }
+    let want = lang.replace("-", "_")
+    let best: Option<str> = .None
+    for line in std.text.from_utf8_lossy(out.stdout).split("\n") {
+        let low = line.lower()
+        if !(low.ends_with(".utf8") || low.ends_with(".utf-8")) || !(low.starts_with(want.lower()) || low.starts_with("${want.lower()}_")) { continue }
+        // The country that shares the language's name, such as fr_FR, is the best guess.
+        if best is .None || line.starts_with("${want}_${want.upper()}") || line.starts_with("en_US") { best = .Some(line.clone()) }
+    }
+    best
+}
+
+fn prepare() -> u8 needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let s = shell.load_settings()
+    quietly("xdg-user-dirs-update", [])
+    ipc.set_env("XDG_CURRENT_DESKTOP", "Bloody:wlroots")
+    ipc.set_env("XDG_SESSION_DESKTOP", "bloody")
+    ipc.set_env("XDG_SESSION_TYPE", "wayland")
+    let lang = if s.language != "" { s.language.clone() } else { i18n.env_lang() }
+    ipc.set_env("BLOODY_LANGUAGE", if s.language != "" { "" } else { lang })
+    let has = i18n.match_lang(std.sys.Env.var_non_empty("LANG") ?? "C") ?? "en"
+    if has != lang && locale_for(lang) is .Some(l) { ipc.set_env("LANG", l); ipc.set_env("LC_ALL", "") }
+    ipc.set_env("LANGUAGE", lang.replace("-", "_"))
+    ipc.set_env("QT_QPA_PLATFORM", std.sys.Env.var_non_empty("QT_QPA_PLATFORM") ?? "wayland;xcb")
+    write_config(s) catch { _ => { say("cannot write to ${folder()}"); return 1 } }
+    let e = ipc.exec(["labwc", "-C", folder(), "-S", "bloody-session inside"])
+    say(e.what)
+    1
+}
+
+const EXPORTED: [str; 14] = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "BLOODY_LANGUAGE", "BLOODY_DATA", "LANG", "LANGUAGE", "XCURSOR_THEME", "XCURSOR_SIZE", "QT_QPA_PLATFORM", "PATH"]
+
+/// Tells programs that D-Bus and systemd start about this session.
+fn export_env() needs { std.sys.Env, std.sys.Process } {
+    let args: Vec<str> = ["--systemd"]
+    for name in EXPORTED { if std.sys.Env.var_non_empty(name) is .Some(_) { args.push(name.clone()) } }
+    quietly("dbus-update-activation-environment", args)
+    quietly("systemctl", ["--user", "--no-block", "start", "bloody-session.target"])
+}
+
+/// GNOME's names for accent colours, which GTK programs understand, with their hues.
+fn accent_name(rgb: u32) -> str {
+    let list: [(str, u32); 9] = [("blue", 0x3584e4), ("teal", 0x2190a4), ("green", 0x3a944a), ("yellow", 0xc88800), ("orange", 0xed5b00), ("red", 0xe62d42), ("pink", 0xd56199), ("purple", 0x9141ac), ("slate", 0x6f8396)]
+    let best = "blue"
+    let least: i64 = 1 << 40
+    for (name, c) in list {
+        let d: i64 = 0
+        for shift in [16u32, 8, 0] { let x = (rgb >> shift & 255).to_i64() - (c >> shift & 255).to_i64(); d += x * x }
+        if d < least { least = d; best = name.clone() }
+    }
+    best
+}
+
+/// Passes light or dark mode, accent and text size on to GTK programs.
+fn dress_others(s: shell.Settings) needs { std.sys.Process } {
+    let on = "org.gnome.desktop.interface"
+    quietly("gsettings", ["set", on.clone(), "color-scheme", if s.dark { "prefer-dark" } else { "prefer-light" }])
+    quietly("gsettings", ["set", on.clone(), "gtk-theme", if s.dark { "Adwaita-dark" } else { "Adwaita" }])
+    quietly("gsettings", ["set", on.clone(), "accent-color", accent_name(s.accent)])
+    quietly("gsettings", ["set", on.clone(), "text-scaling-factor", "${s.scale}"])
+}
+
+fn Session.watch_idle(mut s: Session) needs { ipc.Sock, std.sys.Env } {
+    if std.mem.replace(mut s.idle_lock, .None) is .Some(i) { i.client.conn.close() }
+    if std.mem.replace(mut s.idle_dark, .None) is .Some(i) { i.client.conn.close() }
+    s.idle_lock = idle_after(s.ctx.settings.lock_after)
+    s.idle_dark = idle_after(s.ctx.settings.screen_off_after)
+}
+
+fn idle_after(minutes: u64) -> Option<wl.Idle> needs { ipc.Sock, std.sys.Env } {
+    if minutes == 0 { return .None }
+    let i = wl.Idle.open((minutes * 60000).to_u32()) catch { _ => return .None }
+    .Some(move i)
+}
+
+fn Session.lock(mut s: Session) needs { ipc.Sock, std.sys.Clock } { if s.locker is .None { s.locker = .Some(start(["bloody-lock"])) } }
+
+/// Asks logind to wait for the lock screen before the computer sleeps.
+fn Session.hold_sleep(mut s: Session) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut s.system, .None) else { return }
+    if s.hold < 0 {
+        try {
+            let _ = b.call("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Inhibit", [dbus.s("sleep"), dbus.s("bloody-de"), dbus.s("Lock the screen first"), dbus.s("delay")], 5000)?
+            if b.conn.fds.len() > 0 { s.hold = b.conn.fds.pop() ?? -1 }
+        } catch { _ => {} }
+    }
+    s.system = .Some(move b)
+}
+
+fn Session.release_sleep(mut s: Session) needs { ipc.Sock } { if s.hold >= 0 { ipc.Sock.close(s.hold); s.hold = -1 } }
+
+fn Session.system_news(mut s: Session) needs { ipc.Sock, std.sys.Clock } {
+    let Some(b) = std.mem.replace(mut s.system, .None) else { return }
+    let sleep: Option<bool> = .None
+    let lock = false
+    loop {
+        let got = b.next(0) catch { _ => { b.close(); return } }
+        let Some(m) = got else { break }
+        if m.names("org.freedesktop.login1.Manager", "PrepareForSleep") { sleep = .Some(m.arg(0).truthy()) }
+        if m.names("org.freedesktop.login1.Session", "Lock") { lock = true }
+    }
+    s.system = .Some(move b)
+    if lock { s.lock() }
+    if sleep is .Some(going) {
+        if going {
+            if s.ctx.settings.lock_on_sleep { s.lock() }
+            // The locker takes its bus name once the screen is covered.
+            let tries: u64 = 0
+            while s.ctx.settings.lock_on_sleep && tries < 40 && !(s.remote.bus.has("org.bloody.Lock") catch { _ => true }) { std.sys.Clock.sleep(std.time.millis(100)); tries += 1 }
+            s.release_sleep()
+        } else { s.hold_sleep() }
+    }
+}
+
+/// Connects to logind for sleep and lock requests; the desktop also works without it.
+fn Session.join_logind(mut s: Session) needs { ipc.Sock, std.sys.Env } {
+    let b = dbus.Bus.system() catch { _ => return }
+    try {
+        b.watch("type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'")?
+        let r = b.call("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "GetSession", [dbus.s(std.sys.Env.var_non_empty("XDG_SESSION_ID") ?? "auto")], 5000)?
+        if r.len() > 0 { b.watch("type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Session',member='Lock',path='${r[0].text()}'")? }
+    } catch { _ => {} }
+    s.system = .Some(move b)
+    s.hold_sleep()
+}
+
+fn Session.command(mut s: Session, c: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match c {
+        "lock" => s.lock()
+        "logout" => s.done = true
+        "next-layout" => { let _ = shell.save_value("keyboard.current", "${(s.ctx.settings.layout + 1) % s.ctx.settings.layouts.len()}") }
+        "screen-reader" => { let _ = shell.save_bool("accessibility.screen_reader", !s.reader) }
+        "screenshot" => {
+            let dir = xdg.user_dir(.Pictures) ?? xdg.home()
+            let name = "${shell.stamp().replace("T", " ").replace(":", ".")}.png"
+            quietly("grim", ["$dir/$name"])
+        }
+        "brighter" | "darker" => if system.brightness() is .Some(b) { let _ = system.set_brightness(if c == "brighter" { b + 0.05 } else { b - 0.05 }) }
+        "terminal" => {
+            for t in ["xdg-terminal-exec", "foot", "kitty", "alacritty", "konsole", "gnome-terminal", "xterm"] {
+                if std.sys.which(t, .BinaryOnly) is .Some(_) { xdg.spawn([t.clone()], xdg.home()) catch { _ => {} }; break }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn Session.settings_changed(mut s: Session) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !s.ctx.refresh() { return }
+    write_config(s.ctx.settings) catch { _ => say("cannot write to ${folder()}") }
+    quietly("labwc", ["--reconfigure"])
+    dress_others(s.ctx.settings)
+    s.watch_idle()
+    if s.ctx.settings.screen_reader != s.reader { s.reader = s.ctx.settings.screen_reader; let _ = system.screen_reader(s.reader) }
+}
+
+/// Starts crashed programs again, but not for ever if they never get going.
+fn Session.tend(mut s: Session) needs { ipc.Sock, std.sys.Clock, std.sys.Stdio } {
+    let now = now_ms()
+    for i in 0..s.programs.len() {
+        let p = std.mem.replace(mut s.programs[i], Program { argv: [], child: ipc.Child {}, since: 0 })
+        if p.child.fd >= 0 && p.child.ended() is .Some(status) && status != 0 {
+            p.crashes = if now - p.since > 60000 { 1 } else { p.crashes + 1 }
+            say("${p.argv[0]} ended with status $status")
+            p.again_at = if p.crashes < 5 { now + 1000 } else { 0 }
+        }
+        if p.again_at > 0 && now >= p.again_at { p.child = ipc.Child.start(p.argv); p.since = now; p.again_at = 0 }
+        s.programs[i] = move p
+    }
+    if std.mem.replace(mut s.locker, .None) is .Some(p) {
+        // The screen stays locked when the lock screen dies, so it has to come back whatever happens.
+        if p.child.fd >= 0 && p.child.ended() is .Some(status) {
+            if status == 0 { return }
+            say("the lock screen ended with status $status")
+            p.again_at = now + 500
+        }
+        if p.again_at > 0 && now >= p.again_at { p.child = ipc.Child.start(p.argv); p.again_at = 0 }
+        s.locker = .Some(move p)
+    }
+}
+
+fn Session.idle_news(mut s: Session) needs { ipc.Sock, std.sys.Clock, std.sys.Env } {
+    if std.mem.replace(mut s.idle_lock, .None) is .Some(i) {
+        let news = i.next(0) catch { _ => .None }
+        if news is .Some(away) && away { s.lock() }
+        s.idle_lock = .Some(move i)
+    }
+    if std.mem.replace(mut s.idle_dark, .None) is .Some(i) {
+        let news = i.next(0) catch { _ => .None }
+        if news is .Some(away) {
+            if std.mem.replace(mut s.dark, .None) is .Some(d) { d.close() }
+            if away { let d = wl.Dark.open() catch { _ => { s.idle_dark = .Some(move i); return } }; s.dark = .Some(move d) }
+        }
+        s.idle_dark = .Some(move i)
+    }
+}
+
+fn inside() -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { dbus.Error } {
+    export_env()
+    let Some(remote) = dbus.Remote.open(BUS_NAME)? else { say("a session is already running"); return 1 }
+    let s = Session { ctx: shell.Context.open(), remote }
+    dress_others(s.ctx.settings)
+    s.join_logind()
+    s.watch_idle()
+    s.programs.push(start(["bloody-desktop"]))
+    s.programs.push(start(["bloody-panel"]))
+    s.programs.push(start(["bloody-keyboard", "background"]))
+    s.programs.push(start(["bloody-polkit"]))
+    if std.sys.Env.var_non_empty("BLOODY_SCREEN_READER") is .Some(_) && !s.ctx.settings.screen_reader { let _ = shell.save_bool("accessibility.screen_reader", true) }
+    if s.ctx.settings.screen_reader { s.reader = true; let _ = system.screen_reader(true) }
+    for a in xdg.autostart_entries(s.ctx.tr.lang) { if a.autostarts() { a.launch([]) catch { _ => say("cannot start ${a.id}") } } }
+    while !s.done {
+        let fds: Vec<i32> = [s.ctx.fd(), s.remote.fd()]
+        fds.push(if s.system is .Some(b) { b.conn.fd } else { -1 })
+        fds.push(if s.idle_lock is .Some(i) { i.client.conn.fd } else { -1 })
+        fds.push(if s.idle_dark is .Some(i) { i.client.conn.fd } else { -1 })
+        let soon = false
+        for p in s.programs { fds.push(p.child.fd); if p.again_at > 0 { soon = true } }
+        if s.locker is .Some(p) { fds.push(p.child.fd); if p.again_at > 0 { soon = true } }
+        let ready = ipc.wait(fds, if soon { 250 } else { -1 })
+        if ready[0] { s.settings_changed() }
+        if ready[1] { for c in s.remote.commands()? { s.command(c) } }
+        if ready[2] { s.system_news() }
+        if ready[3] || ready[4] { s.idle_news() }
+        s.tend()
+    }
+    quietly("systemctl", ["--user", "stop", "bloody-session.target"])
+    // The compositor ends with this program, and everything else with the compositor.
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    provide { ipc.Sock } {
+        match args.get(0) ?? "" {
+            "" => prepare()
+            "inside" => inside() catch { dbus.Error { what, .. } => { say(what); 1u8 } }
+            _ => if dbus.tell(BUS_NAME, args[0]) { 0u8 } else { say("no desktop session is running"); 1u8 }
+        }
+    }
+}

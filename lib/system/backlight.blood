@@ -1,0 +1,38 @@
+/// The brightness of the built-in display, set through logind so that no special rights are needed.
+namespace system
+
+const LIGHTS: str = "/sys/class/backlight"
+
+fn level(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return .None }
+    let n = std.num.parse_u64(text.trim()) catch { _ => return .None }
+    .Some(n)
+}
+
+/// The first backlight's name, brightness and maximum.
+fn light() -> Option<(str, u64, u64)> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(LIGHTS) catch { _ => return .None }
+    for e in entries {
+        let Some(now) = level("$LIGHTS/${e.name}/brightness") else { continue }
+        let Some(max) = level("$LIGHTS/${e.name}/max_brightness") else { continue }
+        if max > 0 { return .Some((e.name.clone(), now, max)) }
+    }
+    .None
+}
+
+/// Brightness from 0 to 1, if there is a backlight.
+pub fn brightness() -> Option<f64> needs { std.sys.Fs } {
+    let Some((_, now, max)) = light() else { return .None }
+    .Some(now.to_f64() / max.to_f64())
+}
+
+/// Never goes fully dark, so that people can find the way back.
+pub fn set_brightness(share: f64) -> bool needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let Some((name, _, max)) = light() else { return false }
+    let n = std.num.max<u64>((std.num.clamp(share, 0.01, 1.0) * max.to_f64()).to_u64(), 1)
+    let b = dbus.Bus.system() catch { _ => return false }
+    defer b.close()
+    let _ = b.call(LOGIN, "$LOGIN_PATH/session/auto", "org.freedesktop.login1.Session", "SetBrightness"
+        [dbus.s("backlight"), dbus.s(name), dbus.Value.U32(n.to_u32())], 3000) catch { _ => return false }
+    true
+}

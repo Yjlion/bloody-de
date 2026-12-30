@@ -1,0 +1,27 @@
+/// How many displays there are.
+namespace wl
+
+pub struct Outputs { client: Client, pub count: u64 }
+
+pub fn Outputs.open() -> Outputs needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let c = Client.open()?
+    Outputs { count: c.names("wl_output").len(), client: move c }
+}
+
+pub fn Outputs.fd(o: Outputs) -> i32 { o.client.conn.fd }
+
+/// Handles what has arrived. Returns whether displays may have come or gone.
+pub fn Outputs.refresh(mut o: Outputs) -> bool needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let news = false
+    loop {
+        let .Some(e) = o.client.next(0)? else { break }
+        if e.object == REGISTRY { news = true }
+    }
+    if !news { return false }
+    // The new connection opens before the old one closes, so that they have different descriptors.
+    let next = Outputs.open()?
+    let old = std.mem.replace(mut o.client, move next.client)
+    old.conn.close()
+    o.count = next.count
+    true
+}

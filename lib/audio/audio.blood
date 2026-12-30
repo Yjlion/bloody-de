@@ -1,0 +1,175 @@
+/// PipeWire's devices and streams. `pw-dump --monitor` prints a JSON array of all objects at the
+/// start and another array of the changed ones after every change.
+namespace audio
+
+@derive(Copy, Eq, Show)
+pub enum Role { Output, Input, Playing, Recording }
+
+/// A device, or a program that is playing or recording.
+@derive(Eq, Show)
+pub struct Node {
+    pub id: u64
+    pub role: Role
+    /// The name WirePlumber knows it by, for comparing with the defaults.
+    pub name: str
+    /// What people call it.
+    pub label: str
+    /// 0 to 1, or more if amplified, on the scale that sounds even.
+    pub volume: f64 = 1.0
+    pub muted: bool = false
+}
+
+pub struct Audio {
+    pub nodes: Vec<Node> = []
+    pub output: str = ""
+    pub input: str = ""
+    priv feed: Option<ipc.Conn> = .None
+    priv spent: Option<ipc.Conn> = .None
+}
+
+pub fn Audio.open() -> Audio needs { ipc.Sock } {
+    let a = Audio {}
+    a.connect()
+    a
+}
+
+fn Audio.connect(mut a: Audio) needs { ipc.Sock } {
+    let c = ipc.Conn.spawn(["pw-dump", "--monitor", "--no-colors"]) catch { _ => return }
+    a.feed = .Some(move c)
+    if std.mem.replace(mut a.spent, .None) is .Some(old) { old.close() }
+}
+
+/// Wait for this, then call `refresh`. -1 while PipeWire is away.
+pub fn Audio.fd(a: Audio) -> i32 { if a.feed is .Some(c) { c.fd } else { -1 } }
+
+/// Reads what has arrived. Returns whether anything changed.
+pub fn Audio.refresh(mut a: Audio) -> bool needs { ipc.Sock } {
+    let Some(c) = std.mem.replace(mut a.feed, .None) else { a.connect(); return false }
+    let alive = try { while c.fill(0)? {}; true } catch { _ => false }
+    let changed = false
+    while true {
+        let end = whole(c.rx.view_of())
+        if end == 0 { break }
+        let text = c.rx.view_range(0, end).to_vec()
+        c.rx.consume(end)
+        a.apply(text) catch { _ => {} }
+        changed = true
+    }
+    if alive { a.feed = .Some(move c); return changed }
+    a.spent = .Some(move c)
+    a.nodes.clear()
+    true
+}
+
+pub fn Audio.close(mut a: Audio) needs { ipc.Sock } { if std.mem.replace(mut a.feed, .None) is .Some(c) { c.close() } }
+
+/// The length of the first complete JSON array in `s`, or 0.
+fn whole(s: [u8]) -> u64 {
+    let depth: i64 = 0
+    let quoted = false
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if quoted { if c == '\\' { i += 1 } else if c == '"' { quoted = false }; continue }
+        if c == '"' { quoted = true }
+        if c == '[' || c == '{' { depth += 1 }
+        if c == ']' || c == '}' { depth -= 1; if depth == 0 { return i } }
+    }
+    0
+}
+
+fn Audio.apply(mut a: Audio, text: [u8]) fails { std.json.Bad } {
+    let list = std.json.Cursor.new(text)
+    loop {
+        let .Some(o) = list.next_elem()? else { return }
+        let id = o.u64_or("id", 0)?
+        let kind = o.str_or("type", "")?
+        if kind == "PipeWire:Interface:Metadata" { a.metadata(o)?; continue }
+        let Some(info) = o.opt_field("info")? else {
+            // An object that is gone comes without its details.
+            for i in 0..a.nodes.len() { if a.nodes[i].id == id { let _ = a.nodes.remove(i) catch { _ => break }; break } }
+            continue
+        }
+        if kind != "PipeWire:Interface:Node" { continue }
+        let Some(props) = info.opt_field("props")? else { continue }
+        let role: Role = match props.str_or("media.class", "")? {
+            "Audio/Sink" => .Output, "Audio/Source" => .Input, "Stream/Output/Audio" => .Playing, "Stream/Input/Audio" => .Recording, _ => continue
+        }
+        let name = props.str_or("node.name", "")?
+        // The panel's own level meters and the like are not worth showing.
+        if props.str_or("stream.monitor", "")? == "true" { continue }
+        let label = ""
+        for key in (if role is .Playing || role is .Recording { "application.name media.name node.name" } else { "node.description node.nick node.name" }).split(" ") {
+            if label == "" { label = props.str_or(key, "")? }
+        }
+        let n = Node { id, role, name, label }
+        for old in a.nodes { if old.id == id { n.volume = old.volume; n.muted = old.muted } }
+        if info.opt_field("params")? is .Some(params) && params.opt_field("Props")? is .Some(sets) {
+            let sets_it = sets
+            loop {
+                let .Some(p) = sets_it.next_elem()? else { break }
+                if p.opt_bool("mute")? is .Some(m) { n.muted = m }
+                if p.opt_field("channelVolumes")? is .Some(all) {
+                    let top: f64 = 0.0
+                    let it = all
+                    loop { let .Some(x) = it.next_elem()? else { break }; top = std.num.max<f64>(top, x.as_f64()?) }
+                    // PipeWire stores the cube of what people see.
+                    n.volume = std.f64.cbrt(top)
+                }
+            }
+        }
+        let known = false
+        for i in 0..a.nodes.len() { if a.nodes[i].id == id { a.nodes[i] = n.clone(); known = true } }
+        if !known { a.nodes.push(n) }
+    }
+}
+
+/// The default devices live in a metadata object as small JSON objects.
+fn Audio.metadata(mut a: Audio, o: std.json.Cursor) fails { std.json.Bad } {
+    let Some(list) = o.opt_field("metadata")? else { return }
+    let it = list
+    loop {
+        let .Some(m) = it.next_elem()? else { return }
+        let key = m.str_or("key", "")?
+        if key != "default.audio.sink" && key != "default.audio.source" { continue }
+        let Some(v) = m.opt_field("value")? else { continue }
+        let name = v.str_or("name", "")?
+        if key == "default.audio.sink" { a.output = name } else { a.input = name }
+    }
+}
+
+/// The default output or input.
+pub fn Audio.main(a: Audio, role: Role) -> Option<Node> {
+    let want = if role is .Input { a.input.clone() } else { a.output.clone() }
+    for n in a.nodes { if n.role == role && n.name == want { return .Some(n.clone()) } }
+    .None
+}
+
+fn control(move args: Vec<str>) needs { std.sys.Process } {
+    let _ = std.sys.Process.run_status(std.sys.Command { program: "wpctl", args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 3_000_000_000 }) catch { _ => return }
+}
+
+pub fn set_volume(id: u64, share: f64) needs { std.sys.Process } {
+    let percent = (std.num.clamp(share, 0.0, 1.5) * 100.0 + 0.5).to_u64()
+    control(["set-volume", "$id", "$percent%"])
+}
+
+pub fn set_muted(id: u64, muted: bool) needs { std.sys.Process } { control(["set-mute", "$id", if muted { "1" } else { "0" }]) }
+
+pub fn set_default(id: u64) needs { std.sys.Process } { control(["set-default", "$id"]) }
+
+const SAMPLE: str = "[{\"id\":30,\"type\":\"PipeWire:Interface:Node\",\"info\":{\"props\":{\"media.class\":\"Audio/Sink\",\"node.name\":\"alsa.a\",\"node.description\":\"Speakers ]\\\"\"},\"params\":{\"Props\":[{\"mute\":false,\"channelVolumes\":[0.125,0.064]}]}}},{\"id\":41,\"type\":\"PipeWire:Interface:Node\",\"info\":{\"props\":{\"media.class\":\"Stream/Output/Audio\",\"node.name\":\"x\",\"application.name\":\"Player\"}}},{\"id\":5,\"type\":\"PipeWire:Interface:Metadata\",\"metadata\":[{\"subject\":0,\"key\":\"default.audio.sink\",\"value\":{\"name\":\"alsa.a\"}}]}]"
+
+test "devices, streams and defaults are read from pw-dump" {
+    let a = Audio {}
+    let bytes = std.bytes.of_str(SAMPLE)
+    assert whole(bytes) == bytes.len() && whole(bytes[0..bytes.len() - 1]) == 0
+    a.apply(bytes)?
+    let Some(s) = a.main(.Output) else { assert false; return }
+    assert s.label == "Speakers ]\"" && s.volume > 0.499 && s.volume < 0.501 && !s.muted
+    assert a.nodes.len() == 2 && a.nodes[1].label == "Player" && a.nodes[1].role is .Playing
+    // A partial update keeps what it does not mention.
+    a.apply(std.bytes.of_str("[{\"id\":30,\"type\":\"PipeWire:Interface:Node\",\"info\":{\"props\":{\"media.class\":\"Audio/Sink\",\"node.name\":\"alsa.a\",\"node.description\":\"S\"},\"params\":{\"Props\":[{\"mute\":true}]}}},{\"id\":41,\"info\":null}]"))?
+    assert a.nodes.len() == 1 && a.nodes[0].muted && a.nodes[0].volume > 0.499
+}

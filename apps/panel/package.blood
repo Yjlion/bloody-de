@@ -1,0 +1,18 @@
+/// `bloody-panel`: the bar with the application menu, open windows, status and clock.
+Package {
+    name: "panel"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "shell" }
+        Dep { name: "xdg" }
+        Dep { name: "wl" }
+        Dep { name: "dbus" }
+        Dep { name: "audio" }
+        Dep { name: "system" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

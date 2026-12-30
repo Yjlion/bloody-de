@@ -1,0 +1,15 @@
+/// `bloody-session`: starts the desktop and keeps it running.
+Package {
+    name: "session"
+    deps: [
+        Dep { name: "shell" }
+        Dep { name: "i18n" }
+        Dep { name: "kit" }
+        Dep { name: "xdg" }
+        Dep { name: "wl" }
+        Dep { name: "dbus" }
+        Dep { name: "system" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

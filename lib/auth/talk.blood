@@ -33,6 +33,12 @@ pub fn Talk.helper(argv: [str]) -> Talk needs { ipc.Sock } fails { ipc.Error } {
 
 pub fn Talk.greetd(path: str) -> Talk needs { ipc.Sock } fails { ipc.Error } { Talk { conn: ipc.Conn.open(path)?, greetd: true, skip: true } }
 
+/// Connects to a helper that runs as a service, if there is one at `path`.
+pub fn Talk.service(path: str) -> Option<Talk> needs { ipc.Sock } {
+    let conn = ipc.Conn.open(path) catch { _ => return .None }
+    .Some(Talk { conn, greetd: false })
+}
+
 pub fn Talk.close(mut t: Talk) needs { ipc.Sock } { t.conn.close() }
 
 fn Talk.request(t: Talk, json: str) needs { ipc.Sock } fails { ipc.Error } {
