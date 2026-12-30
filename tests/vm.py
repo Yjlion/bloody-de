@@ -37,8 +37,10 @@ class Machine:
             if "error" in r: raise RuntimeError(f"{command}: {r['error']['desc']}")
             if "return" in r: return r["return"]
 
+    def ssh_args(self): return ["ssh", "-i", self.dir / "key", "-p", str(self.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5"]
+
     def ssh(self, command, user="ana", check=True, timeout=600):
-        r = subprocess.run(["ssh", "-i", self.dir / "key", "-p", str(self.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", f"{user}@127.0.0.1", command],
+        r = subprocess.run(self.ssh_args() + [f"{user}@127.0.0.1", command],
                            capture_output=True, text=True, timeout=timeout)
         if check and r.returncode: raise RuntimeError(f"{command}\n{r.stdout[-3000:]}{r.stderr[-3000:]}")
         return r.stdout.strip()
@@ -102,10 +104,14 @@ def prepare(image, packages, dir):
         archive = subprocess.run(["tar", "cf", "-", "-C", packages, "."], check=True, capture_output=True).stdout
         subprocess.run(["ssh", "-i", dir / "key", "-p", str(m.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "ana@127.0.0.1", "mkdir -p /tmp/p && tar xf - -C /tmp/p"], input=archive, check=True)
         if m.ssh("command -v apt-get || true"):
-            m.ssh("sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /tmp/p/*.deb foot python3-gi gir1.2-atspi-2.0 at-spi2-core pipewire-audio pkexec", timeout=1500)
+            m.ssh("sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /tmp/p/*.deb foot python3-gi python3-dbus gir1.2-atspi-2.0 gir1.2-gtk-4.0 at-spi2-core pipewire-audio pkexec cups cups-client cups-pk-helper", timeout=1500)
             m.ssh("sudo apt-get clean")
         else:
-            m.ssh("sudo pacman -Syu --noconfirm --needed foot python-gobject at-spi2-core && sudo pacman -U --noconfirm /tmp/p/*.pkg.tar.zst && sudo pacman -Scc --noconfirm", timeout=1500)
+            m.ssh("sudo pacman -Syu --noconfirm --needed foot python-gobject python-dbus gtk4 at-spi2-core cups cups-pk-helper && sudo pacman -U --noconfirm /tmp/p/*.pkg.tar.zst && sudo pacman -Scc --noconfirm", timeout=1500)
+        # A print queue that writes to a file, and things that should and should not start by themselves.
+        m.ssh("echo 'FileDevice Yes' | sudo tee -a /etc/cups/cups-files.conf && sudo systemctl restart cups && sudo lpadmin -p Test -D 'Test printer' -E -v file:///var/spool/cups/tmp/printed -m raw && sudo lpadmin -d Test", timeout=60)
+        entry = lambda name, more: m.ssh(f"mkdir -p ~/.config/autostart && printf '[Desktop Entry]\\nType=Application\\nName={name}\\nExec=sh -c \"echo {name} >> /tmp/started\"\\n{more}' > ~/.config/autostart/{name}.desktop")
+        entry("once", ""); entry("hidden", "Hidden=true\\n"); entry("other", "OnlyShowIn=GNOME;\\n")
         print(m.ssh("sudo bloody-greeter-setup && sudo touch /etc/cloud/cloud-init.disabled && rm -r /tmp/p && sudo fstrim /"))
     finally:
         m.stop()
@@ -118,6 +124,41 @@ def overlay(dir):
     return disk
 
 IN_SESSION = "export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus WAYLAND_DISPLAY=wayland-0; "
+
+def others(m):
+    """Sound, other programs' dialogs and colours, printing, network: with the real services."""
+    here = pathlib.Path(__file__).parent
+    for f in ("a11y.py", "portal.py", "gtkapp.py"): subprocess.run(m.ssh_args() + ["ana@127.0.0.1", f"cat > /tmp/{f}"], input=(here / f).read_bytes(), check=True)
+    see = lambda app, *words: m.ssh(IN_SESSION + f"python3 /tmp/a11y.py {app} {' '.join(shlex.quote(w) for w in words)}", timeout=40)
+    run = lambda command: m.ssh(IN_SESSION + f"systemd-run --user --quiet --setenv=GDK_DEBUG=portals --setenv=GSK_RENDERER=cairo {command}")
+    volume = lambda: float(m.ssh(IN_SESSION + "wpctl get-volume @DEFAULT_AUDIO_SINK@").split()[1])
+    before = volume(); m.press("volumedown"); m.press("volumedown"); time.sleep(1)
+    if not volume() < before: raise RuntimeError(f"the volume stayed at {before}")
+    print("volume keys ok:", before, "->", volume())
+    m.ssh("mkdir -p ~/Texts && echo 'a page of text' > ~/Texts/page.txt && rm -f /tmp/gtk")
+    run("python3 /tmp/gtkapp.py /tmp/gtk")
+    m.until("our file dialog for a GTK program", "pgrep -x bloody-portal", 20)
+    time.sleep(3); m.shot("a-gtk-dialog")
+    m.press("ctrl", "l"); time.sleep(.5); m.type("/home/ana/Texts/page.txt\n"); time.sleep(1); m.type("\n")
+    m.until("the GTK program's answer", "grep -q 'file /home/ana/Texts/page.txt' /tmp/gtk", 10)
+    print("file dialog in a GTK program ok")
+    look = lambda: m.ssh(IN_SESSION + "python3 /tmp/portal.py look | grep -o \"'color-scheme': .\"")
+    a = look(); m.ssh("mkdir -p ~/.config/bloody-de; touch ~/.config/bloody-de/settings.toml; sed -i '/^mode/d; /^.appearance.$/d' ~/.config/bloody-de/settings.toml; printf '[appearance]\\nmode = \"light\"\\n' >> ~/.config/bloody-de/settings.toml"); time.sleep(3)
+    if look() == a: raise RuntimeError("the portal did not follow the light mode")
+    m.shot("b-light"); print("mode ok:", a, "->", look(), "| GTK saw:", m.ssh("grep dark /tmp/gtk | uniq | tr '\\n' ';'"))
+    m.ssh("pkill -f gtkapp.py")
+    m.ssh(IN_SESSION + "(python3 /tmp/portal.py shot > /tmp/shot 2>&1 &) ; sleep 3"); m.shot("c-screenshot")
+    if "answer" not in m.ssh("cat /tmp/shot") and not m.ssh("cat /tmp/shot"): see("bloody-portal", "--press", "Allow")
+    m.until("a screenshot through the portal", "grep -q '^0 .*png' /tmp/shot", 15); print("screenshot ok")
+    run("bloody-edit /home/ana/Texts/page.txt"); time.sleep(3); m.press("ctrl", "p"); time.sleep(2); m.shot("d-print")
+    m.until("the printed page", "sudo grep -q 'a page of text' /var/spool/cups/tmp/printed", 20); print("printing ok")
+    m.ssh("pkill -x bloody-edit")
+    run("bloody-settings network"); time.sleep(4); m.shot("e-network")
+    tree = see("bloody-settings"); print("network page:", "; ".join(l.strip() for l in tree.splitlines() if "ired" in l or "etwork" in l)[:400])
+    if "Bluetooth" in tree: raise RuntimeError("Bluetooth is shown without BlueZ")
+    see("bloody-settings", "--press", "Printers"); time.sleep(2); m.shot("f-printers")
+    if "Test printer" not in see("bloody-settings"): raise RuntimeError("the printer is not in the settings")
+    m.ssh("pkill -x bloody-settings"); print("settings ok")
 
 def test(dir):
     m = Machine(dir, overlay(dir))
@@ -136,6 +177,10 @@ def test(dir):
         time.sleep(3)
         m.shot("3-desktop")
         print(m.ssh("loginctl list-sessions --no-legend; systemctl --user is-active bloody-session.target graphical-session.target pipewire wireplumber", check=False))
+        started = m.ssh("cat /tmp/started")
+        if started != "once": raise RuntimeError(f"started by themselves: {started}")
+        print("autostart ok")
+        others(m)
         # The permission prompt: pkexec asks for this user's password.
         m.ssh(IN_SESSION + "rm -f /tmp/asked; systemd-run --user --quiet sh -c 'pkexec id -u > /tmp/asked 2>&1'")
         time.sleep(3)
