@@ -19,3 +19,5 @@ RUN setcap -r /usr/bin/labwc
 # Screen reader checks: Orca writes everything it speaks to its debug log.
 RUN pacman -Sy --noconfirm --needed orca speech-dispatcher espeak-ng gsettings-desktop-schemas xorg-xwayland xorg-xkbcomp xorg-xdpyinfo && pacman -Scc --noconfirm
 RUN pacman -Sy --noconfirm --needed pipewire pipewire-pulse wireplumber libpulse && pacman -Scc --noconfirm
+# The portal service itself, to try our side of it.
+RUN pacman -Sy --noconfirm --needed xdg-desktop-portal xdg-desktop-portal-wlr && pacman -Scc --noconfirm

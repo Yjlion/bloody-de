@@ -1,0 +1,16 @@
+/// `bloody-portal`: file dialogs, the choice of programs and the look of the desktop for programs of all kinds.
+Package {
+    name: "portal"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "i18n" }
+        Dep { name: "shell" }
+        Dep { name: "kit" }
+        Dep { name: "folder" }
+        Dep { name: "xdg" }
+        Dep { name: "dbus" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

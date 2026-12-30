@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.bloody
+Exec=/usr/bin/bloody-portal
+SystemdService=bloody-portal.service

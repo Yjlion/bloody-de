@@ -5,7 +5,7 @@
 [bloody-de]
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
-needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-files"]
+needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-portal"]
 debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "foot"]
 arch_opt = ["orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth", "foot: terminal"]
 debian_suggest = ["bloody-de-greeter", "bluez"]
@@ -20,7 +20,7 @@ arch = ["vulkan-icd-loader", "vulkan-swrast"]
 [bloody-de-data]
 about = "Translations and wallpapers of the bloody-de desktop"
 any = true
-files = ["usr/share/bloody-de/locale", "usr/share/bloody-de/wallpapers"]
+files = ["usr/share/bloody-de/version", "usr/share/bloody-de/locale", "usr/share/bloody-de/wallpapers"]
 debian = ["fonts-noto-core", "xkb-data"]
 arch = ["noto-fonts", "xkeyboard-config"]
 debian_opt = ["fonts-noto-cjk", "fonts-noto-color-emoji", "adwaita-icon-theme"]
@@ -87,6 +87,23 @@ arch_opt = ["cups: printing"]
 about = "File manager for bloody-de"
 files = ["usr/bin/bloody-files", "usr/share/applications/bloody-files.desktop"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+
+[bloody-de-settings]
+about = "Settings of the bloody-de desktop, with network, Bluetooth and printers"
+files = ["usr/bin/bloody-settings", "usr/share/applications/bloody-settings.desktop"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["network-manager", "wlr-randr", "pipewire-bin", "wireplumber", "xkb-data", "tzdata"]
+arch = ["networkmanager", "wlr-randr", "pipewire", "wireplumber", "xkeyboard-config", "tzdata"]
+debian_opt = ["cups", "cups-client", "cups-pk-helper", "network-manager-gnome"]
+arch_opt = ["cups: printing", "cups-pk-helper: adding and changing printers", "bluez: Bluetooth", "nm-connection-editor: VPN and company networks"]
+debian_suggest = ["bluez"]
+
+[bloody-de-portal]
+about = "File dialogs and colours of bloody-de for other programs (XDG Desktop Portal)"
+files = ["usr/bin/bloody-portal", "usr/lib/systemd/user/bloody-portal.service", "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.bloody.service", "usr/share/xdg-desktop-portal/portals/bloody.portal", "usr/share/xdg-desktop-portal/bloody-portals.conf"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["xdg-desktop-portal", "xdg-desktop-portal-gtk", "xdg-desktop-portal-wlr"]
+arch = ["xdg-desktop-portal", "xdg-desktop-portal-gtk", "xdg-desktop-portal-wlr"]
 
 [bloody-de-greeter]
 about = "Login screen of the bloody-de desktop, for greetd"

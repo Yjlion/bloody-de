@@ -1,0 +1,466 @@
+/// `bloody-portal`: the desktop's side of the XDG Desktop Portal. The portal service calls it over the
+/// session bus when a program wants a file, asks which program to use, or wants to know the colours.
+namespace portal
+
+const NAME: str = "org.freedesktop.impl.portal.desktop.bloody"
+const PATH: str = "/org/freedesktop/portal/desktop"
+const CHOOSER: str = "org.freedesktop.impl.portal.FileChooser"
+const APPS: str = "org.freedesktop.impl.portal.AppChooser"
+const ACCESS: str = "org.freedesktop.impl.portal.Access"
+const SETTINGS: str = "org.freedesktop.impl.portal.Settings"
+const REQUEST: str = "org.freedesktop.impl.portal.Request"
+const LOOK: str = "org.freedesktop.appearance"
+
+@derive(Copy, Eq)
+enum Win { Dialog(u64) }
+
+enum Msg {
+    Bus, Settings, Preview
+    Window { id: u64, info: ui.WindowInfo }
+    Pick { id: u64, act: folder.PickAct }
+    /// Turns the `i`th extra setting to its next value.
+    Extra { id: u64, i: u64 }
+    Program { id: u64, i: u64 }
+    /// Shows every program, not only the fitting ones.
+    Others(u64)
+    Cancel(u64)
+    /// Yes to a program that asks whether it may do something.
+    Grant(u64)
+}
+
+/// A setting that a program adds to the file dialog. Without values it is a check box.
+@derive(Eq, Show)
+struct Extra { id: str, label: str, values: Vec<(str, str)> = [], now: str = "" }
+
+/// One request, with its own window.
+struct Dialog {
+    id: u64
+    call: dbus.Message
+    /// A question for permission rather than a choice of files or programs.
+    asks: bool = false
+    /// Files, or programs when there is none.
+    picker: Option<folder.Picker> = .None
+    /// The kinds of files, as they came.
+    kinds: Vec<dbus.Value> = []
+    extras: Vec<Extra> = []
+    /// Names to be saved into the chosen folder.
+    names: Vec<str> = []
+    /// What a program is chosen for.
+    target: str = ""
+    fitting: Vec<str> = []
+    apps: Vec<xdg.App> = []
+    all: bool = false
+    pics: shell.Pictures
+    fresh: bool = true
+    dressed: str = ""
+    w: f32 = 800.0
+    h: f32 = 560.0
+}
+
+struct State { ctx: shell.Context, bus: dbus.Bus, dialogs: Vec<Dialog> = [], last: u64 = 0, broken: str = "" }
+
+fn text_of(v: dbus.Value, key: str) -> str { if v.at(key) is .Some(x) { x.text() } else { "" } }
+fn yes(v: dbus.Value, key: str) -> bool { if v.at(key) is .Some(x) { x.truthy() } else { false } }
+
+/// Paths come as bytes with a zero at the end, because they need not be text.
+fn path_of(v: dbus.Value) -> str {
+    let raw = v.raw()
+    if raw.len() > 0 && raw[raw.len() - 1] == 0 { let _ = raw.pop() catch { _ => return "" } }
+    std.text.from_utf8_lossy(raw)
+}
+
+/// `(sa(us))`: a name, then patterns (0) and types (1).
+fn read_filter(v: dbus.Value) -> folder.Filter {
+    let kv = v.items()
+    let f = folder.Filter { name: if kv.len() > 0 { kv[0].text() } else { "" } }
+    if kv.len() < 2 { return f }
+    for r in kv[1].items() {
+        let one = r.items()
+        if one.len() < 2 { continue }
+        if one[0].int() == 0 { f.globs.push(one[1].text()) } else { f.kinds.push(one[1].text()) }
+    }
+    f
+}
+
+/// `(ssa(ss)s)`: a key, a label, the values with their labels, and the one to start with.
+fn read_extra(v: dbus.Value) -> Option<Extra> {
+    let kv = v.items()
+    if kv.len() < 4 { return .None }
+    let e = Extra { id: kv[0].text(), label: kv[1].text(), now: kv[3].text() }
+    for x in kv[2].items() { let one = x.items(); if one.len() == 2 { e.values.push((one[0].text(), one[1].text())) } }
+    if e.values.len() == 0 { if e.now != "true" { e.now = "false" } } else {
+        let known = false
+        for (id, _) in e.values { if id == e.now { known = true } }
+        if !known { e.now = e.values[0].0.clone() }
+    }
+    .Some(move e)
+}
+
+fn Extra.next(mut e: Extra) {
+    if e.values.len() == 0 { e.now = if e.now == "true" { "false" } else { "true" }; return }
+    for i in 0..e.values.len() { if e.values[i].0 == e.now { e.now = e.values[(i + 1) % e.values.len()].0.clone(); return } }
+}
+
+fn Extra.shown(e: Extra) -> str { for (id, label) in e.values { if id == e.now { return label.clone() } }; "" }
+
+fn place(id: u64) -> ui.Id { ui.Id.root().child("root").child("pick") }
+
+/// Opens the dialog for a call to the file chooser.
+fn State.files(mut s: State, move m: dbus.Message) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let set = m.arg(4)
+    let mode: folder.Mode = match m.member {
+        "SaveFile" => .Save
+        "SaveFiles" => .Folder
+        _ => if yes(set, "directory") { .Folder } else if yes(set, "multiple") { .OpenMany } else { .Open }
+    }
+    let dir = if set.at("current_folder") is .Some(x) { path_of(x) } else { "" }
+    let name = text_of(set, "current_name")
+    if set.at("current_file") is .Some(x) && path_of(x).starts_with("/") { dir = xdg.parent(path_of(x)).clone(); name = xdg.base(path_of(x)).clone() }
+    s.last += 1
+    let d = Dialog { id: s.last, call: m.clone(), pics: shell.Pictures.new() }
+    let kinds: Vec<folder.Filter> = []
+    if mode != .Folder && set.at("filters") is .Some(list) { for f in list.items() { kinds.push(read_filter(f)); d.kinds.push(f.clone()) } }
+    let first: u64 = 0
+    if mode != .Folder && set.at("current_filter") is .Some(now) {
+        // A kind that is not in the list is the only one allowed.
+        if kinds.len() == 0 { kinds.push(read_filter(now)); d.kinds.push(now.plain()) }
+        for i in 0..d.kinds.len() { if d.kinds[i] == now.plain() { first = i } }
+    }
+    if set.at("choices") is .Some(list) { for x in list.items() { if read_extra(x) is .Some(e) { d.extras.push(e) } } }
+    if m.member == "SaveFiles" && set.at("files") is .Some(list) { for x in list.items() { d.names.push(xdg.base(path_of(x)).clone()) } }
+    let p = folder.Picker.new(mode, dir, place(d.id), s.ctx.tr, name, kinds)
+    if first > 0 { let _ = p.act(.Filter(first), s.ctx.tr, 0) }
+    p.title = m.arg(3).text()
+    p.accept = text_of(set, "accept_label").replace("_", "")
+    d.picker = .Some(move p)
+    s.dialogs.push(move d)
+}
+
+/// Opens the dialog for a call to the program chooser.
+fn State.programs(mut s: State, move m: dbus.Message) needs { std.sys.Env, std.sys.Fs } {
+    let set = m.arg(4)
+    s.last += 1
+    let d = Dialog { id: s.last, call: m.clone(), pics: shell.Pictures.new(), target: text_of(set, "filename"), w: 460.0, h: 420.0 }
+    if d.target == "" { d.target = text_of(set, "uri") }
+    if d.target == "" { d.target = text_of(set, "content_type") }
+    for x in m.arg(3).items() { d.fitting.push(x.text()) }
+    d.all = d.fitting.len() == 0
+    d.list_apps(s.ctx.tr.lang, text_of(set, "last_choice"))
+    s.dialogs.push(move d)
+}
+
+/// Opens the question for a call that asks for permission.
+fn State.question(mut s: State, move m: dbus.Message) {
+    s.last += 1
+    let d = Dialog { id: s.last, call: m.clone(), pics: shell.Pictures.new(), asks: true }
+    if m.arg(6).at("choices") is .Some(list) { for x in list.items() { if read_extra(x) is .Some(e) { d.extras.push(e) } } }
+    s.dialogs.push(move d)
+}
+
+/// The fitting programs, the last one used first; or all that open anything.
+fn Dialog.list_apps(mut d: Dialog, lang: str, last: str) needs { std.sys.Env, std.sys.Fs } {
+    d.apps.clear()
+    if d.all { for a in xdg.menu_apps(lang) { if a.exec.contains("%") { d.apps.push(a.clone()) } }; return }
+    let known = xdg.all_apps(lang)
+    for id in d.fitting { for a in known { if a.id == "$id.desktop" { if id == last { d.apps.insert(0, a.clone()) catch { _ => {} } } else { d.apps.push(a.clone()) } } } }
+}
+
+fn part(x: u32) -> dbus.Value { dbus.Value.F64((x & 255).to_f64() / 255.0) }
+
+/// What programs may ask about the look: the scheme (1 dark, 2 light), the accent and the contrast.
+fn looks(ctx: shell.Context) -> Vec<(str, dbus.Value)> {
+    let rgb = ctx.settings.accent
+    [("color-scheme", dbus.Value.U32(if ctx.settings.dark { 1 } else { 2 })), ("accent-color", dbus.Value.Struct([part(rgb >> 16), part(rgb >> 8), part(rgb)])), ("contrast", dbus.Value.U32(0))]
+}
+
+/// Whether a request for `wanted` covers our settings; `x.*` stands for all below `x`.
+fn covers(wanted: str) -> bool { wanted == "" || wanted == LOOK || (wanted.ends_with("*") && LOOK.starts_with(wanted[0..wanted.len() - 1])) }
+
+fn State.settings_call(mut s: State, m: dbus.Message) needs { ipc.Sock } fails { dbus.Error } {
+    if m.member == "ReadAll" {
+        let want = m.arg(0).items().len() == 0
+        for x in m.arg(0).items() { if covers(x.text()) { want = true } }
+        s.bus.reply(m, [if want { dbus.groups().with(LOOK, dbus.dict(looks(s.ctx))) } else { dbus.groups() }])?
+        return
+    }
+    if m.member == "Read" && m.arg(0).text() == LOOK { for (key, v) in looks(s.ctx) { if key == m.arg(1).text() { s.bus.reply(m, [dbus.variant(v.clone())])?; return } } }
+    s.bus.refuse(m, "org.freedesktop.portal.Error.NotFound", "no such setting")?
+}
+
+fn State.calls(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { dbus.Error } {
+    loop {
+        let .Some(m) = s.bus.next(0)? else { return }
+        if !(m.kind == dbus.Kind.Call) { continue }
+        if m.iface == CHOOSER { s.files(move m) }
+        else if m.names(APPS, "ChooseApplication") { s.programs(move m) }
+        else if m.iface == ACCESS { s.question(move m) }
+        else if m.iface == APPS {
+            // More programs may fit after a search in the software catalogue.
+            let list: Vec<str> = []
+            for x in m.arg(1).items() { list.push(x.text()) }
+            for i in 0..s.dialogs.len() { if s.dialogs[i].call.arg(0).text() == m.arg(0).text() { s.dialogs[i].fitting = list.clone(); s.dialogs[i].list_apps(s.ctx.tr.lang, "") } }
+            s.bus.reply(m, [])?
+        }
+        else if m.iface == SETTINGS { s.settings_call(m)? }
+        else if m.iface == REQUEST {
+            s.bus.reply(m, [])?
+            for i in 0..s.dialogs.len() { if s.dialogs[i].call.arg(0).text() == m.path { let _ = s.dialogs.remove(i) catch { _ => break }; break } }
+        }
+        else if m.names(dbus.PROPS, "GetAll") { s.bus.reply(m, [dbus.dict([("version", version(m.arg(0).text()))])])? }
+        else if m.names(dbus.PROPS, "Get") && m.arg(1).text() == "version" { s.bus.reply(m, [dbus.variant(version(m.arg(0).text()))])? }
+        else { s.bus.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "no such method")? }
+    }
+}
+
+fn version(iface: str) -> dbus.Value { dbus.Value.U32(if iface == CHOOSER { 4 } else { 2 }) }
+
+/// Ends a dialog: 0 is a choice, 1 a refusal by the user.
+fn State.end(mut s: State, id: u64, code: u32, move results: Vec<(str, dbus.Value)>) needs { ipc.Sock } {
+    for i in 0..s.dialogs.len() {
+        if s.dialogs[i].id != id { continue }
+        let d = s.dialogs.remove(i) catch { _ => return }
+        s.bus.reply(d.call, [dbus.Value.U32(code), dbus.dict(move results)]) catch { dbus.Error { what, .. } => s.broken = what }
+        return
+    }
+}
+
+/// A name in `dir` that is still free: `a.txt`, `a (2).txt`, ...
+fn free_name(dir: str, name: str) -> str needs { std.sys.Fs } {
+    if !xdg.exists(folder.join(dir, name)) { return name.clone() }
+    let dot = name.len()
+    for i in 1..name.len() { if name.byte(i) == '.' { dot = i } }
+    for n in 2u64..1000u64 { let next = "${name[0..dot]} ($n)${name[dot..name.len()]}"; if !xdg.exists(folder.join(dir, next)) { return next } }
+    name.clone()
+}
+
+fn Dialog.choices(d: Dialog) -> dbus.Value {
+    let now: Vec<dbus.Value> = []
+    for e in d.extras { now.push(dbus.Value.Struct([dbus.s(e.id), dbus.s(e.now)])) }
+    dbus.array("(ss)", move now)
+}
+
+fn State.picked(mut s: State, id: u64, files: [str]) needs { ipc.Sock, std.sys.Fs } {
+    for i in 0..s.dialogs.len() {
+        if s.dialogs[i].id != id { continue }
+        let uris: Vec<str> = []
+        if s.dialogs[i].call.member == "SaveFiles" && files.len() > 0 {
+            for n in s.dialogs[i].names { uris.push(xdg.to_uri(folder.join(files[0], free_name(files[0], n)))) }
+        } else { for f in files { uris.push(xdg.to_uri(f)) } }
+        let out: Vec<(str, dbus.Value)> = [("uris", dbus.strings(uris)), ("writable", dbus.Value.Bool(true))]
+        if s.dialogs[i].extras.len() > 0 { out.push(("choices", s.dialogs[i].choices())) }
+        if s.dialogs[i].picker is .Some(p) && p.filter < s.dialogs[i].kinds.len() { out.push(("current_filter", s.dialogs[i].kinds[p.filter].clone())) }
+        s.end(id, 0, move out)
+        return
+    }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match m {
+        .Bus => s.calls() catch { dbus.Error { what, .. } => s.broken = what }
+        .Settings => {
+            let old = looks(s.ctx)
+            if s.ctx.refresh() {
+                let new = looks(s.ctx)
+                for i in 0..new.len() {
+                    if new[i].1 == old[i].1 { continue }
+                    s.bus.emit(PATH, SETTINGS, "SettingChanged", [dbus.s(LOOK), dbus.s(new[i].0), dbus.variant(new[i].1.clone())]) catch { dbus.Error { what, .. } => s.broken = what }
+                }
+            }
+        }
+        .Window { id, info } => for i in 0..s.dialogs.len() {
+            if s.dialogs[i].id != id { continue }
+            s.dialogs[i].w = info.w
+            s.dialogs[i].h = info.h
+            // Only a window that is there can get the keyboard.
+            if s.dialogs[i].fresh && info.focused { s.dialogs[i].fresh = false; s.dialogs[i].focus(mut cmds) }
+        }
+        .Pick { id, act } => {
+            let done: Option<Vec<str>> = .None
+            let gone = false
+            let what = move act
+            for i in 0..s.dialogs.len() {
+                if s.dialogs[i].id != id { continue }
+                let Some(q) = std.mem.replace(mut s.dialogs[i].picker, .None) else { return }
+                let p = move q
+                match p.act(move what, s.ctx.tr, std.sys.Clock.wall().ns) { .Files(f) => done = .Some(move f), .Cancelled => gone = true, .Waiting => {} }
+                s.dialogs[i].picker = .Some(move p)
+                s.dialogs[i].focus(mut cmds)
+                break
+            }
+            if done is .Some(f) { s.picked(id, f) }
+            if gone { s.end(id, 1, []) }
+        }
+        .Extra { id, i } => for k in 0..s.dialogs.len() { if s.dialogs[k].id == id && i < s.dialogs[k].extras.len() { s.dialogs[k].extras[i].next() } }
+        .Program { id, i } => {
+            let name = ""
+            for d in s.dialogs { if d.id == id && i < d.apps.len() { name = d.apps[i].id.clone() } }
+            // The portal wants the name without its ending.
+            if name.ends_with(".desktop") { name = name[0..name.len() - 8].clone() }
+            if name != "" { s.end(id, 0, [("choice", dbus.s(name))]) }
+        }
+        .Others(id) => for i in 0..s.dialogs.len() { if s.dialogs[i].id == id { s.dialogs[i].all = true; s.dialogs[i].list_apps(s.ctx.tr.lang, "") } }
+        .Cancel(id) => s.end(id, 1, [])
+        .Grant(id) => {
+            let out: Vec<(str, dbus.Value)> = []
+            for d in s.dialogs { if d.id == id { out.push(("choices", d.choices())) } }
+            s.end(id, 0, move out)
+        }
+        .Preview => for i in 0..s.dialogs.len() {
+            if std.mem.replace(mut s.dialogs[i].picker, .None) is .Some(q) {
+                let p = move q
+                if p.list.next_picture() is .Some(path) && shell.load_picture(path, 192, 136) is .Some(img) { s.dialogs[i].pics.add(path, move img) }
+                s.dialogs[i].picker = .Some(move p)
+            }
+        }
+    }
+    let today = shell.local_now().date
+    for i in 0..s.dialogs.len() {
+        let extra: f32 = if s.dialogs[i].extras.len() > 0 { EXTRAS } else { 0.0 }
+        if std.mem.replace(mut s.dialogs[i].picker, .None) is .Some(q) { let p = move q; p.resize(s.dialogs[i].w, s.dialogs[i].h - extra); p.list.prepare(s.ctx.tr, today); s.dialogs[i].picker = .Some(move p) }
+    }
+    if s.broken != "" { std.sys.Stdio.eprintln("bloody-portal: ${s.broken}"); cmds.quit() }
+}
+
+fn Dialog.focus(mut d: Dialog, mut cmds: ui.Cmds<Msg>) {
+    if d.fresh { return }
+    if d.asks { cmds.focus(ui.Id.root().child("root").child("question").child("ends").child("no")); return }
+    if std.mem.replace(mut d.picker, .None) is .Some(q) { let p = move q; if std.mem.replace(mut p.wants, .None) is .Some(id) { cmds.focus(id) }; d.picker = .Some(move p) }
+    else { cmds.focus(ui.Id.root().child("root").child("programs").child("list").index(0).child("app").child("action")) }
+}
+
+const EXTRAS: f32 = 48.0
+
+fn draw(s: State, id: u64, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    s.ctx.root(mut v, 0.0) { mut v =>
+        for d in s.dialogs {
+            if d.id != id { continue }
+            if d.picker is .Some(p) {
+                p.draw(mut v, "pick", s.ctx.tr, look, d.pics, { move a => Msg.Pick { id, act: move a } })
+                if d.extras.len() > 0 { extras(mut v, s, d) }
+            } else if d.asks { question(mut v, s, d) } else { programs(mut v, s, d) }
+        }
+    }
+}
+
+/// A program's own text for a button, without the mark for its shortcut.
+fn label(set: dbus.Value, key: str, other: str) -> str { let own = text_of(set, key).replace("_", ""); if own != "" { own } else { other.clone() } }
+
+fn question(mut v: ui.View<Msg>, s: State, d: Dialog) {
+    let look = s.ctx.look
+    let set = d.call.arg(6)
+    let st = v.style(ui.Style { pad: ui.Insets.all(20.0) })
+    v.col("question", ui.Box { style: st, h: .Fill, gap: 10.0 }) { mut v =>
+        for (i, font) in [(3u64, ui.Font.sized(16.0, ui.FACE_BOLD)), (4u64, ui.Font.sized(14.0, ui.FACE_REGULAR)), (5u64, ui.Font.sized(13.0, ui.FACE_REGULAR))] {
+            if d.call.arg(i).text() != "" { v.text_box("text$i", d.call.arg(i).text(), .Fill, .Hug, v.style(ui.Style { font })) }
+        }
+        v.spacer("gap", .Fill, .Fill)
+        if d.extras.len() > 0 { extras(mut v, s, d) }
+        v.row("ends", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+            kit.button(mut v, "no", label(set, "deny_label", s.ctx.t("common.cancel")), kit.ButtonStyle {}, look, .Cancel(d.id))
+            kit.button(mut v, "yes", label(set, "grant_label", s.ctx.t("polkit.allow")), kit.ButtonStyle { kind: .Primary }, look, .Grant(d.id))
+        }
+        v.key(.Escape, ui.Mods {}, .Cancel(d.id))
+    }
+}
+
+fn extras(mut v: ui.View<Msg>, s: State, d: Dialog) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 8.0) })
+    v.row("extras", ui.Box { style: st, h: .Fixed { pt: EXTRAS }, gap: 16.0, align: .Center }) { mut v =>
+        for i in 0..d.extras.len() {
+            let e = d.extras[i]
+            if e.values.len() == 0 { kit.checkbox(mut v, e.id, e.label, if e.now == "true" { .Checked } else { .Unchecked }, .Extra { id: d.id, i }, look) }
+            else { kit.button(mut v, e.id, "${e.label}: ${e.shown()}", kit.ButtonStyle {}, look, .Extra { id: d.id, i }) }
+        }
+    }
+}
+
+fn programs(mut v: ui.View<Msg>, s: State, d: Dialog) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    v.col("programs", ui.Box { style: st, h: .Fill, gap: 12.0 }) { mut v =>
+        let what = if d.target.starts_with("/") || d.target.starts_with("file:") { xdg.base(xdg.to_path(d.target)).clone() } else { d.target.clone() }
+        v.text_box("what", if what == "" { s.ctx.t("files.with") } else { s.ctx.tr.f("files.with_text", [("name", what)]) }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+        if d.apps.len() == 0 { v.text("none", s.ctx.t("files.with_none"), v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })) }
+        // Room for the line around the entry with the keyboard.
+        let edge = v.style(ui.Style { pad: ui.Insets.all(3.0) })
+        v.scroll("list", ui.Box { style: edge, h: .Fill, gap: 2.0 }) { mut v =>
+            for i in 0..d.apps.len() { v.col_ix(i, ui.Box { h: .Hug }) { mut v => kit.labelled_icon_button(mut v, "app", "app", d.apps[i].name, kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Program { id: d.id, i }) } }
+        }
+        v.describe_label(s.ctx.t("files.with"))
+        v.row("ends", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            if !d.all { kit.button(mut v, "others", s.ctx.t("panel.all"), kit.ButtonStyle {}, look, .Others(d.id)) }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            kit.button(mut v, "cancel", s.ctx.t("common.cancel"), kit.ButtonStyle {}, look, .Cancel(d.id))
+        }
+        v.key(.Escape, ui.Mods {}, .Cancel(d.id))
+    }
+}
+
+fn Dialog.title(d: Dialog, tr: i18n.Catalog) -> str {
+    if d.asks { return tr.t("polkit.title") }
+    if d.picker is .None { return tr.t("files.with") }
+    let t = d.call.arg(3).text()
+    if t != "" { t } else { tr.t(match d.call.member { "SaveFile" => "files.save_title", "SaveFiles" => "files.folder_title", _ => "files.open_title" }) }
+}
+
+fn run() -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { dbus.Error } {
+    let bus = dbus.Bus.session()?
+    if !bus.own(NAME)? { return 1 }
+    let s = State { ctx: shell.Context.open(), bus }
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    while r.next(mut s,
+        { s, mut sh =>
+            for d in s.dialogs {
+                let id = d.id
+                sh.window_with(Win.Dialog(id), "Open", if d.asks { s.ctx.window(440.0, 260.0, 360.0, 200.0) } else if d.picker is .None { s.ctx.window(460.0, 420.0, 360.0, 280.0) } else { s.ctx.window(860.0, 580.0, 420.0, 320.0) })
+                sh.on_change { info => Msg.Window { id, info } }
+                sh.on_close(.Cancel(id))
+            }
+            sh.fd(s.bus.conn.fd, .Bus)
+            sh.fd(s.ctx.fd(), .Settings)
+            let pictures = false
+            for d in s.dialogs { if d.picker is .Some(p) && p.list.grid && p.list.awaits_pictures() { pictures = true } }
+            if pictures { sh.every("previews", std.time.millis(20), .Preview) }
+        },
+        { w, s, mut v => match w { .Dialog(id) => draw(s, id, mut v) } },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        for i in 0..s.dialogs.len() {
+            let id = s.dialogs[i].id
+            let title = s.dialogs[i].title(s.ctx.tr)
+            let want = "${s.ctx.settings.scale} $title"
+            if s.dialogs[i].dressed != want && r.with_window(Win.Dialog(id), { mut w => let _ = w.set_ui_scale((s.ctx.settings.scale * 1000.0).to_u64()); let _ = w.set_title(title) }) { s.dialogs[i].dressed = want }
+            if s.dialogs[i].pics.waiting() && r.with_window(Win.Dialog(id), { mut w => s.dialogs[i].pics.flush(mut w) }) { r.invalidate(Win.Dialog(id)) }
+        }
+    }
+    if s.broken == "" { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run() catch { dbus.Error { what, .. } => { std.sys.Stdio.eprintln("bloody-portal: $what"); 1u8 } } }
+}
+
+fn rule(n: u32, x: str) -> dbus.Value { dbus.Value.Struct([dbus.Value.U32(n), dbus.s(x)]) }
+fn pair(a: str, b: str) -> dbus.Value { dbus.Value.Struct([dbus.s(a), dbus.s(b)]) }
+
+test "requests are read" {
+    let f = read_filter(dbus.Value.Struct([dbus.s("Pictures"), dbus.array("(us)", [rule(0, "*.ico"), rule(1, "image/png")])]))
+    assert f.name == "Pictures" && f.globs == ["*.ico"] && f.kinds == ["image/png"]
+    let Some(e) = read_extra(dbus.Value.Struct([dbus.s("enc"), dbus.s("Encoding"), dbus.array("(ss)", [pair("utf8", "Unicode"), pair("latin", "Western")]), dbus.s("")])) else { assert false; return }
+    assert e.now == "utf8" && e.shown() == "Unicode"
+    e.next()
+    assert e.now == "latin"
+    e.next()
+    assert e.now == "utf8"
+    let Some(b) = read_extra(dbus.Value.Struct([dbus.s("ro"), dbus.s("Read only"), dbus.array("(ss)", []), dbus.s("true")])) else { assert false; return }
+    assert b.now == "true"
+    assert path_of(dbus.bytes([47u8, 97u8, 0u8])) == "/a"
+}
+
+test "asking for all settings, some or none" { assert covers("") && covers("org.freedesktop.appearance") && covers("org.freedesktop.*") && !covers("org.gnome.*") && !covers("org.freedesktop") }

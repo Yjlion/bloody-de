@@ -1,0 +1,9 @@
+[Unit]
+Description=bloody-de portal: file dialogs and colours for other programs
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.bloody
+ExecStart=/usr/bin/bloody-portal

@@ -3,7 +3,7 @@
 # The packages end up in out/DISTRO/packages.
 set -eu
 d=$1; cd "$(dirname "$0")/.."
-progs="session panel desktop lock polkit keyboard greeter calc view edit files"
+progs="session panel desktop lock polkit keyboard greeter calc view edit files settings portal"
 out=out/$d/release; stage=out/$d/stage
 rm -rf "$stage"; mkdir -p "$out" "$stage"
 export BLOODY_IMAGE=bloody-de/$d BLOOD_CPU=generic BLOODY_RPATH=/usr/lib/bloody-de
@@ -19,8 +19,12 @@ put session/greeter/tmpfiles.conf usr/lib/tmpfiles.d/bloody-greeter.conf
 install -Dm755 session/greeter/bloody-greeter-setup $stage/usr/bin/bloody-greeter-setup
 install -Dm644 session/pam/bloody-lock.$d $stage/etc/pam.d/bloody-lock
 install -Dm644 -t $stage/usr/lib/systemd/user session/systemd/*
+install -Dm644 -t $stage/usr/share/xdg-desktop-portal/portals session/portal/bloody.portal
+install -Dm644 -t $stage/usr/share/xdg-desktop-portal session/portal/bloody-portals.conf
+install -Dm644 -t $stage/usr/share/dbus-1/services session/portal/*.service
 install -Dm644 -t $stage/usr/share/wayland-sessions session/wayland-sessions/*
 install -Dm644 -t $stage/usr/share/applications session/applications/*
+cp VERSION $stage/usr/share/bloody-de/version
 install -Dm644 -t $stage/usr/share/bloody-de/locale locale/*
 install -Dm644 -t $stage/usr/share/bloody-de/wallpapers session/wallpapers/*
 python3 packaging/make.py $d $stage out/$d/packages"

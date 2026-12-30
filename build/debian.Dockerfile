@@ -27,3 +27,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends orca speech-dis
         gsettings-desktop-schemas dconf-gsettings-backend xwayland x11-xkb-utils x11-utils && rm -rf /var/lib/apt/lists/*
 RUN apt-get update && apt-get install -y --no-install-recommends pipewire pipewire-pulse wireplumber pulseaudio-utils \
     && rm -rf /var/lib/apt/lists/*
+# The portal service itself, to try our side of it.
+RUN apt-get update && apt-get install -y --no-install-recommends xdg-desktop-portal xdg-desktop-portal-wlr && rm -rf /var/lib/apt/lists/*
