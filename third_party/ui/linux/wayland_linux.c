@@ -817,6 +817,23 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
     LinuxShell *s = d;
     if (s->no_key) return;
     uint32_t kc = key + 8u;
+#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+    if (s->xkb_st) {
+        char typed[16] = { 0 };
+        (void)xkb_state_key_get_utf8(s->xkb_st, kc, typed, sizeof typed);
+        if ((uint8_t)typed[0] < 0x20u || typed[0] == 0x7f) typed[0] = '\0';
+        xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc);
+        // Screen reader shortcuts are Insert or Caps Lock plus a key.
+        static uint32_t held;
+        uint32_t bit = sym == XKB_KEY_Insert ? 1u : sym == XKB_KEY_KP_Insert ? 2u : sym == XKB_KEY_Caps_Lock ? 4u : 0u;
+        if (state == WL_KEYBOARD_KEY_STATE_PRESSED) held |= bit; else held &= ~bit;
+        // Password characters never leave the process.
+        bool hide = s->ime_secret && typed[0] && !held;
+        if (!hide && ui_linux_a11y_key(sym, kc,
+                              xkb_state_serialize_mods(s->xkb_st, XKB_STATE_MODS_EFFECTIVE),
+                              state == WL_KEYBOARD_KEY_STATE_PRESSED, typed)) return;
+    }
+#endif
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         wl_clip_set_serial(s, ser);
         key_down(s, kc);
@@ -1979,6 +1996,9 @@ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor ne
     if (next.active != 0u) {
         float ui_sc = ui_scale_of(s);
         zwp_text_input_v3_enable(s->ti);
+        if (s->ime_secret) zwp_text_input_v3_set_content_type(
+            s->ti, ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT | ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA,
+            ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD);
         float cx = isfinite(next.x) ? fminf(fmaxf(next.x * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
         float cy = isfinite(next.y) ? fminf(fmaxf(next.y * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
         float cw_in = (isfinite(next.w) && next.w > 0.0f) ? next.w : 1.0f;

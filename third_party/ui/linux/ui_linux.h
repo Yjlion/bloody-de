@@ -157,7 +157,7 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
 
 // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
 typedef struct UiLinuxA11y UiLinuxA11y;
-UiLinuxA11y *ui_linux_a11y_create(const char *title);
+UiLinuxA11y *ui_linux_a11y_create(uint64_t host, const char *title, bool active);
 bool         ui_linux_a11y_update(
     UiLinuxA11y *a,
     const UiA11yNode *nodes, uint64_t node_count,
@@ -167,6 +167,12 @@ bool         ui_linux_a11y_update(
 );
 bool         ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite);
 void         ui_linux_a11y_destroy(UiLinuxA11y *a);
+void         ui_linux_a11y_title(UiLinuxA11y *a, const char *title);
+void         ui_linux_a11y_active(UiLinuxA11y *a, bool active);
+// The selection in the focused text field, in bytes of its text; the caret is at its end.
+void         ui_linux_a11y_caret(UiLinuxA11y *a, bool present, uint32_t sel_start, uint32_t sel_end);
+// Offers a key to the screen reader first; true when it was one of the reader's own commands.
+bool         ui_linux_a11y_key(uint32_t keysym, uint32_t code, uint32_t mods, bool down, const char *text);
 
 // Text (text_linux.c, for wgpu_linux.c): an R8 2048x2048 glyph atlas in 4 subpixel bins, rasterized
 // by FreeType from the faces Fontconfig finds, shaped by HarfBuzz.

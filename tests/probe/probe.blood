@@ -1,5 +1,7 @@
 /// `probe dbus-serve`: owns org.bloody.Probe and answers Echo until Quit is called.
 /// `probe type-layouts`: presses A, S and Shift+A on the US and then the Arabic layout.
+/// `probe keys TOKEN...`: evdev codes to tap (`15`), press (`+42`), release (`-42`); `w500` waits 500 ms.
+/// `probe ime DRAFT TEXT`: waits for a text field, composes DRAFT, then replaces it with TEXT.
 /// `probe type TEXT`: types any characters. `probe idle`: prints idle and active changes for 3 s.
 namespace probe
 
@@ -36,6 +38,21 @@ fn type_layouts() needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Erro
     k.close()
 }
 
+fn keys(tokens: [str]) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
+    let k = wl.Keyboard.open()?
+    k.keymap(wl.layout_keymap("pc+us+inet(evdev)"))?
+    settle()
+    for t in tokens {
+        let n = std.num.parse_u64(if t.starts_with("+") || t.starts_with("-") || t.starts_with("w") { t[1..t.len()].clone() } else { t.clone() }) ?? 0
+        if t.starts_with("w") { std.sys.Clock.sleep(std.time.millis(n.to_i64())) }
+        else if t.starts_with("+") { k.key(n.to_u32(), true)? }
+        else if t.starts_with("-") { k.key(n.to_u32(), false)? }
+        else { tap(mut k, n.to_u32())? }
+        k.sync()?
+    }
+    k.close()
+}
+
 fn type_text(text: str) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
     let chars: Vec<u32> = []
     for c in text.chars() { let u: u32 = c; chars.push(u) }
@@ -45,6 +62,19 @@ fn type_text(text: str) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { w
     for i in 0..chars.len() { tap(mut k, i.to_u32() + 1)? }
     k.sync()?
     k.close()
+}
+
+fn ime(draft: str, text: str) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
+    let m = wl.InputMethod.open()?
+    loop {
+        let .Some(on) = m.next(8000)? else { fail wl.Error { what: "no text field took the focus" } }
+        if on { break }
+    }
+    m.compose(draft)?
+    settle()
+    m.insert(text)?
+    settle()
+    m.client.conn.close()
 }
 
 fn idle() needs { ipc.Sock, std.sys.Env, std.sys.Stdio } fails { wl.Error, std.sys.IoError } {
@@ -58,9 +88,11 @@ fn run(a: Vec<str>) needs { std.sys.Host, ipc.Sock } fails { std.sys.IoError, db
     match a.get(0) ?? "" {
         "dbus-serve" => serve()?,
         "type-layouts" => type_layouts()?,
+        "keys" => keys(a.view_of()[1..a.len()])?,
         "type" => type_text(a.get(1) ?? "")?,
+        "ime" => ime(a.get(1) ?? "", a.get(2) ?? "")?,
         "idle" => idle()?,
-        _ => std.sys.Stdio.eprintln("usage: probe dbus-serve|type-layouts|type TEXT|idle"),
+        _ => std.sys.Stdio.eprintln("usage: probe dbus-serve|type-layouts|keys TOKEN...|type TEXT|ime DRAFT TEXT|idle"),
     }
 }
 

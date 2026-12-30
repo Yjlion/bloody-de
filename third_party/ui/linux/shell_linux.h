@@ -42,7 +42,7 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #ifndef UI_LINUX_A11Y_ENABLED
-#define UI_LINUX_A11Y_ENABLED 0
+#define UI_LINUX_A11Y_ENABLED 1
 #endif
 
 // When shell_linux.c unity-includes wayland_linux.c and x11_linux.c (default so package.blood
@@ -103,6 +103,7 @@ typedef struct LinuxShell {
     bool          fullscreen; // as last asked for; a hidden Wayland window comes back this way
     bool          animating;
     atomic_bool   dead;
+    bool          ime_secret; // the focused field holds a password
     bool          focused;
     bool          is_panel;
     bool          is_overlay;

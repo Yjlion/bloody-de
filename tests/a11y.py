@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Walks an app's accessibility tree the way a screen reader does.
+
+a11y.py APP            prints the tree; fails on controls without a name
+a11y.py APP --text NAME VALUE  waits until the field NAME holds VALUE
+a11y.py APP --exercise additionally drives tests/smoke's controls window
+"""
+import sys, time
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, Gio, GLib
+
+INTERACTIVE = {Atspi.Role.BUTTON, Atspi.Role.CHECK_BOX, Atspi.Role.RADIO_BUTTON, Atspi.Role.ENTRY, Atspi.Role.PASSWORD_TEXT, Atspi.Role.LIST_ITEM}
+
+def enable():
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    bus.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
+                  GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))), None, 0, 5000)
+
+def find_app(name, wait=8.0):
+    end = time.time() + wait
+    while time.time() < end:
+        desktop = Atspi.get_desktop(0)
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app and app.get_name() == name and app.get_child_count() > 0:
+                return app
+        pump(0.1)
+    sys.exit(f"FAIL: {name} is not on the accessibility bus")
+
+def pump(seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        while GLib.MainContext.default().iteration(False):
+            pass
+        time.sleep(0.01)
+
+def walk(node, depth=0):
+    yield node, depth
+    for i in range(node.get_child_count()):
+        child = node.get_child_at_index(i)
+        if child:
+            assert child.get_parent() == node, f"wrong parent for {child.get_name()!r}"
+            assert child.get_index_in_parent() == i, f"wrong index for {child.get_name()!r}"
+            yield from walk(child, depth + 1)
+
+def states(node):
+    return sorted(s.value_nick for s in node.get_state_set().get_states())
+
+def main():
+    enable()
+    app = find_app(sys.argv[1])
+    pump(0.3)
+    if "--text" in sys.argv:
+        name, want = sys.argv[-2:]
+        for _ in range(50):
+            got = Atspi.Text.get_text(by_name(app, name).get_text_iface(), 0, -1)
+            if got == want:
+                return print(f"ok: {name} holds {want!r}")
+            pump(0.1)
+        sys.exit(f"FAIL: {name} holds {got!r}, want {want!r}")
+    unnamed = []
+    for node, depth in walk(app):
+        e = node.get_component_iface() and node.get_extents(Atspi.CoordType.WINDOW)
+        box = f" {e.x},{e.y} {e.width}x{e.height}" if e else ""
+        print("  " * depth + f"{node.get_role_name()} {node.get_name()!r}{box} [{' '.join(states(node))}]")
+        if node.get_role() in INTERACTIVE and not node.get_name():
+            unnamed.append(node.get_role_name())
+    if unnamed:
+        sys.exit(f"FAIL: controls without a name: {unnamed}")
+    if "--exercise" in sys.argv:
+        exercise(app)
+    print("ok: a11y")
+
+def by_name(app, name):
+    for node, _ in walk(app):
+        if node.get_name() == name:
+            return node
+    sys.exit(f"FAIL: nothing is named {name!r}")
+
+def exercise(app):
+    heard = []
+    kinds = ["object:state-changed:focused", "object:state-changed:checked", "object:property-change:accessible-name",
+             "object:text-changed", "object:text-caret-moved"]
+    listener = Atspi.EventListener.new(lambda e: heard.append((e.type, e.detail1, e.source.get_name())))
+    for k in kinds:
+        listener.register(k)
+    save = by_name(app, "Save 0")
+    assert save.get_action_iface().get_n_actions() == 1
+    save.get_action_iface().do_action(0)
+    pump(0.6)
+    save.clear_cache()
+    assert save.get_name() == "Save 1", f"pressing did not work: {save.get_name()!r}"
+    box = by_name(app, "Remember")
+    assert box.get_state_set().contains(Atspi.StateType.CHECKED)
+    box.get_action_iface().do_action(0)
+    pump(0.6)
+    assert not box.get_state_set().contains(Atspi.StateType.CHECKED)
+    off = by_name(app, "Unavailable")
+    assert not off.get_state_set().contains(Atspi.StateType.ENABLED)
+    field = by_name(app, "Your name")
+    text = field.get_text_iface()
+    assert Atspi.Text.get_text(text, 0, -1) == "Ada", Atspi.Text.get_text(text, 0, -1)
+    field.get_component_iface().grab_focus()
+    pump(0.6)
+    assert field.get_state_set().contains(Atspi.StateType.FOCUSED), "focus did not move"
+    secret = by_name(app, "Password")
+    assert secret.get_role() == Atspi.Role.PASSWORD_TEXT, secret.get_role_name()
+    for h in heard:
+        print("  event", h)
+    assert ("object:state-changed:focused", 1, "Your name") in heard
+    assert any(t == "object:state-changed:checked" and d == 0 for t, d, _ in heard)
+
+main()

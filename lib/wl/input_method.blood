@@ -1,0 +1,59 @@
+/// Acts as the seat's input method through `zwp_input_method_v2`; only one program can at a time.
+/// Also tells when a text field gains or loses the focus.
+namespace wl
+
+pub struct InputMethod { pub client: Client, id: u32, serial: u32 = 0, pending: bool = false, pub active: bool = false }
+
+pub fn InputMethod.open() -> InputMethod needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let c = Client.open()?
+    let seat = c.bind("wl_seat", 1)?
+    let manager = c.bind("zwp_input_method_manager_v2", 1)?
+    let .Some(m) = manager else { fail Error { what: "the compositor has no input method support" } }
+    let .Some(s) = seat else { fail Error { what: "the compositor has no seat" } }
+    let id = c.new_id()
+    c.request(m, 0, [Arg.Uint(s), Arg.Uint(id)])?
+    c.sync()?
+    InputMethod { client: move c, id }
+}
+
+/// `.Some(true)` when a text field takes the focus, `.Some(false)` when it leaves, `.None` on timeout.
+/// Fails when another input method, such as fcitx5, is already running.
+pub fn InputMethod.next(mut m: InputMethod, wait_ms: i32) -> Option<bool> needs { ipc.Sock } fails { Error } {
+    loop {
+        let .Some(e) = m.client.next(wait_ms)? else { return .None }
+        if e.object != m.id { continue }
+        match e.code {
+            0 => m.pending = true,
+            1 => m.pending = false,
+            5 => {
+                m.serial = m.serial + 1
+                if m.pending != m.active { m.active = m.pending; return .Some(m.active) }
+            },
+            6 => fail Error { what: "another input method is running" },
+            _ => {},
+        }
+    }
+}
+
+/// Catches up with the compositor: a request that carries an old serial is ignored.
+fn InputMethod.refresh(mut m: InputMethod) needs { ipc.Sock } fails { Error } {
+    m.client.sync()?
+    while m.client.waiting() { let _ = m.next(0)? }
+}
+
+/// Shows unfinished text at the caret.
+pub fn InputMethod.compose(mut m: InputMethod, text: str) needs { ipc.Sock } fails { Error } {
+    m.refresh()?
+    let end = text.len().to_i32()
+    m.client.request(m.id, 1, [Arg.Text(text.clone()), Arg.Int(end), Arg.Int(end)])?
+    m.client.request(m.id, 3, [Arg.Uint(m.serial)])?
+    m.client.sync()?
+}
+
+/// Inserts finished text at the caret.
+pub fn InputMethod.insert(mut m: InputMethod, text: str) needs { ipc.Sock } fails { Error } {
+    m.refresh()?
+    m.client.request(m.id, 0, [Arg.Text(text.clone())])?
+    m.client.request(m.id, 3, [Arg.Uint(m.serial)])?
+    m.client.sync()?
+}

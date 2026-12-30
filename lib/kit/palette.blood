@@ -1,0 +1,59 @@
+/// The colours every control draws with.
+namespace kit
+
+/// Light or dark, plus the accent. Small enough to pass by value everywhere.
+@derive(Copy, Eq)
+pub struct Palette { pub dark: bool = true, pub accent: ui.Color = ui.Color { r: 0.208, g: 0.518, b: 0.894, a: 1.0 } }
+
+/// WCAG AA for normal text.
+const AA: f64 = 4.5
+
+fn contrast(a: ui.Color, b: ui.Color) -> f64 {
+    color.contrast_ratio(color.Rgb.new(a.r, a.g, a.b), color.Rgb.new(b.r, b.g, b.b))
+}
+
+fn kit_theme(p: Palette) -> ui.Theme {
+    if p.dark { ui.Theme { accent: p.accent, ..ui.Theme.dark() } } else { ui.Theme { accent: p.accent, ..ui.Theme.light() } }
+}
+
+/// Background, surface, text and accent colours.
+pub fn Palette.colors(p: Palette) -> ui.Theme { kit_theme(p) }
+
+/// Text on top of the accent: white or near-black, whichever reads better.
+pub fn Palette.on_accent(p: Palette) -> ui.Color {
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let black = ui.Color.from_rgb(0x000000, 1.0)
+    if contrast(white, p.accent) >= AA { white } else { black }
+}
+
+/// The accent, shifted towards the text colour until it reads as text on the background and surface.
+pub fn Palette.accent_text(p: Palette) -> ui.Color {
+    let t = kit_theme(p)
+    let c = p.accent
+    for step in 1u32..21u32 {
+        if contrast(c, t.bg) >= AA && contrast(c, t.surface) >= AA { return c }
+        c = ui.Color.over_srgb(p.accent, t.text, step.to_f32() * 0.05)
+    }
+    t.text
+}
+
+pub fn accent(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// Accent presets, by stable name.
+pub const ACCENTS: [(str, u32); 8] = [
+    ("blue", 0x3584e4), ("teal", 0x2190a4), ("green", 0x3a944a), ("yellow", 0xc88800)
+    ("orange", 0xed5b00), ("red", 0xe62d42), ("pink", 0xd56199), ("purple", 0x9141ac)
+]
+
+test "text keeps AA contrast for every preset and any custom accent" {
+    let rgbs: Vec<u32> = [0x000000, 0xffffff, 0x808080, 0xffff00, 0x0000ff, 0x00ff00, 0x767676, 0x777777]
+    for (_, rgb) in ACCENTS { rgbs.push(rgb) }
+    for rgb in rgbs {
+        for dark in [true, false] {
+            let p = Palette { dark, accent: accent(rgb) }
+            assert contrast(p.on_accent(), p.accent) >= AA
+            assert contrast(p.accent_text(), p.colors().bg) >= AA
+            assert contrast(p.accent_text(), p.colors().surface) >= AA
+        }
+    }
+}

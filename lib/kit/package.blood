@@ -1,0 +1,12 @@
+/// `kit`: themed controls. A fork of Blood's `ui.kit` (LICENSE.blood-ui) whose theme argument is a
+/// `Palette` with a light or dark base and any accent colour, instead of two fixed themes.
+Package {
+    name: "kit"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "ui.doc" }
+        Dep { name: "color", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+}

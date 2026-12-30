@@ -1,9 +1,10 @@
-/// `smoke window|bar|wallpaper|lock [seconds]`: opens one surface, then exits.
+/// `smoke window|bar|wallpaper|lock|text [seconds]`: opens one surface, then exits.
+/// `smoke controls [seconds] [light|dark] [RRGGBB]`: the control kit in one mode and accent.
 namespace smoke
 
-@derive(Copy, Eq) enum Msg { Click, Tick }
-@derive(Copy, Eq) enum Role { Window, Bar, Wallpaper, Lock, Text }
-@derive(Copy) struct State { role: Role, left: u64, clicks: u64 = 0 }
+enum Msg { Click, Tick, Name(str), Wifi, Pick(u64), Pin(ui.FieldChange) }
+@derive(Copy, Eq) enum Role { Window, Bar, Wallpaper, Lock, Text, Controls }
+struct State { role: Role, left: u64, clicks: u64 = 0, look: kit.Palette, name: str = "Ada", wifi: bool = true, row: u64 = 1, pin: kit.Secret }
 
 const LONG: str = "هذا النص العربي طويل بما يكفي ليلتف على عدة أسطر، والسطر الأول يجب أن يبدأ بكلمة هذا"
 const SAMPLES: [str; 11] = [
@@ -12,10 +13,32 @@ const SAMPLES: [str; 11] = [
     "简体中文：你好，世界 直接", "日本語：こんにちは世界 直接", "Mixed: open الملف file.txt (123) في Settings שלום 5%"
 ]
 
+fn controls(s: State, mut v: ui.View<Msg>) {
+    let t = s.look.colors()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0), color: .Some(t.text) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        kit.section_heading(mut v, "head", "Controls", s.look)
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            kit.button(mut v, "save", "Save ${s.clicks}", kit.ButtonStyle { kind: .Primary }, s.look, .Click)
+            kit.button(mut v, "cancel", "Cancel", kit.ButtonStyle {}, s.look, .Click)
+            kit.button(mut v, "off", "Unavailable", kit.ButtonStyle { disabled: true }, s.look, .Click)
+        }
+        kit.checkbox(mut v, "check", "Remember", if s.wifi { .Checked } else { .Unchecked }, .Wifi, s.look)
+        kit.input(mut v, "name", "Your name", s.name, s.look, { move x => Msg.Name(x) })
+        kit.secret_input(mut v, "pin", "Password", s.pin, s.look, { move c => Msg.Pin(move c) })
+        for i in 0u64..3u64 {
+            let label = "Row ${i + 1}"
+            let st = v.style(ui.Style { bg: .Some(if s.row == i { t.accent } else { t.surface }), color: .Some(if s.row == i { s.look.on_accent() } else { t.text }) })
+            v.button_box("row$i", label, .Fill, .Fixed(28.0), st, .Pick(i))
+        }
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.role is .Controls { controls(s, mut v); return }
     let t = ui.Theme.dark()
     let bg = match s.role {
-        .Window | .Text => t.bg
+        .Window | .Text | .Controls => t.bg
         .Bar => ui.Color.from_rgb(0x20406080u32 & 0xffffff, 1.0)
         .Wallpaper => ui.Color.from_rgb(0x204030, 1.0)
         .Lock => ui.Color.from_rgb(0x401020, 1.0)
@@ -43,6 +66,7 @@ fn spec(r: Role) -> ui.app.WindowSpec {
     let panel = ui.app.WindowKind.FloatingPanel { size: ui.Size { w: 400.0, h: 32.0 } }
     match r {
         .Window => ui.app.WindowSpec.standard(480.0, 240.0)
+        .Controls => ui.app.WindowSpec.standard(480.0, 390.0)
         .Text => ui.app.WindowSpec.standard(620.0, 560.0)
         .Bar => ui.app.WindowSpec { kind: panel, wayland: .Some(ui.WaylandOptions {
             top: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: 32, keyboard: .None
@@ -59,8 +83,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let name = args.get(0) ?? "window"
     let role: Role = if name == "bar" { .Bar } else if name == "wallpaper" { .Wallpaper }
-        else if name == "lock" { .Lock } else if name == "text" { .Text } else { .Window }
-    let s = State { role, left: std.num.parse_u64(args.get(1) ?? "5") ?? 5 }
+        else if name == "lock" { .Lock } else if name == "text" { .Text } else if name == "controls" { .Controls } else { .Window }
+    let rgb: u32 = 0
+    for c in (args.get(3) ?? "3584e4").chars() {
+        let u: u32 = c
+        rgb = rgb * 16 + (if u >= 97 { u - 87 } else { u - 48 })
+    }
+    let look = kit.Palette { dark: (args.get(2) ?? "dark") != "light", accent: kit.accent(rgb) }
+    let s = State { role, left: std.num.parse_u64(args.get(1) ?? "5") ?? 5, look, pin: kit.Secret.new() }
     provide { ui.WindowHost, ui.WaylandHost } {
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
@@ -73,6 +103,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             { mut s, move msg, mut cmds =>
                 match msg {
                     .Click => s.clicks += 1
+                    .Name(x) => s.name = x
+                    .Wifi => s.wifi = !s.wifi
+                    .Pick(i) => s.row = i
+                    .Pin(c) => s.pin.edit(move c)
                     .Tick => if s.left == 0 { cmds.quit() } else { s.left -= 1 }
                 }
             }) {}

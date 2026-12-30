@@ -121,6 +121,9 @@ pub fn Client.next(mut c: Client, timeout_ms: i32) -> Option<Event> needs { ipc.
     c.read(timeout_ms)?
 }
 
+/// Whether events are queued, so that `next` returns at once.
+pub fn Client.waiting(c: Client) -> bool { c.queue.len() > 0 }
+
 /// Waits until the compositor has handled everything sent so far. Events stay queued for `next`.
 pub fn Client.sync(mut c: Client) needs { ipc.Sock } fails { Error } {
     let id = c.new_id()

@@ -16,3 +16,6 @@ ENV BLOODY_CLANG=clang
 RUN useradd -m -u 1000 dev && useradd -m -u 1001 runner
 # labwc carries cap_sys_nice, which containers may not grant; without it the program still runs.
 RUN setcap -r /usr/bin/labwc
+# Screen reader checks: Orca writes everything it speaks to its debug log.
+RUN pacman -Sy --noconfirm --needed orca speech-dispatcher espeak-ng gsettings-desktop-schemas xorg-xwayland xorg-xkbcomp xorg-xdpyinfo && pacman -Scc --noconfirm
+RUN pacman -Sy --noconfirm --needed pipewire pipewire-pulse wireplumber libpulse && pacman -Scc --noconfirm

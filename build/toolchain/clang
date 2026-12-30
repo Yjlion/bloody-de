@@ -3,6 +3,7 @@
 # makes a missing desktop header a build error instead of a silently headless program.
 prefix=${BLOODY_WGPU:-/opt/wgpu}
 exec "${BLOODY_CLANG:-clang-19}" \
-    -DUI_LINUX_HAS_WGPU=1 -DUI_LINUX_HAS_SHELL=1 -DUI_LINUX_HAS_TEXT=1 \
+    -DUI_LINUX_HAS_WGPU=1 -DUI_LINUX_HAS_SHELL=1 -DUI_LINUX_HAS_TEXT=1 -DUI_LINUX_HAS_ATSPI=1 \
+    $(pkg-config --cflags dbus-1) \
     -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"${BLOODY_RPATH:-/usr/lib/bloody-de}" \
     -Wno-unused-command-line-argument "$@"

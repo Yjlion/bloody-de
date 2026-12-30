@@ -22,3 +22,8 @@ COPY --from=bloody-de/wgpu / /opt/wgpu/
 # D-Bus needs the calling user to exist: 1000 locally, 1001 on GitHub runners.
 RUN useradd -m -u 1000 dev && useradd -m -u 1001 runner
 RUN apt-get update && apt-get install -y --no-install-recommends libfribidi-dev && rm -rf /var/lib/apt/lists/*
+# Screen reader checks: Orca writes everything it speaks to its debug log.
+RUN apt-get update && apt-get install -y --no-install-recommends orca speech-dispatcher speech-dispatcher-espeak-ng \
+        gsettings-desktop-schemas dconf-gsettings-backend xwayland x11-xkb-utils x11-utils && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends pipewire pipewire-pulse wireplumber pulseaudio-utils \
+    && rm -rf /var/lib/apt/lists/*

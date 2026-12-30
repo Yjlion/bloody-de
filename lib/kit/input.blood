@@ -1,0 +1,87 @@
+/// Themed one-line inputs: plain text and passwords.
+namespace kit
+
+fn input_style<Msg>(mut v: ui.View<Msg>, key: str, theme: Palette) -> ui.StyleId {
+    let t = kit_theme(theme)
+    v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: v.scope_id().child(key)
+        bg: .Some(t.bg), color: .Some(t.text), border_w: 1.0, border: .Some(t.border)
+    })
+}
+
+/// A text input bound to a plain `str`. Sends the whole new value on every change.
+pub fn input<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, theme: Palette, send: |move str| -> Msg) {
+    let style = input_style(mut v, key, theme)
+    v.field(key, label, value, ui.FieldSpec { style }, { move x => send(move x) })
+}
+
+const BULLET: str = "•"
+
+/// A password being typed. The toolkit only ever holds bullets, so the text cannot be drawn,
+/// copied or read by assistive technology.
+pub struct Secret { priv chars: Vec<u32> = [], priv mask: ui.TextField = ui.TextField {} }
+
+pub fn Secret.new() -> Secret { Secret {} }
+
+pub fn Secret.is_empty(s: Secret) -> bool { s.chars.len() == 0 }
+
+/// The password as UTF-8 text.
+pub fn Secret.reveal(s: Secret) -> str {
+    let out = ""
+    for c in s.chars { std.text.push_scalar(mut out, c) }
+    out
+}
+
+/// Overwrites and forgets the password.
+pub fn Secret.wipe(mut s: Secret) {
+    for i in 0..s.chars.len() { s.chars[i] = 0 }
+    s.chars.clear()
+    s.mask = ui.TextField {}
+}
+
+/// Applies one edit from `secret_input`.
+pub fn Secret.edit(mut s: Secret, move change: ui.FieldChange) {
+    // The history would only hold bullets, so there is nothing to undo to.
+    if change.operation is .Undo || change.operation is .Redo { return }
+    let typed: Vec<u32> = []
+    for c in ui.field_single_line(change.text).chars() { let u: u32 = c; typed.push(u) }
+    let was = s.mask.value.len() / BULLET.len()
+    let mask = BULLET.repeat(typed.len())
+    let act = s.mask.apply_change(ui.FieldChange { text: mask, ..change })
+    if !(act is .Changed) { return }
+    let now = s.mask.value.len() / BULLET.len()
+    let caret = s.mask.selection.caret / BULLET.len()
+    let next: Vec<u32> = []
+    for i in 0..(caret - typed.len()) { next.push(s.chars[i]) }
+    for c in typed { next.push(c) }
+    for i in (was - (now - caret))..was { next.push(s.chars[i]) }
+    for i in 0..s.chars.len() { s.chars[i] = 0 }
+    s.chars = move next
+}
+
+/// A password input. Feed the changes it sends to `Secret.edit`.
+pub fn secret_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: Secret, theme: Palette, send: |move ui.FieldChange| -> Msg) {
+    let style = input_style(mut v, key, theme)
+    v.text_field(key, label, s.mask, ui.FieldSpec { style }, { move c => send(move c) })
+    v.describe(ui.SECRET, "")
+}
+
+fn dots(a: u64, b: u64) -> ui.doc.Selection { ui.doc.Selection { anchor: a * 3, caret: b * 3 } }
+
+test "a password keeps its text while the field holds bullets" {
+    let s = Secret {}
+    s.edit(ui.FieldChange { operation: .Type, selection: dots(0, 0), text: "aé" })
+    s.edit(ui.FieldChange { operation: .Paste, selection: dots(1, 1), text: "你•" })
+    assert s.reveal() == "a你•é"
+    assert s.mask.value == "••••"
+    s.edit(ui.FieldChange { operation: .Backspace, selection: dots(2, 2) })
+    assert s.reveal() == "a•é"
+    s.edit(ui.FieldChange { operation: .Type, selection: dots(0, 2), text: "z" })
+    assert s.reveal() == "zé"
+    s.edit(ui.FieldChange { operation: .ForwardDelete, selection: dots(0, 0) })
+    assert s.reveal() == "é"
+    s.edit(ui.FieldChange { operation: .Undo, selection: dots(0, 0) })
+    assert s.reveal() == "é"
+    s.wipe()
+    assert s.is_empty() && s.mask.value == ""
+}

@@ -11,6 +11,8 @@ exec dbus-run-session -- sh -c '
     labwc > "$XDG_RUNTIME_DIR/labwc.log" 2>&1 & pid=$!
     for i in $(seq 1 100); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.05; done
     export WAYLAND_DISPLAY=wayland-0
+    # labwc offers Xwayland to X11 programs, as in a real session.
+    for x in /tmp/.X11-unix/X*; do [ -S "$x" ] && export DISPLAY=":${x##*X}"; done
     sh "$@"; code=$?
     kill $pid 2>/dev/null; wait $pid 2>/dev/null
     [ -z "${LABWC_LOG:-}" ] || cat "$XDG_RUNTIME_DIR/labwc.log"
