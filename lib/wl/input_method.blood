@@ -2,7 +2,7 @@
 /// Also tells when a text field gains or loses the focus.
 namespace wl
 
-pub struct InputMethod { pub client: Client, id: u32, serial: u32 = 0, pending: bool = false, pub active: bool = false }
+pub struct InputMethod { pub client: Client, id: u32, serial: u32 = 0, pending: bool = false, pub active: bool = false, pub secret: bool = false, hidden: bool = false }
 
 pub fn InputMethod.open() -> InputMethod needs { ipc.Sock, std.sys.Env } fails { Error } {
     let c = Client.open()?
@@ -23,10 +23,17 @@ pub fn InputMethod.next(mut m: InputMethod, wait_ms: i32) -> Option<bool> needs 
         let .Some(e) = m.client.next(wait_ms)? else { return .None }
         if e.object != m.id { continue }
         match e.code {
-            0 => m.pending = true,
+            0 => { m.pending = true; m.hidden = false }
             1 => m.pending = false,
+            4 => {
+                // Password and PIN fields, or a field that asks for its text to be hidden.
+                let hint = e.uint()?
+                let purpose = e.uint()?
+                m.hidden = hint & 192 != 0 || purpose == 8 || purpose == 9
+            }
             5 => {
                 m.serial = m.serial + 1
+                m.secret = m.hidden
                 if m.pending != m.active { m.active = m.pending; return .Some(m.active) }
             },
             6 => fail Error { what: "another input method is running" },

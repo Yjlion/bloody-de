@@ -1,0 +1,17 @@
+/// `osk`: the on-screen keyboard's layouts, behaviour and widget, shared by the keyboard program
+/// and the lock screen.
+Package {
+    name: "osk"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloody_osk_*"]
+        linux: Link { c_sources: ["osk.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"], libs: ["xkbcommon"] }
+    }
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "wl" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

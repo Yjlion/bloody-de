@@ -102,3 +102,20 @@ test "trash keeps clashing names apart and restores them" {
         assert list_trash(home_trash()).len() == 0
     }
 }
+
+test "icons come from the closest size of the most important theme" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(test_env()?) } {
+        let index = "[Icon Theme]\nName=x\nDirectories=16,48,sc\n[16]\nSize=16\nType=Fixed\n[48]\nSize=48\nType=Fixed\n[sc]\nSize=128\nMinSize=8\nMaxSize=512\nType=Scalable\n[48@2]\nSize=48\nScale=2\n"
+        put("/usr/share/icons/hicolor/index.theme", index)?
+        put("/usr/share/icons/hicolor/16/a.png", "x")?
+        put("/usr/share/icons/hicolor/48/a.png", "x")?
+        put("/usr/share/icons/hicolor/sc/b.svg", "x")?
+        put("/usr/share/pixmaps/old.png", "x")?
+        let t = load_icon_themes([])
+        assert (t.find("a", 40) ?? "") == "/usr/share/icons/hicolor/48/a.png"
+        assert (t.find("a", 16) ?? "") == "/usr/share/icons/hicolor/16/a.png"
+        assert (t.find("b", 40) ?? "") == "/usr/share/icons/hicolor/sc/b.svg"
+        assert (t.find("old", 40) ?? "") == "/usr/share/pixmaps/old.png"
+        assert t.find("none", 40) is .None && t.find("/no/such.png", 40) is .None
+    }
+}

@@ -1,0 +1,88 @@
+# English messages. Every other catalog has the same keys; tests/catalogs.py checks that.
+# {name} marks a placeholder that must stay as it is.
+
+[common]
+close = "Close"
+cancel = "Cancel"
+ok = "OK"
+save = "Save"
+open = "Open"
+delete = "Delete"
+back = "Back"
+search = "Search"
+yes = "Yes"
+no = "No"
+on = "On"
+off = "Off"
+
+[size]
+kb = "{n} kB"
+mb = "{n} MB"
+gb = "{n} GB"
+tb = "{n} TB"
+
+[size.bytes]
+one = "{n} byte"
+other = "{n} bytes"
+
+[date]
+time = "{h12}:{mm} {ampm}"
+am = "AM"
+pm = "PM"
+full = "{weekday}, {month} {d}, {y}"
+long = "{month} {d}, {y}"
+short = "{m}/{d}/{y}"
+bar = "{wday} {d}"
+month_year = "{month_alone} {y}"
+
+[date.weekday]
+0 = "Sunday"
+1 = "Monday"
+2 = "Tuesday"
+3 = "Wednesday"
+4 = "Thursday"
+5 = "Friday"
+6 = "Saturday"
+
+[date.wday]
+0 = "Sun"
+1 = "Mon"
+2 = "Tue"
+3 = "Wed"
+4 = "Thu"
+5 = "Fri"
+6 = "Sat"
+
+[date.month]
+1 = "January"
+2 = "February"
+3 = "March"
+4 = "April"
+5 = "May"
+6 = "June"
+7 = "July"
+8 = "August"
+9 = "September"
+10 = "October"
+11 = "November"
+12 = "December"
+
+[osk]
+escape = "Escape"
+delete = "Delete"
+backspace = "Backspace"
+tab = "Tab"
+function = "Function keys"
+enter = "Enter"
+shift = "Shift"
+up = "Up"
+down = "Down"
+left = "Left"
+right = "Right"
+control = "Control"
+super = "Super"
+alt = "Alt"
+altgr = "Alternate characters"
+layout = "Next keyboard layout"
+space = "Space"
+hide = "Hide the keyboard"

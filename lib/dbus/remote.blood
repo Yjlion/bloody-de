@@ -1,0 +1,38 @@
+/// One running copy of each desktop program, controlled by short commands from the others.
+namespace dbus
+
+const REMOTE_PATH: str = "/org/bloody"
+const REMOTE_IFACE: str = "org.bloody.Remote"
+
+/// The running copy of a program such as `org.bloody.Panel`. Only the user's own session bus can reach it.
+pub struct Remote { pub bus: Bus }
+
+/// Becomes the running copy, or returns `.None` if there is one already.
+pub fn Remote.open(name: str) -> Option<Remote> needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let bus = Bus.session()?
+    if !bus.own(name)? { bus.close(); return .None }
+    .Some(Remote { bus: move bus })
+}
+
+/// Wait for this descriptor to become readable, then call `commands`.
+pub fn Remote.fd(r: Remote) -> i32 { r.bus.conn.fd }
+
+/// The commands that have arrived.
+pub fn Remote.commands(mut r: Remote) -> Vec<str> needs { ipc.Sock } fails { Error } {
+    let out: Vec<str> = []
+    loop {
+        let .Some(m) = r.bus.next(0)? else { return out }
+        if !(m.kind == Kind.Call) { continue }
+        if m.names(REMOTE_IFACE, "Do") { out.push(m.arg(0).text()); r.bus.reply(m, [])? }
+        else { r.bus.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "no such method")? }
+    }
+}
+
+/// Sends a command to a running program. Returns false if it is not running.
+pub fn tell(name: str, command: str) -> bool needs { ipc.Sock, std.sys.Env } {
+    let b = Bus.session() catch { _ => return false }
+    defer b.close()
+    if !(b.has(name) catch { _ => false }) { return false }
+    let _ = b.call(name, REMOTE_PATH, REMOTE_IFACE, "Do", [s(command)], 3000) catch { _ => return false }
+    true
+}

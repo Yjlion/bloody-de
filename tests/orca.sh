@@ -21,8 +21,9 @@ builtins.open = line_buffered
 PY
 PYTHONPATH="$HOME/py" ORCA_DEBUG_LOG="$log" orca --replace --debug-file="$log" > "$log.out" 2>&1 & o=$!
 for i in $(seq 1 100); do grep -q "SPEECH OUTPUT" "$log" 2>/dev/null && break; sleep 0.1; done
-${SMOKE:-out/smoke} controls 14 & p=$!
-sleep 1
+${SMOKE:-out/smoke} controls 40 & p=$!
+# Keys sent before the window has the focus would be lost.
+for i in $(seq 1 150); do grep -q "SPEECH OUTPUT.*Smoke frame" "$log" 2>/dev/null && break; sleep 0.1; done
 # Tab through the window, type, press the button with Space, then Orca's own "tell the time" (Insert+T), then a password.
 ${PROBE:-out/probe} keys w1000 15 w700 15 w700 15 w700 15 w700 30 w500 +110 w100 20 w100 -110 w1500 57 w500 15 w900 44 w700
 # Orca first: it blocks on speech if the sound server goes away before it.

@@ -3,6 +3,7 @@
 
 a11y.py APP            prints the tree; fails on controls without a name
 a11y.py APP --text NAME VALUE  waits until the field NAME holds VALUE
+a11y.py APP --where DX DY NAME...  prints the middle of controls
 a11y.py APP --exercise additionally drives tests/smoke's controls window
 """
 import sys, time
@@ -59,6 +60,14 @@ def main():
                 return print(f"ok: {name} holds {want!r}")
             pump(0.1)
         sys.exit(f"FAIL: {name} holds {got!r}, want {want!r}")
+    if "--where" in sys.argv:
+        # The middle of controls in window coordinates, moved by an offset: --where DX DY NAME...
+        at = sys.argv.index("--where")
+        dx, dy = int(sys.argv[at + 1]), int(sys.argv[at + 2])
+        for name in sys.argv[at + 3:]:
+            e = by_name(app, name).get_extents(Atspi.CoordType.WINDOW)
+            print(f"{dx + e.x + e.width // 2},{dy + e.y + e.height // 2}")
+        return
     unnamed = []
     for node, depth in walk(app):
         e = node.get_component_iface() and node.get_extents(Atspi.CoordType.WINDOW)

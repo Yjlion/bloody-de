@@ -1,0 +1,128 @@
+/// `bloody-keyboard [show|hide|toggle|background] [--layouts us,de]`
+///
+/// The first copy stays running and shows the keyboard; later ones pass their command on to it.
+/// `background` starts hidden, ready to open when a text field takes the focus.
+namespace keyboard
+
+@derive(Copy, Eq)
+enum Msg { Key(osk.Event), Held(u64), Settings, Command, Field }
+
+struct State {
+    ctx: shell.Context
+    board: osk.Board
+    typist: osk.Typist
+    remote: dbus.Remote
+    field: Option<wl.InputMethod>
+    shown: bool
+    /// Opened by a text field rather than by hand, so it closes again when the field is left.
+    by_field: bool = false
+    done: bool = false
+}
+
+fn State.height(s: State) -> f32 { osk.height(1000.0, s.ctx.settings.osk_size.to_f32()) }
+
+fn State.command(mut s: State, c: str) {
+    s.by_field = false
+    match c { "show" => s.shown = true, "hide" => s.shown = false, "toggle" => s.shown = !s.shown, "quit" => s.done = true, _ => {} }
+}
+
+fn window(s: State) -> ui.app.WindowSpec {
+    let h = s.height()
+    ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.Size { w: 800.0, h } }, theme: s.ctx.theme()
+        wayland: .Some(ui.WaylandOptions {
+            layer: .Some(.Overlay), bottom: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: h.to_i32(), keyboard: .None
+        })
+    }
+}
+
+fn update(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { osk.Xkb, ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        match m {
+            .Key(e) => {
+                let outs = s.board.on(e)
+                if s.typist.run(s.board, outs)? { s.shown = false; s.by_field = false }
+                if e is .Press { .. } { cmds.after(std.time.millis(osk.HOLD_MS), .Held(s.board.presses)) }
+            }
+            .Held(n) => { let _ = s.board.on(.Held { n }) }
+            .Settings => if s.ctx.refresh() && !(s.board.layouts == s.ctx.settings.layouts) {
+                s.board = osk.Board.new(s.ctx.settings.layouts)
+                let _ = s.typist.run(s.board, [osk.Out.Keymap])?
+            }
+            .Command => for c in s.remote.commands()? { s.command(c) }
+            .Field => focus(mut s)
+        }
+    } catch {
+        dbus.Error { what, .. } => s.fail_with(what)
+        wl.Error { what } => s.fail_with(what)
+        ipc.Error { what } => s.fail_with(what)
+    }
+    if s.done { cmds.quit() }
+}
+
+fn State.fail_with(mut s: State, what: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloody-keyboard: $what")
+    s.done = true
+}
+
+/// Follows text fields. Without the input-method role (another program has it) only commands open the keyboard.
+fn focus(mut s: State) needs { ipc.Sock } {
+    let Some(f) = std.mem.replace(mut s.field, .None) else { return }
+    loop {
+        let change = f.next(0) catch { _ => { s.board.discreet = false; return } }
+        s.board.discreet = f.active && f.secret
+        let Some(active) = change else { break }
+        if active && !s.shown && s.ctx.settings.osk_auto { s.shown = true; s.by_field = true }
+        if !active && s.by_field { s.shown = false; s.by_field = false }
+    }
+    s.field = .Some(move f)
+}
+
+fn run(command: str, layouts: Vec<str>) -> u8 needs { osk.Xkb, ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { dbus.Error, wl.Error, ipc.Error } {
+    let Some(remote) = dbus.Remote.open("org.bloody.Keyboard")? else {
+        return if dbus.tell("org.bloody.Keyboard", if command == "background" { "hide" } else { command }) { 0u8 } else { 1u8 }
+    }
+    if command == "hide" || command == "quit" { return 0 }
+    let ctx = shell.Context.open()
+    let board = osk.Board.new(if layouts.len() > 0 { layouts } else { ctx.settings.layouts.clone() })
+    let typist = osk.Typist.open(board)?
+    let field: Option<wl.InputMethod> = if (command == "background" || ctx.settings.osk_auto) {
+        try { .Some(wl.InputMethod.open()?) } catch { _ => .None }
+    } else { .None }
+    let s = State { ctx, board, typist, remote, field, shown: command != "background" }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    while r.next(mut s,
+        { s, mut sh =>
+            if s.shown { sh.window_with(ui.app.MAIN, "On-screen keyboard", window(s)) }
+            sh.fd(s.ctx.fd(), .Settings)
+            sh.fd(s.remote.fd(), .Command)
+            if s.field is .Some(f) { sh.fd(f.client.conn.fd, .Field) }
+        },
+        { _id, s, mut v =>
+            let w = v.width()
+            let h = v.height()
+            osk.view(mut v, s.board, w, h, s.ctx.look, s.ctx.tr, { e => Msg.Key(e) })
+        },
+        { mut s, move m, mut cmds => update(mut s, m, mut cmds) }) {}
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let command = "toggle"
+    let layouts: Vec<str> = []
+    let next = false
+    for a in std.os.args() {
+        if next { for l in a.split(",") { layouts.push(l.clone()) }; next = false }
+        else if a == "--layouts" { next = true }
+        else { command = a.clone() }
+    }
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, osk.Xkb } {
+        run(command, layouts) catch {
+            dbus.Error { what, .. } => { std.sys.Stdio.eprintln("bloody-keyboard: $what"); 1u8 }
+            wl.Error { what } => { std.sys.Stdio.eprintln("bloody-keyboard: $what"); 1u8 }
+            ipc.Error { what } => { std.sys.Stdio.eprintln("bloody-keyboard: $what"); 1u8 }
+        }
+    }
+}

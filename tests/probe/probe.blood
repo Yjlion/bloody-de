@@ -3,7 +3,40 @@
 /// `probe keys TOKEN...`: evdev codes to tap (`15`), press (`+42`), release (`-42`); `w500` waits 500 ms.
 /// `probe ime DRAFT TEXT`: waits for a text field, composes DRAFT, then replaces it with TEXT.
 /// `probe type TEXT`: types any characters. `probe idle`: prints idle and active changes for 3 s.
+/// `probe pointer WIDTHxHEIGHT TOKEN...`: `X,Y` clicks, `+X,Y` presses, `-X,Y` releases, `w500` waits.
 namespace probe
+
+fn pointer(tokens: [str]) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
+    let c = wl.Client.open()?
+    let .Some(m) = c.bind("zwlr_virtual_pointer_manager_v1", 1)? else { fail wl.Error { what: "no virtual pointer support" } }
+    let id = c.new_id()
+    c.request(m, 0, [wl.Arg.Uint(0), wl.Arg.Uint(id)])?
+    c.sync()?
+    settle()
+    let (w, h) = pair(tokens[0], "x")
+    let t: u32 = 0
+    for tok in tokens[1..tokens.len()] {
+        if tok.starts_with("w") { std.sys.Clock.sleep(std.time.millis(std.num.parse_i64(tok[1..tok.len()]) ?? 0)); continue }
+        let mode: i64 = if tok.starts_with("+") { 1 } else if tok.starts_with("-") { 2 } else { 0 }
+        let (x, y) = pair(if mode == 0 { tok.clone() } else { tok[1..tok.len()].clone() }, ",")
+        t += 10
+        c.request(id, 1, [wl.Arg.Uint(t), wl.Arg.Uint(x), wl.Arg.Uint(y), wl.Arg.Uint(w), wl.Arg.Uint(h)])?
+        c.request(id, 4, [])?
+        for down in [true, false] {
+            if (down && mode == 2) || (!down && mode == 1) { continue }
+            c.request(id, 2, [wl.Arg.Uint(t), wl.Arg.Uint(272), wl.Arg.Uint(if down { 1 } else { 0 })])?
+            c.request(id, 4, [])?
+            c.sync()?
+            std.sys.Clock.sleep(std.time.millis(60))
+        }
+    }
+    c.conn.close()
+}
+
+fn pair(s: str, sep: str) -> (u32, u32) {
+    let cut = s.find(sep) catch { _ => return (0, 0) }
+    ((std.num.parse_u64(s[0..cut]) ?? 0).to_u32(), (std.num.parse_u64(s[cut + 1..s.len()]) ?? 0).to_u32())
+}
 
 fn serve() needs { ipc.Sock, std.sys.Env } fails { dbus.Error } {
     let b = dbus.Bus.session()?
@@ -92,6 +125,7 @@ fn run(a: Vec<str>) needs { std.sys.Host, ipc.Sock } fails { std.sys.IoError, db
         "type" => type_text(a.get(1) ?? "")?,
         "ime" => ime(a.get(1) ?? "", a.get(2) ?? "")?,
         "idle" => idle()?,
+        "pointer" => pointer(a.view_of()[1..a.len()])?,
         _ => std.sys.Stdio.eprintln("usage: probe dbus-serve|type-layouts|keys TOKEN...|type TEXT|ime DRAFT TEXT|idle"),
     }
 }

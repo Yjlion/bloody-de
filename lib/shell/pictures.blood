@@ -1,0 +1,74 @@
+/// Pictures from files, scaled down and uploaded to a window.
+namespace shell
+
+/// Decodes a picture, scaled down to fit `w` by `h` pixels. SVG is drawn at that size.
+pub fn load_picture(path: str, w: u32, h: u32) -> Option<image.Image> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return .None }
+    decode_picture(bytes, path.lower().ends_with(".svg"), w, h)
+}
+
+pub fn decode_picture(bytes: [u8], is_svg: bool, w: u32, h: u32) -> Option<image.Image> {
+    if is_svg {
+        let wide = svg.render(bytes, w.to_u64(), 0) catch { _ => return .None }
+        if wide.height <= h.to_u64() { return .Some(image.Image { w: wide.width.to_u32(), h: wide.height.to_u32(), pixels: move wide.pixels }) }
+        let tall = svg.render(bytes, 0, h.to_u64()) catch { _ => return .None }
+        return .Some(image.Image { w: tall.width.to_u32(), h: tall.height.to_u32(), pixels: move tall.pixels })
+    }
+    let src = image.decode(bytes, image.Caps.default()) catch { _ => return .None }
+    if src.w <= w && src.h <= h { return .Some(move src) }
+    let k = std.num.min<f64>(w.to_f64() / src.w.to_f64(), h.to_f64() / src.h.to_f64())
+    let tw = std.num.max<u32>((src.w.to_f64() * k).to_u32(), 1)
+    let th = std.num.max<u32>((src.h.to_f64() * k).to_u32(), 1)
+    let small = image.resample(src, tw, th, .Bilinear) catch { _ => return .None }
+    .Some(move small)
+}
+
+struct Slot { id: ui.ImageId, w: u32 = 0, h: u32 = 0 }
+
+/// The pictures one window shows, by name. `add` prepares them; `flush` hands them to the window.
+pub struct Pictures { priv slots: Map<str, Slot> = Map.new(), priv ready: Vec<(str, image.Image)> = [] }
+
+pub fn Pictures.add(mut p: Pictures, name: str, move img: image.Image) { p.ready.push((name.clone(), move img)) }
+
+pub fn Pictures.waiting(p: Pictures) -> bool { p.ready.len() > 0 }
+
+/// Whether `name` was added, even if it is not in the window yet.
+pub fn Pictures.knows(p: Pictures, name: str) -> bool {
+    if p.slots.lookup_str(name) is .Some(_) { return true }
+    for (n, _) in p.ready { if n == name { return true } }
+    false
+}
+
+pub fn Pictures.flush(mut p: Pictures, mut w: ui.Window) needs { ui.WindowHost } {
+    for (name, img) in p.ready {
+        let old = if p.slots.lookup_str(name) is .Some(s) { s.id } else { ui.ImageId.none() }
+        let id = w.replace_image(old, img.pixels, img.w.to_u64(), img.h.to_u64())
+        let _ = p.slots.put(name.clone(), Slot { id, w: img.w, h: img.h })
+    }
+    p.ready.clear()
+}
+
+/// Drops a picture and frees its memory.
+pub fn Pictures.remove(mut p: Pictures, name: str, mut w: ui.Window) needs { ui.WindowHost } {
+    if p.slots.remove(name) is .Some(s) { w.release_image(s.id) }
+}
+
+/// The size in pixels of an uploaded picture.
+pub fn Pictures.size(p: Pictures, name: str) -> Option<(u32, u32)> {
+    if p.slots.lookup_str(name) is .Some(s) { .Some((s.w, s.h)) } else { .None }
+}
+
+/// Draws `name` centred in a box of `w` by `h`, keeping its shape. Returns false if it is not loaded.
+pub fn Pictures.draw<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, name: str, w: f32, h: f32) -> bool {
+    let Some(s) = p.slots.lookup_str(name) else { return false }
+    if s.id.is_none() || s.w == 0 || s.h == 0 { return false }
+    let k = std.num.min<f32>(w / s.w.to_f32(), h / s.h.to_f32())
+    let iw = s.w.to_f32() * k
+    let ih = s.h.to_f32() * k
+    let pad = v.style(ui.Style { pad: ui.Insets { left: (w - iw) * 0.5, top: (h - ih) * 0.5, right: 0.0, bottom: 0.0 } })
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: pad }) { mut v =>
+        v.image("img", ui.Size { w: iw, h: ih }, s.id)
+        v.decorative()
+    }
+    true
+}

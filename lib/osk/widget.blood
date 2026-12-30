@@ -1,0 +1,111 @@
+/// How the keyboard looks.
+namespace osk
+
+const GAP: f32 = 5.0
+
+/// The keyboard's height for a width, in points.
+pub fn height(w: f32, scale: f32) -> f32 { std.num.clamp<f32>(w * 0.27, 200.0, 330.0) * scale }
+
+/// Draws the keyboard into `w` by `h` points. `send` receives every event.
+pub fn view<Msg>(mut v: ui.View<Msg>, b: Board, w: f32, h: f32, look: kit.Palette, tr: i18n.Catalog, send: |Event| -> Msg) {
+    let t = look.colors()
+    // Keyboards are laid out left to right in every language.
+    let root = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), pad: ui.Insets.all(GAP), direction: .LeftToRight })
+    let key_h = (h - GAP * 6.0) / 5.0
+    v.stack("osk", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.col("rows", ui.Box { style: root, gap: GAP, h: .Fill }) { mut v =>
+            for r in 0u64..b.rows.len() {
+                let units: f32 = 0.0
+                for k in b.rows[r] { units += k.w }
+                let unit = (w - GAP * (b.rows[r].len() + 1).to_f32()) / units
+                v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
+                    for c in 0u64..b.rows[r].len() {
+                        let k = b.rows[r][c]
+                        let label = b.label(r, c)
+                        let pressed = !b.discreet && b.down is .Some(at) && at.0 == r && at.1 == c
+                        let lit = pressed || b.lit(k)
+                        let plain = if k.role is .Letter { t.bg } else { ui.Color.over_srgb(t.surface, t.text, 0.10) }
+                        let ink = if lit { look.on_accent() } else { t.text }
+                        let kw = k.w * unit
+                        let pt: f32 = if label.len() > 2 && !(k.role is .Letter) || k.role is .Layout { 14.0 } else { 18.0 }
+                        let st = v.style(ui.Style {
+                            bg: .Some(if lit { t.accent } else { plain }), color: .Some(ink), radius: 7.0
+                            font: ui.Font.aligned(pt, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(2.0, std.num.max<f32>((key_h - pt * 1.36) * 0.5, 0.0))
+                        })
+                        v.stack("k$c", ui.Box { w: .Fixed { pt: kw }, h: .Fixed { pt: key_h } }) { mut v =>
+                            v.button_box("key", label, .Fixed { pt: kw }, .Fixed { pt: key_h }, st, send(.Tap { row: r, col: c }))
+                            if k.name != "" { v.describe_label(tr.t("osk.${k.name}")) }
+                            v.on_input_masked(ui.InputMask.of(.Down).with(.Up).with(.Cancel)) { move e =>
+                                match e.kind {
+                                    .Down { .. } => .Send(send(.Press { row: r, col: c }))
+                                    .Up { .. } => .Send(send(.Release { row: r, col: c }))
+                                    .Cancel => .Send(send(.Cancel))
+                                    _ => .Pass
+                                }
+                            }
+                            if k.icon != "" {
+                                let size = std.num.min<f32>(22.0, key_h * 0.6)
+                                let over = v.style(ui.Style { pad: ui.Insets { left: (kw - size) * 0.5, top: (key_h - size) * 0.5, right: 0.0, bottom: 0.0 } })
+                                v.col("over", ui.Box { style: over, h: .Fill }) { mut v => kit.icon(mut v, "i", k.icon, size, ink) }
+                                v.decorative()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if b.variants.len() > 0 { popup(mut v, b, w, h, look, tr, send) }
+    }
+}
+
+fn popup<Msg>(mut v: ui.View<Msg>, b: Board, w: f32, h: f32, look: kit.Palette, tr: i18n.Catalog, send: |Event| -> Msg) {
+    let t = look.colors()
+    let size = std.num.min<f32>(52.0, (w - 40.0) / (b.variants.len() + 1).to_f32() - 6.0)
+    let total = (size + 6.0) * (b.variants.len() + 1).to_f32() + 14.0
+    let place = v.style(ui.Style { pad: ui.Insets { left: (w - total) * 0.5, top: (h - size - 20.0) * 0.5, right: 0.0, bottom: 0.0 } })
+    v.col("popup", ui.Box { style: place, h: .Fill }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(t.bg), color: .Some(t.text), pad: ui.Insets.all(10.0), radius: 10.0, border_w: 1.0, border: .Some(t.accent) })
+        v.row("card", ui.Box { style: card, gap: 6.0, w: .Hug }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 7.0, font: ui.Font.aligned(20.0, ui.FACE_MEDIUM, .Center) })
+            for i in 0u64..b.variants.len() {
+                v.button_box("v$i", b.variants[i], .Fixed { pt: size }, .Fixed { pt: size }, st, send(.Pick(.Some(i))))
+            }
+            v.button_box("none", "×", .Fixed { pt: size }, .Fixed { pt: size }, st, send(.Pick(.None)))
+            v.describe_label(tr.t("common.close"))
+        }
+    }
+}
+
+/// Types through the compositor. One per program that shows a keyboard.
+pub struct Typist { priv keys: wl.Keyboard, priv sent: bool = false }
+
+pub fn Typist.open(b: Board) -> Typist needs { ipc.Sock, std.sys.Env } fails { wl.Error, ipc.Error } {
+    let keys = wl.Keyboard.open()?
+    keys.keymap(b.keymap)?
+    Typist { keys: move keys }
+}
+
+/// Carries out what `Board.on` returned. Returns whether the keyboard should hide.
+pub fn Typist.run(mut t: Typist, b: Board, outs: [Out]) -> bool needs { ipc.Sock } fails { wl.Error, ipc.Error } {
+    let hide = false
+    for o in outs {
+        match o {
+            .Down(code) => t.keys.key(code, true)?
+            .Up(code) => t.keys.key(code, false)?
+            .Mods(held) => t.keys.mods(held)?
+            .Keymap => t.keys.keymap(b.keymap)?
+            .Text(text) => {
+                // Characters outside the layout get a keymap of their own for a moment.
+                let chars: Vec<u32> = []
+                for c in text.chars() { let u: u32 = c; chars.push(u) }
+                t.keys.keymap(wl.text_keymap(chars))?
+                for i in 0u32..chars.len().to_u32() { t.keys.key(i + 1, true)?; t.keys.key(i + 1, false)? }
+                t.keys.sync()?
+                t.keys.keymap(b.keymap)?
+            }
+            .Hide => hide = true
+        }
+    }
+    t.keys.sync()?
+    hide
+}

@@ -7,6 +7,8 @@ Package {
         Dep { name: "ipc", allow_ffi: true }
         Dep { name: "kit" }
         Dep { name: "toml", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app" }
         Dep { name: "ui.tokens" }

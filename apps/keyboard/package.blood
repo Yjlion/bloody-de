@@ -1,0 +1,16 @@
+/// `bloody-keyboard`: the on-screen keyboard as a panel at the bottom of the screen.
+Package {
+    name: "keyboard"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "shell" }
+        Dep { name: "osk", allow_ffi: true }
+        Dep { name: "wl" }
+        Dep { name: "dbus" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}
