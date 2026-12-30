@@ -1,0 +1,9 @@
+/// `ipc`: Unix stream sockets that can pass file descriptors.
+Package {
+    name: "ipc"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloody_ipc_*"]
+        linux: Link { c_sources: ["ipc.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] }
+    }
+}

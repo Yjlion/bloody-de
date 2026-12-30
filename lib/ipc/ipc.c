@@ -1,0 +1,100 @@
+// Unix sockets with descriptor passing, which Blood's std does not offer.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+// A path starting with '@' names an abstract socket. Returns the descriptor or -errno.
+int32_t bloody_ipc_connect(const uint8_t *path, size_t len) {
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    if (len == 0 || len >= sizeof a.sun_path) return -ENAMETOOLONG;
+    memcpy(a.sun_path, path, len);
+    socklen_t size = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len + 1);
+    if (path[0] == '@') { a.sun_path[0] = 0; size--; }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+    if (connect(fd, (struct sockaddr *)&a, size) < 0) { int e = errno; close(fd); return -e; }
+    return fd;
+}
+
+// Sends all of `data`; `pass` (or -1) travels with the first byte. Returns 0 or -errno.
+int32_t bloody_ipc_send(int32_t fd, const uint8_t *data, size_t len, int32_t pass) {
+    size_t at = 0;
+    while (at < len) {
+        struct iovec iov = { (void *)(data + at), len - at };
+        struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1 };
+        union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } c;
+        if (pass >= 0 && at == 0) {
+            memset(&c, 0, sizeof c);
+            m.msg_control = c.b;
+            m.msg_controllen = sizeof c.b;
+            struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+            h->cmsg_level = SOL_SOCKET;
+            h->cmsg_type = SCM_RIGHTS;
+            h->cmsg_len = CMSG_LEN(sizeof(int));
+            memcpy(CMSG_DATA(h), &pass, sizeof(int));
+        }
+        ssize_t n = sendmsg(fd, &m, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno != EAGAIN) return -errno;
+            struct pollfd p = { fd, POLLOUT, 0 };
+            if (poll(&p, 1, 5000) == 0) return -ETIMEDOUT;
+            continue;
+        }
+        at += (size_t)n;
+    }
+    return 0;
+}
+
+// Waits up to timeout_ms (-1: forever), then reads once. `passed` gets a received descriptor or -1.
+// Returns the byte count, 0 at end of stream, or -errno (-ETIMEDOUT when nothing came).
+int64_t bloody_ipc_recv(int32_t fd, uint8_t *out, size_t cap, int32_t timeout_ms, int32_t *passed) {
+    *passed = -1;
+    struct pollfd p = { fd, POLLIN, 0 };
+    int r;
+    do r = poll(&p, 1, timeout_ms); while (r < 0 && errno == EINTR);
+    if (r < 0) return -errno;
+    if (r == 0) return -ETIMEDOUT;
+    struct iovec iov = { out, cap };
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int) * 8)]; } c;
+    struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = c.b, .msg_controllen = sizeof c.b };
+    ssize_t n;
+    do n = recvmsg(fd, &m, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
+    if (n < 0) return -errno;
+    for (struct cmsghdr *h = CMSG_FIRSTHDR(&m); h; h = CMSG_NXTHDR(&m, h)) {
+        if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
+        size_t k = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < k; i++) {
+            int got;
+            memcpy(&got, CMSG_DATA(h) + i * sizeof(int), sizeof got);
+            if (*passed < 0) *passed = got; else close(got);
+        }
+    }
+    return n;
+}
+
+// A sealed, NUL-terminated anonymous file holding `data`, as Wayland keymaps need.
+int32_t bloody_ipc_memfd(const uint8_t *data, size_t len) {
+    int fd = memfd_create("bloody", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) return -errno;
+    size_t at = 0;
+    while (at < len) {
+        ssize_t n = write(fd, data + at, len - at);
+        if (n < 0) { int e = errno; close(fd); return -e; }
+        at += (size_t)n;
+    }
+    if (write(fd, "", 1) != 1) { close(fd); return -EIO; }
+    fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
+    return fd;
+}
+
+void bloody_ipc_close(int32_t fd) { if (fd >= 0) close(fd); }
+uint32_t bloody_ipc_uid(void) { return getuid(); }

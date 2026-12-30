@@ -1,0 +1,5 @@
+/// bloody-de: a Wayland desktop environment written in Blood.
+Workspace {
+    members: ["third_party/ui", "third_party/ui/**", "lib/*", "apps/*", "tests/*"]
+    toolchain: "0.0.28"
+}

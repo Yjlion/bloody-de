@@ -1,0 +1,24 @@
+# Builder and test image for Debian 13.
+FROM debian:trixie
+ARG BLOOD_VERSION
+ARG BLOOD_SHA256
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git python3 pkg-config binutils \
+        clang-19 lld-19 llvm-19 libc6-dev libpam0g-dev \
+        libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev \
+        libxcb1-dev libxcb-randr0-dev libdbus-1-dev libatspi2.0-dev wayland-protocols \
+        dpkg-dev debhelper fakeroot \
+        labwc grim wlr-randr mesa-vulkan-drivers dbus dbus-daemon libglib2.0-bin \
+        at-spi2-core python3-gi gir1.2-atspi-2.0 foot wev \
+        fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji xkb-data \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL -o /tmp/blood.tgz "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" \
+    && echo "${BLOOD_SHA256}  /tmp/blood.tgz" | sha256sum -c - \
+    && mkdir -p /opt/blood && tar xzf /tmp/blood.tgz -C /opt/blood && rm /tmp/blood.tgz \
+    && ln -s /opt/blood/blood /usr/local/bin/blood
+RUN for t in clang clang++ ; do ln -sf /usr/bin/$t-19 /usr/local/bin/$t; done; \
+    for t in lld ld.lld llvm-ar llvm-profdata; do [ -e /usr/bin/$t-19 ] && ln -sf /usr/bin/$t-19 /usr/local/bin/$t; done; true
+COPY --from=bloody-de/wgpu / /opt/wgpu/
+# D-Bus needs the calling user to exist: 1000 locally, 1001 on GitHub runners.
+RUN useradd -m -u 1000 dev && useradd -m -u 1001 runner
+RUN apt-get update && apt-get install -y --no-install-recommends libfribidi-dev && rm -rf /var/lib/apt/lists/*

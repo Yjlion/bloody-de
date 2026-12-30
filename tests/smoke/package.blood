@@ -1,0 +1,9 @@
+/// Native smoke programs: one per surface role the desktop needs.
+Package {
+    name: "smoke"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

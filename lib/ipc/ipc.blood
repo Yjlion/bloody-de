@@ -1,0 +1,57 @@
+/// A buffered Unix stream connection over a small C shim (`ipc.c`).
+namespace ipc
+
+pub extern service Sock {
+    priv fn connect(path: [u8]) -> i32 = "bloody_ipc_connect"
+    priv fn send(fd: i32, data: [u8], pass: i32) -> i32 = "bloody_ipc_send"
+    priv fn recv(fd: i32, mut out: [u8], timeout_ms: i32, mut passed: i32) -> i64 = "bloody_ipc_recv"
+    fn memfd(data: [u8]) -> i32 = "bloody_ipc_memfd"
+    fn close(fd: i32) = "bloody_ipc_close"
+    fn uid() -> u32 = "bloody_ipc_uid"
+}
+
+/// The peer went away, refused the connection, or broke the protocol.
+@derive(Eq, Show)
+pub struct Error { pub what: str }
+
+priv const TIMED_OUT: i64 = -110
+
+/// Bytes received but not consumed yet are in `rx`; descriptors that came along are in `fds`.
+pub struct Conn {
+    pub fd: i32
+    pub rx: std.bytes.Bytes
+    pub fds: Vec<i32> = []
+}
+
+/// Connects to `path`; a leading `@` names an abstract socket.
+pub fn Conn.open(path: str) -> Conn needs { Sock } fails { Error } {
+    let fd = Sock.connect(std.bytes.of_str(path))
+    if fd < 0 { fail Error { what: "cannot connect to $path (error ${0 - fd})" } }
+    Conn { fd, rx: std.bytes.Bytes.new() }
+}
+
+pub fn Conn.close(mut c: Conn) needs { Sock } {
+    if c.fd >= 0 { Sock.close(c.fd) }
+    for f in c.fds { Sock.close(f) }
+    c.fds.clear()
+    c.fd = -1
+}
+
+pub fn Conn.send(c: Conn, data: [u8], pass: i32 = -1) needs { Sock } fails { Error } {
+    if data.len() == 0 { return }
+    let r = Sock.send(c.fd, data, pass)
+    if r < 0 { fail Error { what: "send failed (error ${0 - r})" } }
+}
+
+/// Reads once into `rx`. Returns false if nothing arrived within `timeout_ms` (-1 waits forever).
+pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { Sock } fails { Error } {
+    let buf: Vec<u8> = Vec.filled(16384, 0u8)
+    let passed: i32 = -1
+    let n = Sock.recv(c.fd, mut buf, timeout_ms, mut passed)
+    if passed >= 0 { c.fds.push(passed) }
+    if n == TIMED_OUT { return false }
+    if n == 0 { fail Error { what: "connection closed" } }
+    if n < 0 { fail Error { what: "receive failed (error ${0 - n})" } }
+    c.rx.push_bytes(buf.view_of()[0..n.to_u64()])
+    true
+}

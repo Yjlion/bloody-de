@@ -1,0 +1,2962 @@
+diff -ruN a/app/runner.blood b/app/runner.blood
+--- a/app/runner.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/app/runner.blood	2026-12-30 10:56:15.854730423 -0500
+@@ -914,7 +914,11 @@
+                 } else {
+                     decl_spec.kind.surface_mode(start_hidden)
+                 }
+-                let sh = ui.Window.open(sz.w, sz.h, title_s, decl_spec.theme, mode)
++                let sh = if decl_spec.wayland is .Some(place) && !r.headless {
++                    ui.Window.open_placed(sz.w, sz.h, title_s, decl_spec.theme, mode, place)
++                } else {
++                    ui.Window.open(sz.w, sz.h, title_s, decl_spec.theme, mode)
++                }
+                 if !sh.is_open() {
+                     r.open_errs.push(ui.app.OpenError<WinId> { id: decl_id })
+                 } else {
+diff -ruN a/app/spec.blood b/app/spec.blood
+--- a/app/spec.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/app/spec.blood	2026-12-30 10:56:15.854730423 -0500
+@@ -112,6 +112,8 @@
+     pub motion: ui.MotionPref = ui.MotionPref.Full
+     pub screen_share_private: bool = false
+     pub capacity: u64 = 256u64
++    /// Wayland layer placement for panels and HUDs, applied when the window opens.
++    pub wayland: Option<ui.WaylandOptions> = .None
+ }
+ 
+ /// Value equality for `ui.tokens.Theme` (`Theme` does not currently derive `Eq`).
+diff -ruN a/host/abi.blood b/host/abi.blood
+--- a/host/abi.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/host/abi.blood	2026-12-30 10:56:15.854730423 -0500
+@@ -493,6 +493,7 @@
+     /// `HostEvent.t_ns` (`0` when no native host clock is linked or while a scripted `--headless-render` shell is open).
+     fn now_ns() -> u64 = "blood_ui_now_ns"
+     fn open(w: u64, h: u64, title: [u8], kind: u64) -> u64 = "blood_ui_open"
++    priv fn stage_layer(request: [LayerRequest]) = "blood_linux_stage_layer"
+     /// Closes the native host surface. Returns `0` when closed, deferred on a re-entrant
+     /// same-thread borrow, or already closed/unknown. On macOS, closing a windowed surface off the
+     /// main thread returns `ui.engine.CLOSE_WRONG_THREAD` (`UI_CLOSE_WRONG_THREAD`, `1`) without
+diff -ruN a/linux/hb_linux.h b/linux/hb_linux.h
+--- a/linux/hb_linux.h	2026-12-30 10:42:05.000000000 -0500
++++ b/linux/hb_linux.h	1969-12-31 19:00:00.000000000 -0500
+@@ -1,36 +0,0 @@
+-// Shared HarfBuzz UTF-8 shaping for text_linux.c and wgpu_linux.c (header-only so wgpu_linux.c
+-// need not link text_linux.c).
+-#ifndef BLOOD_UI_HB_LINUX_H
+-#define BLOOD_UI_HB_LINUX_H
+-
+-#include <ft2build.h>
+-#include FT_FREETYPE_H
+-#include <hb.h>
+-#include <stdbool.h>
+-#include <stddef.h>
+-#include <stdint.h>
+-
+-// Clears 'buf', adds 'len' UTF-8 bytes from 's' with monotone-character clusters, guesses segment
+-// properties, and shapes with 'hb'.
+-static inline void ui_hb_shape_utf8(
+-    hb_font_t *hb, FT_Face ft, hb_buffer_t *buf, const uint8_t *s, uint32_t len
+-) {
+-    // Fixed-width fonts such as Nimbus Mono PS fold "fi" into a single-cell glyph under liga/clig.
+-    // Disable both for fixed-width faces while keeping rlig, calt, and proportional faces intact.
+-    static const hb_feature_t k_fixed_width_features[2] = {
+-        { HB_TAG('l', 'i', 'g', 'a'), 0u, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
+-        { HB_TAG('c', 'l', 'i', 'g'), 0u, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
+-    };
+-    hb_buffer_clear_contents(buf);
+-    // Keep control bytes in their own clusters so a following combining mark (including in RTL)
+-    // is never mistaken for the control byte when suppressing tabs, CR, and LF.
+-    hb_buffer_set_cluster_level(buf, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
+-    // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.
+-    int hb_len = len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len;
+-    hb_buffer_add_utf8(buf, (const char *)s, hb_len, 0, hb_len);
+-    hb_buffer_guess_segment_properties(buf);
+-    bool fixed = ft != NULL && FT_IS_FIXED_WIDTH(ft);
+-    hb_shape(hb, buf, fixed ? k_fixed_width_features : NULL, fixed ? 2u : 0u);
+-}
+-
+-#endif
+diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
+--- a/linux/runs_linux.h	1969-12-31 19:00:00.000000000 -0500
++++ b/linux/runs_linux.h	2026-12-30 10:56:15.850730266 -0500
+@@ -0,0 +1,183 @@
++// Multilingual shaping shared by drawing (text_linux.c) and measuring (wgpu_linux.c): splits a line
++// into runs of one direction, script and font, picks fallback fonts per character, and shapes the
++// runs in visual order. The two callers must agree on every advance, so both use this file.
++#ifndef BLOOD_UI_RUNS_LINUX_H
++#define BLOOD_UI_RUNS_LINUX_H
++
++#include <fribidi/fribidi.h>
++#include <ft2build.h>
++#include FT_FREETYPE_H
++#include <hb.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++
++#define UI_FALLBACK_MAX 48
++#define UI_RUN_PRIMARY  (-1)
++
++typedef struct { hb_font_t *hb; FT_Face ft; } UiRunFont;
++typedef struct { char path[1024]; int index; } UiFallbackFile;
++
++// The fallback file with a glyph for `cp` nearest system weight 0..3, or -1. Never shrinks, so an
++// answer stays valid for the life of the process. Defined in text_linux.c.
++int ui_fallback_for(uint32_t cp, uint32_t weight);
++const UiFallbackFile *ui_fallback_file(int slot);
++
++// Sizes fallback `slot` (or UI_RUN_PRIMARY) for the current line; false when it cannot be opened.
++typedef bool (*UiRunFontAt)(void *ctx, int slot, UiRunFont *out);
++typedef void (*UiRunGlyph)(void *ctx, int slot, uint32_t gid, uint32_t cluster, float adv, float dx, float dy);
++
++typedef struct {
++    uint32_t     cp, at;
++    int          slot;
++    hb_script_t  script;
++    FriBidiLevel level;
++} UiRunChar;
++
++static inline uint32_t ui_runs_decode(const uint8_t *s, uint32_t len, uint32_t at, uint32_t *next) {
++    uint32_t b = s[at], n = b < 0x80u ? 1u : (b >> 5) == 6u ? 2u : (b >> 4) == 14u ? 3u : (b >> 3) == 30u ? 4u : 0u;
++    if (n == 0u || at + n > len) { *next = at + 1u; return 0xFFFDu; }
++    uint32_t cp = n == 1u ? b : b & (0x7Fu >> n);
++    for (uint32_t i = 1; i < n; i++) {
++        if ((s[at + i] & 0xC0u) != 0x80u) { *next = at + 1u; return 0xFFFDu; }
++        cp = (cp << 6) | (s[at + i] & 0x3Fu);
++    }
++    *next = at + n;
++    return cp;
++}
++
++// Joiners, direction marks and variation selectors belong to the text around them, not to a font.
++// Whether the first strong character reads right to left.
++static inline bool ui_runs_base_rtl(const uint8_t *s, uint32_t len) {
++    for (uint32_t at = 0; at < len;) {
++        uint32_t next = at + 1u;
++        FriBidiCharType ty = fribidi_get_bidi_type((FriBidiChar)ui_runs_decode(s, len, at, &next));
++        if (FRIBIDI_IS_STRONG(ty)) return FRIBIDI_IS_RTL(ty) != 0;
++        at = next > at ? next : at + 1u;
++    }
++    return false;
++}
++
++static inline bool ui_runs_invisible(uint32_t cp) {
++    return cp < 0x20u || cp == 0x061Cu || (cp >= 0x200Bu && cp <= 0x200Fu) || (cp >= 0x202Au && cp <= 0x202Eu) ||
++           (cp >= 0x2060u && cp <= 0x2069u) || (cp >= 0xFE00u && cp <= 0xFE0Fu) || cp == 0xFEFFu;
++}
++
++static inline void ui_runs_shape_one(hb_buffer_t *buf, const uint8_t *s, uint32_t len, uint32_t from, uint32_t to,
++                                     const UiRunChar *c, const UiRunFont *font, void *ctx, UiRunGlyph glyph) {
++    static const hb_feature_t fixed_features[2] = {
++        { HB_TAG('l', 'i', 'g', 'a'), 0u, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
++        { HB_TAG('c', 'l', 'i', 'g'), 0u, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
++    };
++    hb_buffer_clear_contents(buf);
++    hb_buffer_set_cluster_level(buf, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
++    // The whole line is context, so letters join across a font or direction change.
++    hb_buffer_add_utf8(buf, (const char *)s, (int)len, from, (int)(to - from));
++    hb_buffer_set_direction(buf, (c->level & 1) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
++    hb_buffer_set_script(buf, c->script);
++    hb_buffer_set_language(buf, hb_language_get_default());
++    bool fixed = font->ft && FT_IS_FIXED_WIDTH(font->ft);
++    hb_shape(font->hb, buf, fixed ? fixed_features : NULL, fixed ? 2u : 0u);
++    unsigned int n = 0;
++    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &n);
++    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf, &n);
++    for (unsigned int i = 0; i < n; i++) {
++        glyph(ctx, c->slot, info[i].codepoint, info[i].cluster, (float)pos[i].x_advance / 64.0f,
++              (float)pos[i].x_offset / 64.0f, (float)pos[i].y_offset / 64.0f);
++    }
++}
++
++// Shapes `s` and reports its glyphs from left to right. Clusters are byte offsets into `s`.
++static inline void ui_runs_shape(hb_buffer_t *buf, const uint8_t *s, uint32_t len, uint32_t weight,
++                                 void *ctx, UiRunFontAt font_at, UiRunGlyph glyph) {
++    UiRunFont primary;
++    if (len == 0u || len > 0x7FFFFFFu || !font_at(ctx, UI_RUN_PRIMARY, &primary)) return;
++    bool ascii = true;
++    for (uint32_t i = 0; i < len && ascii; i++) ascii = s[i] < 0x80u;
++    UiRunChar latin = { .slot = UI_RUN_PRIMARY, .script = HB_SCRIPT_LATIN, .level = 0 };
++    size_t each = sizeof(UiRunChar) + sizeof(FriBidiChar) + sizeof(FriBidiCharType) + sizeof(FriBidiBracketType) +
++                  sizeof(FriBidiLevel) + 2u * sizeof(uint32_t);
++    void *mem = ascii ? NULL : malloc((size_t)(len + 1u) * each);
++    if (!mem) { ui_runs_shape_one(buf, s, len, 0u, len, &latin, &primary, ctx, glyph); return; }
++    UiRunChar *c = mem;
++    FriBidiChar *cps = (FriBidiChar *)(c + len + 1u);
++    FriBidiCharType *types = (FriBidiCharType *)(cps + len + 1u);
++    FriBidiBracketType *brackets = (FriBidiBracketType *)(types + len + 1u);
++    uint32_t *runs = (uint32_t *)(brackets + len + 1u), *order = runs + len + 1u;
++    FriBidiLevel *levels = (FriBidiLevel *)(order + len + 1u);
++
++    uint32_t n = 0;
++    for (uint32_t at = 0; at < len;) {
++        uint32_t next;
++        c[n].at = at;
++        cps[n] = c[n].cp = ui_runs_decode(s, len, at, &next);
++        at = next;
++        n++;
++    }
++    c[n].at = len;
++
++    fribidi_get_bidi_types(cps, (FriBidiStrIndex)n, types);
++    fribidi_get_bracket_types(cps, (FriBidiStrIndex)n, types, brackets);
++    FriBidiParType par = FRIBIDI_PAR_ON;
++    bool leveled = fribidi_get_par_embedding_levels_ex(types, brackets, (FriBidiStrIndex)n, &par, levels) != 0;
++
++    hb_unicode_funcs_t *uni = hb_unicode_funcs_get_default();
++    hb_script_t script = HB_SCRIPT_LATIN;
++    for (uint32_t i = 0; i < n; i++) {
++        // Shared characters at the start take the script of the first letter after them.
++        hb_script_t sc = hb_unicode_script(uni, c[i].cp);
++        if (sc != HB_SCRIPT_COMMON && sc != HB_SCRIPT_INHERITED && sc != HB_SCRIPT_UNKNOWN) { script = sc; break; }
++    }
++    int slot = UI_RUN_PRIMARY;
++    UiRunFont cur = primary;
++    for (uint32_t i = 0; i < n; i++) {
++        hb_script_t sc = hb_unicode_script(uni, c[i].cp);
++        bool shared = sc == HB_SCRIPT_COMMON || sc == HB_SCRIPT_INHERITED || sc == HB_SCRIPT_UNKNOWN;
++        if (!shared) script = sc;
++        c[i].script = script;
++        c[i].level = leveled ? levels[i] : 0;
++        bool keep = ui_runs_invisible(c[i].cp) ||
++                    (slot != UI_RUN_PRIMARY && sc == HB_SCRIPT_INHERITED && FT_Get_Char_Index(cur.ft, c[i].cp) != 0u);
++        if (!keep) {
++            if (FT_Get_Char_Index(primary.ft, c[i].cp) != 0u) {
++                slot = UI_RUN_PRIMARY;
++                cur = primary;
++            } else if (slot == UI_RUN_PRIMARY || FT_Get_Char_Index(cur.ft, c[i].cp) == 0u) {
++                int want = ui_fallback_for(c[i].cp, weight);
++                UiRunFont got;
++                if (want >= 0 && font_at(ctx, want, &got)) { slot = want; cur = got; }
++                else { slot = UI_RUN_PRIMARY; cur = primary; }
++            }
++        }
++        c[i].slot = slot;
++    }
++
++    uint32_t rn = 0;
++    FriBidiLevel top = 0;
++    for (uint32_t i = 0; i < n; i++) {
++        if (c[i].level > top) top = c[i].level;
++        if (i == 0u || c[i].slot != c[i - 1u].slot || c[i].script != c[i - 1u].script || c[i].level != c[i - 1u].level) {
++            order[rn] = rn;
++            runs[rn++] = i;
++        }
++    }
++    // Unicode rule L2: reverse every stretch at or above each level, from the highest down.
++    for (FriBidiLevel lv = top; lv > 0; lv--) {
++        for (uint32_t i = 0; i < rn;) {
++            if (c[runs[order[i]]].level < lv) { i++; continue; }
++            uint32_t j = i;
++            while (j < rn && c[runs[order[j]]].level >= lv) j++;
++            for (uint32_t a = i, b = j - 1u; a < b; a++, b--) { uint32_t t = order[a]; order[a] = order[b]; order[b] = t; }
++            i = j;
++        }
++    }
++    for (uint32_t i = 0; i < rn; i++) {
++        uint32_t r = order[i], from = runs[r], to = r + 1u < rn ? runs[r + 1u] : n;
++        UiRunFont font;
++        if (!font_at(ctx, c[from].slot, &font)) continue;
++        ui_runs_shape_one(buf, s, len, c[from].at, c[to].at, &c[from], &font, ctx, glyph);
++    }
++    free(mem);
++}
++
++#endif
+diff -ruN a/linux/text_linux.c b/linux/text_linux.c
+--- a/linux/text_linux.c	2026-12-30 10:42:05.000000000 -0500
++++ b/linux/text_linux.c	2026-12-30 10:56:15.850730266 -0500
+@@ -23,7 +23,9 @@
+ #include FT_TRUETYPE_TABLES_H
+ #include <hb.h>
+ #include <hb-ft.h>
+-#include "hb_linux.h"
++#include <pthread.h>
++#include "runs_linux.h"
++UI_LINUX_DEP_LIB("fribidi");
+ 
+ #define FONT_CACHE   96u
+ // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
+@@ -43,7 +45,7 @@
+ #define GLYPH_MAX_PX        (UI_ATLAS_DIM - 3u)
+ // Above 128 px, keep one raster per glyph instead of four subpixel bins (matches metal_mac.m).
+ #define GLYPH_SINGLE_BIN_PX 128u
+-// The fallback face takes the slot after the last registrable one.
++// Fallback file k takes slot FALLBACK_SLOT + k, after the last registrable one.
+ #define FALLBACK_SLOT UI_FACE_SLOTS
+ 
+ // Where a face slot's glyphs come from: a font file and the face inside it.
+@@ -73,12 +75,13 @@
+     bool     used;
+ } GlyphEntry;
+ 
+-// One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
++// One shaped glyph: its id in its face (fallback file fb, or the run's own face when negative), its
++// advance and offsets in pixels.
+ typedef struct {
+     uint32_t gid;
+     uint32_t cluster;
+     float    adv, dx, dy;
+-    bool     fb;
++    int16_t  fb;
+     bool     blank;
+ } Shaped;
+ 
+@@ -108,7 +111,6 @@
+     FT_Library   ft;
+     float        scale;
+     FaceFile     faces[UI_FACE_SLOTS];
+-    FaceFile     fallback;
+     SizedFont    fonts[FONT_CACHE];
+     uint64_t     clock;
+     GlyphEntry   glyphs[GLYPH_CAP];
+@@ -123,6 +125,57 @@
+     ShapeEntry   shapes[SHAPE_CACHE_CAP];
+ };
+ 
++static pthread_mutex_t g_fallback_mu = PTHREAD_MUTEX_INITIALIZER;
++static struct { UiFallbackFile file; FcCharSet *chars; uint32_t weight; } g_fallback[UI_FALLBACK_MAX];
++static int g_fallback_n = 0;
++static int fc_weight(uint32_t w);
++
++const UiFallbackFile *ui_fallback_file(int slot) {
++    return slot >= 0 && slot < UI_FALLBACK_MAX && g_fallback[slot].chars ? &g_fallback[slot].file : NULL;
++}
++
++int ui_fallback_for(uint32_t cp, uint32_t weight) {
++    // Characters no installed font has: remembered, so a missing font is not searched for per frame.
++    static uint32_t missing[64];
++    static uint32_t missing_at = 0;
++    pthread_mutex_lock(&g_fallback_mu);
++    int out = -1;
++    for (int i = 0; i < g_fallback_n && out < 0; i++) {
++        if (g_fallback[i].weight == weight && FcCharSetHasChar(g_fallback[i].chars, cp)) out = i;
++    }
++    bool known_missing = false;
++    for (uint32_t i = 0; i < 64u; i++) known_missing |= missing[i] == cp;
++    if (out < 0 && !known_missing && g_fallback_n < UI_FALLBACK_MAX) {
++        FcCharSet *want = FcCharSetCreate();
++        FcPattern *pat = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, (const FcChar8 *)"sans-serif",
++                                        FC_WEIGHT, FcTypeInteger, fc_weight(weight),
++                                        FC_SCALABLE, FcTypeBool, FcTrue, (char *)NULL);
++        if (want && pat && FcCharSetAddChar(want, cp) && FcPatternAddCharSet(pat, FC_CHARSET, want)) {
++            // The locale's language, added by FcDefaultSubstitute, chooses between CJK variants.
++            FcConfigSubstitute(NULL, pat, FcMatchPattern);
++            FcDefaultSubstitute(pat);
++            FcResult res;
++            FcFontSet *set = FcFontSort(NULL, pat, FcTrue, NULL, &res);
++            for (int i = 0; set && i < set->nfont && out < 0; i++) {
++                FcCharSet *has = NULL;
++                UiFallbackFile file = { .index = 0 };
++                if (FcPatternGetCharSet(set->fonts[i], FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, cp)) continue;
++                if (!ui_fc_copy_file(set->fonts[i], file.path, sizeof file.path, &file.index, NULL)) continue;
++                g_fallback[g_fallback_n].file = file;
++                g_fallback[g_fallback_n].weight = weight;
++                g_fallback[g_fallback_n].chars = FcCharSetCopy(has);
++                out = g_fallback_n++;
++            }
++            if (set) FcFontSetDestroy(set);
++        }
++        if (pat) FcPatternDestroy(pat);
++        if (want) FcCharSetDestroy(want);
++        if (out < 0) missing[missing_at++ % 64u] = cp;
++    }
++    pthread_mutex_unlock(&g_fallback_mu);
++    return out;
++}
++
+ static float srgb_to_lin(uint8_t c) {
+     float s = (float)c / 255.0f;
+     return s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
+@@ -177,10 +230,6 @@
+     fc_find_family("monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
+     fc_find_family("sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
+     fc_find_family("monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
+-    if (!fc_find_family("DejaVu Sans", FC_WEIGHT_REGULAR, true, &t->fallback) &&
+-        !fc_find_family("Noto Sans", FC_WEIGHT_REGULAR, true, &t->fallback)) {
+-        t->fallback = t->faces[0];
+-    }
+     if (!t->faces[0].set) {
+         fprintf(stderr, "ui text: Fontconfig found no sans-serif face\n");
+         ui_text_destroy(t);
+@@ -256,12 +305,17 @@
+ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
+     if (!t || size_milli == 0u) return NULL;
+-    const FaceFile *ff;
+-    if (slot == FALLBACK_SLOT) {
+-        ff = &t->fallback;
++    const char *path;
++    int index;
++    if (slot >= FALLBACK_SLOT) {
++        const UiFallbackFile *file = ui_fallback_file((int)(slot - FALLBACK_SLOT));
++        if (!file) return NULL;
++        path = file->path;
++        index = file->index;
+     } else {
+-        if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
+-        ff = &t->faces[slot];
++        if (!t->faces[slot].set) slot = 0;
++        path = t->faces[slot].path;
++        index = t->faces[slot].index;
+     }
+     float pt = (float)size_milli / 64.0f;
+     if (pt < 6.0f) pt = 6.0f;
+@@ -286,7 +340,7 @@
+     SizedFont *f = &t->fonts[free_ix < FONT_CACHE ? free_ix : cold];
+     if (f->used) drop_font(f);
+     FT_Face face = NULL;
+-    if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
++    if (FT_New_Face(t->ft, path, index, &face) != 0) return NULL;
+     if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+         FT_Done_Face(face);
+         return NULL;
+@@ -421,15 +475,49 @@
+     return need;
+ }
+ 
+-// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
+-// and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
+-static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
++typedef struct {
++    UiText        *t;
++    SizedFont     *f;
++    const uint8_t *s;
++    uint32_t       len, n, want;
++    uint16_t       size_milli;
++    float          w;
++} ShapeCtx;
++
++static bool shape_font_at(void *ctx, int slot, UiRunFont *out) {
++    ShapeCtx *sx = ctx;
++    SizedFont *f = slot == UI_RUN_PRIMARY ? sx->f : get_font(sx->t, FALLBACK_SLOT + (uint32_t)slot, sx->size_milli);
++    if (!f) return false;
++    *out = (UiRunFont){ .hb = f->hb, .ft = f->ft };
++    return true;
++}
++
++static void shape_glyph(void *ctx, int slot, uint32_t gid, uint32_t cluster, float adv, float dx, float dy) {
++    ShapeCtx *sx = ctx;
++    sx->want++;
++    if (ensure_shaped(sx->t, sx->n + 1u) < sx->n + 1u) return;
++    Shaped g = { .gid = gid, .cluster = cluster, .adv = adv, .dx = dx, .dy = dy, .fb = (int16_t)slot };
++    uint8_t ch = cluster < sx->len ? sx->s[cluster] : 0u;
++    if (ch == '\t' || ch == '\r' || ch == '\n') {
++        // Render tabs as a single blank space and suppress CR/LF so they never draw .notdef.
++        hb_codepoint_t sg = 0;
++        float space = ch == '\t' && hb_font_get_nominal_glyph(sx->f->hb, ' ', &sg)
++            ? (float)hb_font_get_glyph_h_advance(sx->f->hb, sg) / 64.0f : 0.0f;
++        g = (Shaped){ .cluster = cluster, .adv = space, .fb = UI_RUN_PRIMARY, .blank = true };
++    }
++    sx->t->shaped[sx->n++] = g;
++    sx->w += g.adv;
++}
++
++// Shapes 'len' bytes into glyphs from left to right; characters 'f' lacks come from fallback
++// fonts. Answers the glyph count and, through width_px, their whole advance.
++static uint32_t shape(UiText *t, SizedFont *f, uint16_t size_milli, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
+     if (!s || len == 0u) {
+         *width_px = 0.0f;
+         *out_glyphs = t->shaped;
+         return 0u;
+     }
+-    uint32_t fb_key = fb ? fb->key : 0u;
++    uint32_t fb_key = size_milli;
+     bool cacheable = len <= SHAPE_CACHE_MAX_BYTES;
+     uint64_t key_hash = 0uLL;
+     ShapeEntry *victim = NULL;
+@@ -452,42 +540,11 @@
+             }
+         }
+     }
+-    ui_hb_shape_utf8(f->hb, f->ft, t->buf, s, len);
+-    unsigned int count = 0;
+-    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
+-    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
+-    uint32_t n = ensure_shaped(t, (uint32_t)count);
+-    float w = 0.0f;
+-    for (uint32_t i = 0; i < n; i++) {
+-        Shaped g = {
+-            .gid = info[i].codepoint, .cluster = info[i].cluster,
+-            .adv = (float)pos[i].x_advance / 64.0f,
+-            .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
+-            .fb = false,
+-        };
+-        uint8_t ch = g.cluster < len ? s[g.cluster] : 0u;
+-        if (ch == '\t' || ch == '\r' || ch == '\n') {
+-            // Render tabs as a single blank space and suppress CR/LF so they never draw .notdef.
+-            float adv = 0.0f;
+-            if (ch == '\t') {
+-                hb_font_t *shb = f->hb;
+-                hb_codepoint_t sg = 0;
+-                if (!hb_font_get_nominal_glyph(shb, ' ', &sg) && fb) {
+-                    shb = fb->hb;
+-                    if (!hb_font_get_nominal_glyph(shb, ' ', &sg)) sg = 0;
+-                }
+-                if (sg != 0) adv = (float)hb_font_get_glyph_h_advance(shb, sg) / 64.0f;
+-            }
+-            g = (Shaped){ .cluster = g.cluster, .adv = adv, .blank = true };
+-        } else if (g.gid == 0 && fb) {
+-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
+-            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
+-            }
+-        }
+-        t->shaped[i] = g;
+-        w += g.adv;
+-    }
++    ShapeCtx sx = { .t = t, .f = f, .s = s, .len = len, .size_milli = size_milli };
++    uint32_t slot = f->key >> 16;
++    ui_runs_shape(t->buf, s, len, slot < 4u ? slot : 0u, &sx, shape_font_at, shape_glyph);
++    uint32_t count = sx.want, n = sx.n;
++    float w = sx.w;
+     *width_px = w;
+     if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS && n == count) {
+         size_t glyph_bytes = (size_t)n * sizeof(Shaped);
+@@ -517,6 +574,7 @@
+     GlyphInst  *out;
+     uint32_t    n;
+     uint32_t    cap;
++    uint16_t    size_milli;
+     // The run's TextRun.shift in pixels and its TextRun.loose: zero for a run at rest.
+     float       shift_x, shift_y, loose, zoom, zoom_y;
+ } Emit;
+@@ -552,21 +610,24 @@
+ }
+ 
+ // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+-static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
++static void emit_range(UiText *t, Emit *em, SizedFont *f, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
+     float pen = x_px;
+     for (uint32_t i = i0; i < i1; i++) {
+         const Shaped *g = &shaped[i];
+-        if (!g->blank) emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
++        SizedFont *gf = g->fb < 0 ? f : get_font(t, FALLBACK_SLOT + (uint32_t)g->fb, em->size_milli);
++        if (!g->blank && gf) emit_glyph(t, em, gf, g->gid, pen + g->dx, base_px, g->dy);
+         pen += g->adv;
+     }
+ }
+ 
+-static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
++static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint32_t len, const TextRun *tr) {
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float tw = 0.0f;
+     const Shaped *shaped = NULL;
+-    uint32_t n = shape(t, f, fb, s, len, &tw, &shaped);
++    uint32_t n = shape(t, f, tr->size_milli, s, len, &tw, &shaped);
++    // A line read from the right loses its left end, and its ellipsis goes there.
++    bool rtl = n > 1u && shaped[0].cluster > shaped[n - 1u].cluster;
+     uint32_t keep = n;
+     uint32_t ell = 0;
+     if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
+@@ -576,13 +637,23 @@
+         if (ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) ell_adv = (float)f->ft->glyph->advance.x / 64.0f;
+         float w = 0.0f;
+         keep = 0;
+-        while (keep < n && w + shaped[keep].adv <= box_w - ell_adv) w += shaped[keep++].adv;
++        while (keep < n && w + shaped[rtl ? n - 1u - keep : keep].adv <= box_w - ell_adv) {
++            w += shaped[rtl ? n - 1u - keep : keep].adv;
++            keep++;
++        }
+         tw = w + ell_adv;
+     }
+     float ox = box_x + ui_align_offset(tr->align, box_w, tw);
+     float base = ui_single_line_baseline(
+         tr, sc, f->ascent_px, f->descent_px, f->line_px, f->cap_px);
+-    emit_range(t, em, f, fb, shaped, 0, keep, ox, base);
++    if (rtl && keep < n) {
++        float ell_w = ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0
++            ? (float)f->ft->glyph->advance.x / 64.0f : 0.0f;
++        if (ell) emit_glyph(t, em, f, ell, ox, base, 0.0f);
++        emit_range(t, em, f, shaped, n - keep, n, ox + ell_w, base);
++        return;
++    }
++    emit_range(t, em, f, shaped, 0, keep, ox, base);
+     if (keep < n && ell) {
+         float pen = ox;
+         for (uint32_t i = 0; i < keep; i++) pen += shaped[i].adv;
+@@ -590,9 +661,30 @@
+     }
+ }
+ 
++// Next line of a paragraph with right-to-left text. Its glyphs are in visual order, so lines are
++// chosen over `adv` (advance per byte offset, in reading order) and shaped one at a time.
++// Answers the end of the line; *next is where the following one starts.
++static uint32_t break_logical(const uint8_t *s, const float *adv, uint32_t len, uint32_t from, float box_w, uint32_t *next) {
++    float w = 0.0f;
++    uint32_t brk = UINT32_MAX;
++    for (uint32_t i = from; i < len; i++) {
++        if (w + adv[i] > box_w && i > from && adv[i] > 0.0f) {
++            if (s[i] == ' ') brk = i;
++            if (brk != UINT32_MAX && brk > from) { *next = brk + 1u; return brk; }
++            while (i > from + 1u && (s[i] & 0xC0u) == 0x80u) i--;
++            *next = i;
++            return i;
++        }
++        if (s[i] == ' ') brk = i;
++        w += adv[i];
++    }
++    *next = len;
++    return len;
++}
++
+ // A run taller than 2.2 lines: each paragraph wrapped greedily at its spaces.
+ // Returns the number of lines visited; when em is NULL, counts lines without rasterizing.
+-static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
++static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint32_t len, const TextRun *tr) {
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float top = tr->rect[1] * sc;
+@@ -617,8 +709,37 @@
+         while (p1 < len && s[p1] != '\n' && s[p1] != '\r') p1++;
+         float pw = 0.0f;
+         const Shaped *shaped = NULL;
+-        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw, &shaped) : 0u;
++        uint32_t n = p1 > p0 ? shape(t, f, tr->size_milli, s + p0, p1 - p0, &pw, &shaped) : 0u;
+         uint32_t start = 0;
++        bool rtl = false;
++        for (uint32_t i = 1; i < n && !rtl; i++) rtl = shaped[i].cluster < shaped[i - 1u].cluster;
++        // Paragraphs that read right to left start at the right edge unless centred.
++        uint8_t align = tr->align & 0x03u;
++        if (align == 0u && ui_runs_base_rtl(s + p0, p1 - p0)) align = 2u;
++        float *adv = rtl && pw > box_w ? calloc(p1 - p0, sizeof(float)) : NULL;
++        if (adv) {
++            for (uint32_t i = 0; i < n; i++) if (shaped[i].cluster < p1 - p0) adv[shaped[i].cluster] += shaped[i].adv;
++            for (uint32_t at = 0; at < p1 - p0;) {
++                if (line_idx == UINT32_MAX || (em && em->n >= em->cap)) break;
++                double rel_end = untrimmed ? ((double)line_idx + 1.0) * (double)pitch : (double)line_idx * (double)pitch + (double)nat_px;
++                if (explicit_pitch ? !(rel_end <= rel_bottom) : base + f->descent_px > bottom + 0.5f) break;
++                if (explicit_pitch) base = base0 + (float)line_idx * pitch;
++                uint32_t next = 0, end = break_logical(s + p0, adv, p1 - p0, at, box_w, &next);
++                if (em) {
++                    float lw = 0.0f;
++                    const Shaped *line = NULL;
++                    uint32_t ln = shape(t, f, tr->size_milli, s + p0 + at, end - at, &lw, &line);
++                    emit_range(t, em, f, line, 0, ln, box_x + ui_align_offset(align, box_w, lw), base);
++                }
++                if (!explicit_pitch) base += pitch;
++                line_idx++;
++                at = next > at ? next : at + 1u;
++            }
++            free(adv);
++            if (p1 >= len) break;
++            p0 = p1 + ((s[p1] == '\r' && p1 + 1u < len && s[p1 + 1u] == '\n') ? 2u : 1u);
++            continue;
++        }
+         do {
+             if (line_idx == UINT32_MAX || (em && em->n >= em->cap)) return line_idx;
+             if (explicit_pitch) {
+@@ -648,7 +769,7 @@
+             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
+             if (em) {
+                 float ox = box_x;
+-                uint8_t al = tr->align & 0x03u;
++                uint8_t al = align;
+                 if (al == 1u || al == 2u) {
+                     uint32_t trim_start = start, trim_end = end;
+                     float lead_w = 0.0f;
+@@ -669,7 +790,7 @@
+                     ox += ui_align_offset(al, box_w, lw);
+                     if (trim_start < end && isfinite(lead_w)) ox -= lead_w;
+                 }
+-                emit_range(t, em, f, fb, shaped, start, end, ox, base);
++                emit_range(t, em, f, shaped, start, end, ox, base);
+             }
+             if (!explicit_pitch) base += pitch;
+             line_idx++;
+@@ -769,12 +890,9 @@
+         // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
+         if (!clips || !clip_count || *clip_count >= clip_cap) continue;
+         if (defer_vclip && em.n >= em.cap) continue;
+-        SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
+         SizedFont *f = get_font(t, tr->face, tr->size_milli);
+         if (!f) continue;
+-        // Making f may have evicted fb; the fallback is optional, so look it up once more.
+-        if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
+-        if (fb == f) fb = NULL;
++        em.size_milli = tr->size_milli;
+         const uint8_t *s = text_bytes + tr->byte_off;
+         em.zoom = ui_run_scale(tr);
+         em.zoom_y = ui_run_scale_y(tr, em.zoom);
+@@ -800,7 +918,7 @@
+                 f->ascent_px, f->descent_px, f->line_px, f->cap_px);
+             if (st == UI_VCLIP_DROP) continue;
+             if (st == UI_VCLIP_COUNT && !ui_vclip_apply_count(
+-                    &vp, emit_wrapped(t, NULL, f, fb, s, tr->byte_len, tr))) continue;
++                    &vp, emit_wrapped(t, NULL, f, s, tr->byte_len, tr))) continue;
+         }
+         ClipRect want_clip;
+         if (!ui_vclip_make_clip(&vp, &want_clip)) continue;
+@@ -819,8 +937,8 @@
+         };
+         uint32_t g_start = em.n;
+         uint32_t drawn = 0u;
+-        if (wrapped) drawn = emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
+-        else emit_line(t, &em, f, fb, s, tr->byte_len, tr);
++        if (wrapped) drawn = emit_wrapped(t, &em, f, s, tr->byte_len, tr);
++        else emit_line(t, &em, f, s, tr->byte_len, tr);
+         if (!ui_vclip_finish(&vp, em.n != g_start, drawn, &want_clip)) {
+             em.n = g_start;
+             continue;
+diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/third_party/ext-session-lock-v1-client-protocol.h
+--- a/linux/third_party/ext-session-lock-v1-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
++++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-30 10:56:15.850730266 -0500
+@@ -0,0 +1,684 @@
++/* Generated by wayland-scanner 1.23.1 */
++
++#ifndef EXT_SESSION_LOCK_V1_CLIENT_PROTOCOL_H
++#define EXT_SESSION_LOCK_V1_CLIENT_PROTOCOL_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include "wayland-client.h"
++
++#ifdef  __cplusplus
++extern "C" {
++#endif
++
++/**
++ * @page page_ext_session_lock_v1 The ext_session_lock_v1 protocol
++ * secure session locking with arbitrary graphics
++ *
++ * @section page_desc_ext_session_lock_v1 Description
++ *
++ * This protocol allows for a privileged Wayland client to lock the session
++ * and display arbitrary graphics while the session is locked.
++ *
++ * The compositor may choose to restrict this protocol to a special client
++ * launched by the compositor itself or expose it to all privileged clients,
++ * this is compositor policy.
++ *
++ * The client is responsible for performing authentication and informing the
++ * compositor when the session should be unlocked. If the client dies while
++ * the session is locked the session remains locked, possibly permanently
++ * depending on compositor policy.
++ *
++ * The key words "must", "must not", "required", "shall", "shall not",
++ * "should", "should not", "recommended",  "may", and "optional" in this
++ * document are to be interpreted as described in IETF RFC 2119.
++ *
++ * Warning! The protocol described in this file is currently in the
++ * testing phase. Backward compatible changes may be added together with
++ * the corresponding interface version bump. Backward incompatible changes
++ * can only be done by creating a new major version of the extension.
++ *
++ * @section page_ifaces_ext_session_lock_v1 Interfaces
++ * - @subpage page_iface_ext_session_lock_manager_v1 - used to lock the session
++ * - @subpage page_iface_ext_session_lock_v1 - manage lock state and create lock surfaces
++ * - @subpage page_iface_ext_session_lock_surface_v1 - a surface displayed while the session is locked
++ * @section page_copyright_ext_session_lock_v1 Copyright
++ * <pre>
++ *
++ * Copyright 2021 Isaac Freund
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
++ * and/or sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
++ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++ * THE SOFTWARE.
++ * </pre>
++ */
++struct ext_session_lock_manager_v1;
++struct ext_session_lock_surface_v1;
++struct ext_session_lock_v1;
++struct wl_output;
++struct wl_surface;
++
++#ifndef EXT_SESSION_LOCK_MANAGER_V1_INTERFACE
++#define EXT_SESSION_LOCK_MANAGER_V1_INTERFACE
++/**
++ * @page page_iface_ext_session_lock_manager_v1 ext_session_lock_manager_v1
++ * @section page_iface_ext_session_lock_manager_v1_desc Description
++ *
++ * This interface is used to request that the session be locked.
++ * @section page_iface_ext_session_lock_manager_v1_api API
++ * See @ref iface_ext_session_lock_manager_v1.
++ */
++/**
++ * @defgroup iface_ext_session_lock_manager_v1 The ext_session_lock_manager_v1 interface
++ *
++ * This interface is used to request that the session be locked.
++ */
++extern const struct wl_interface ext_session_lock_manager_v1_interface;
++#endif
++#ifndef EXT_SESSION_LOCK_V1_INTERFACE
++#define EXT_SESSION_LOCK_V1_INTERFACE
++/**
++ * @page page_iface_ext_session_lock_v1 ext_session_lock_v1
++ * @section page_iface_ext_session_lock_v1_desc Description
++ *
++ * In response to the creation of this object the compositor must send
++ * either the locked or finished event.
++ *
++ * The locked event indicates that the session is locked. This means
++ * that the compositor must stop rendering and providing input to normal
++ * clients. Instead the compositor must blank all outputs with an opaque
++ * color such that their normal content is fully hidden.
++ *
++ * The only surfaces that should be rendered while the session is locked
++ * are the lock surfaces created through this interface and optionally,
++ * at the compositor's discretion, special privileged surfaces such as
++ * input methods or portions of desktop shell UIs.
++ *
++ * The locked event must not be sent until a new "locked" frame (either
++ * from a session lock surface or the compositor blanking the output) has
++ * been presented on all outputs and no security sensitive normal/unlocked
++ * content is possibly visible.
++ *
++ * The finished event should be sent immediately on creation of this
++ * object if the compositor decides that the locked event will not be sent.
++ *
++ * The compositor may wait for the client to create and render session lock
++ * surfaces before sending the locked event to avoid displaying intermediate
++ * blank frames. However, it must impose a reasonable time limit if
++ * waiting and send the locked event as soon as the hard requirements
++ * described above can be met if the time limit expires. Clients should
++ * immediately create lock surfaces for all outputs on creation of this
++ * object to make this possible.
++ *
++ * This behavior of the locked event is required in order to prevent
++ * possible race conditions with clients that wish to suspend the system
++ * or similar after locking the session. Without these semantics, clients
++ * triggering a suspend after receiving the locked event would race with
++ * the first "locked" frame being presented and normal/unlocked frames
++ * might be briefly visible as the system is resumed if the suspend
++ * operation wins the race.
++ *
++ * If the client dies while the session is locked, the compositor must not
++ * unlock the session in response. It is acceptable for the session to be
++ * permanently locked if this happens. The compositor may choose to continue
++ * to display the lock surfaces the client had mapped before it died or
++ * alternatively fall back to a solid color, this is compositor policy.
++ *
++ * Compositors may also allow a secure way to recover the session, the
++ * details of this are compositor policy. Compositors may allow a new
++ * client to create a ext_session_lock_v1 object and take responsibility
++ * for unlocking the session, they may even start a new lock client
++ * instance automatically.
++ * @section page_iface_ext_session_lock_v1_api API
++ * See @ref iface_ext_session_lock_v1.
++ */
++/**
++ * @defgroup iface_ext_session_lock_v1 The ext_session_lock_v1 interface
++ *
++ * In response to the creation of this object the compositor must send
++ * either the locked or finished event.
++ *
++ * The locked event indicates that the session is locked. This means
++ * that the compositor must stop rendering and providing input to normal
++ * clients. Instead the compositor must blank all outputs with an opaque
++ * color such that their normal content is fully hidden.
++ *
++ * The only surfaces that should be rendered while the session is locked
++ * are the lock surfaces created through this interface and optionally,
++ * at the compositor's discretion, special privileged surfaces such as
++ * input methods or portions of desktop shell UIs.
++ *
++ * The locked event must not be sent until a new "locked" frame (either
++ * from a session lock surface or the compositor blanking the output) has
++ * been presented on all outputs and no security sensitive normal/unlocked
++ * content is possibly visible.
++ *
++ * The finished event should be sent immediately on creation of this
++ * object if the compositor decides that the locked event will not be sent.
++ *
++ * The compositor may wait for the client to create and render session lock
++ * surfaces before sending the locked event to avoid displaying intermediate
++ * blank frames. However, it must impose a reasonable time limit if
++ * waiting and send the locked event as soon as the hard requirements
++ * described above can be met if the time limit expires. Clients should
++ * immediately create lock surfaces for all outputs on creation of this
++ * object to make this possible.
++ *
++ * This behavior of the locked event is required in order to prevent
++ * possible race conditions with clients that wish to suspend the system
++ * or similar after locking the session. Without these semantics, clients
++ * triggering a suspend after receiving the locked event would race with
++ * the first "locked" frame being presented and normal/unlocked frames
++ * might be briefly visible as the system is resumed if the suspend
++ * operation wins the race.
++ *
++ * If the client dies while the session is locked, the compositor must not
++ * unlock the session in response. It is acceptable for the session to be
++ * permanently locked if this happens. The compositor may choose to continue
++ * to display the lock surfaces the client had mapped before it died or
++ * alternatively fall back to a solid color, this is compositor policy.
++ *
++ * Compositors may also allow a secure way to recover the session, the
++ * details of this are compositor policy. Compositors may allow a new
++ * client to create a ext_session_lock_v1 object and take responsibility
++ * for unlocking the session, they may even start a new lock client
++ * instance automatically.
++ */
++extern const struct wl_interface ext_session_lock_v1_interface;
++#endif
++#ifndef EXT_SESSION_LOCK_SURFACE_V1_INTERFACE
++#define EXT_SESSION_LOCK_SURFACE_V1_INTERFACE
++/**
++ * @page page_iface_ext_session_lock_surface_v1 ext_session_lock_surface_v1
++ * @section page_iface_ext_session_lock_surface_v1_desc Description
++ *
++ * The client may use lock surfaces to display a screensaver, render a
++ * dialog to enter a password and unlock the session, or however else it
++ * sees fit.
++ *
++ * On binding this interface the compositor will immediately send the
++ * first configure event. After making the ack_configure request in
++ * response to this event the client should attach and commit the first
++ * buffer. Committing the surface before acking the first configure is a
++ * protocol error. Committing the surface with a null buffer at any time
++ * is a protocol error.
++ *
++ * The compositor is free to handle keyboard/pointer focus for lock
++ * surfaces however it chooses. A reasonable way to do this would be to
++ * give the first lock surface created keyboard focus and change keyboard
++ * focus if the user clicks on other surfaces.
++ * @section page_iface_ext_session_lock_surface_v1_api API
++ * See @ref iface_ext_session_lock_surface_v1.
++ */
++/**
++ * @defgroup iface_ext_session_lock_surface_v1 The ext_session_lock_surface_v1 interface
++ *
++ * The client may use lock surfaces to display a screensaver, render a
++ * dialog to enter a password and unlock the session, or however else it
++ * sees fit.
++ *
++ * On binding this interface the compositor will immediately send the
++ * first configure event. After making the ack_configure request in
++ * response to this event the client should attach and commit the first
++ * buffer. Committing the surface before acking the first configure is a
++ * protocol error. Committing the surface with a null buffer at any time
++ * is a protocol error.
++ *
++ * The compositor is free to handle keyboard/pointer focus for lock
++ * surfaces however it chooses. A reasonable way to do this would be to
++ * give the first lock surface created keyboard focus and change keyboard
++ * focus if the user clicks on other surfaces.
++ */
++extern const struct wl_interface ext_session_lock_surface_v1_interface;
++#endif
++
++#define EXT_SESSION_LOCK_MANAGER_V1_DESTROY 0
++#define EXT_SESSION_LOCK_MANAGER_V1_LOCK 1
++
++
++/**
++ * @ingroup iface_ext_session_lock_manager_v1
++ */
++#define EXT_SESSION_LOCK_MANAGER_V1_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_ext_session_lock_manager_v1
++ */
++#define EXT_SESSION_LOCK_MANAGER_V1_LOCK_SINCE_VERSION 1
++
++/** @ingroup iface_ext_session_lock_manager_v1 */
++static inline void
++ext_session_lock_manager_v1_set_user_data(struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) ext_session_lock_manager_v1, user_data);
++}
++
++/** @ingroup iface_ext_session_lock_manager_v1 */
++static inline void *
++ext_session_lock_manager_v1_get_user_data(struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) ext_session_lock_manager_v1);
++}
++
++static inline uint32_t
++ext_session_lock_manager_v1_get_version(struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1)
++{
++	return wl_proxy_get_version((struct wl_proxy *) ext_session_lock_manager_v1);
++}
++
++/**
++ * @ingroup iface_ext_session_lock_manager_v1
++ *
++ * This informs the compositor that the session lock manager object will
++ * no longer be used. Existing objects created through this interface
++ * remain valid.
++ */
++static inline void
++ext_session_lock_manager_v1_destroy(struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) ext_session_lock_manager_v1,
++			 EXT_SESSION_LOCK_MANAGER_V1_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) ext_session_lock_manager_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_ext_session_lock_manager_v1
++ *
++ * This request creates a session lock and asks the compositor to lock the
++ * session. The compositor will send either the ext_session_lock_v1.locked
++ * or ext_session_lock_v1.finished event on the created object in
++ * response to this request.
++ */
++static inline struct ext_session_lock_v1 *
++ext_session_lock_manager_v1_lock(struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1)
++{
++	struct wl_proxy *id;
++
++	id = wl_proxy_marshal_flags((struct wl_proxy *) ext_session_lock_manager_v1,
++			 EXT_SESSION_LOCK_MANAGER_V1_LOCK, &ext_session_lock_v1_interface, wl_proxy_get_version((struct wl_proxy *) ext_session_lock_manager_v1), 0, NULL);
++
++	return (struct ext_session_lock_v1 *) id;
++}
++
++#ifndef EXT_SESSION_LOCK_V1_ERROR_ENUM
++#define EXT_SESSION_LOCK_V1_ERROR_ENUM
++enum ext_session_lock_v1_error {
++	/**
++	 * attempted to destroy session lock while locked
++	 */
++	EXT_SESSION_LOCK_V1_ERROR_INVALID_DESTROY = 0,
++	/**
++	 * unlock requested but locked event was never sent
++	 */
++	EXT_SESSION_LOCK_V1_ERROR_INVALID_UNLOCK = 1,
++	/**
++	 * given wl_surface already has a role
++	 */
++	EXT_SESSION_LOCK_V1_ERROR_ROLE = 2,
++	/**
++	 * given output already has a lock surface
++	 */
++	EXT_SESSION_LOCK_V1_ERROR_DUPLICATE_OUTPUT = 3,
++	/**
++	 * given wl_surface has a buffer attached or committed
++	 */
++	EXT_SESSION_LOCK_V1_ERROR_ALREADY_CONSTRUCTED = 4,
++};
++#endif /* EXT_SESSION_LOCK_V1_ERROR_ENUM */
++
++/**
++ * @ingroup iface_ext_session_lock_v1
++ * @struct ext_session_lock_v1_listener
++ */
++struct ext_session_lock_v1_listener {
++	/**
++	 * session successfully locked
++	 *
++	 * This client is now responsible for displaying graphics while
++	 * the session is locked and deciding when to unlock the session.
++	 *
++	 * The locked event must not be sent until a new "locked" frame has
++	 * been presented on all outputs and no security sensitive
++	 * normal/unlocked content is possibly visible.
++	 *
++	 * If this event is sent, making the destroy request is a protocol
++	 * error, the lock object must be destroyed using the
++	 * unlock_and_destroy request.
++	 */
++	void (*locked)(void *data,
++		       struct ext_session_lock_v1 *ext_session_lock_v1);
++	/**
++	 * the session lock object should be destroyed
++	 *
++	 * The compositor has decided that the session lock should be
++	 * destroyed as it will no longer be used by the compositor.
++	 * Exactly when this event is sent is compositor policy, but it
++	 * must never be sent more than once for a given session lock
++	 * object.
++	 *
++	 * This might be sent because there is already another
++	 * ext_session_lock_v1 object held by a client, or the compositor
++	 * has decided to deny the request to lock the session for some
++	 * other reason. This might also be sent because the compositor
++	 * implements some alternative, secure way to authenticate and
++	 * unlock the session.
++	 *
++	 * The finished event should be sent immediately on creation of
++	 * this object if the compositor decides that the locked event will
++	 * not be sent.
++	 *
++	 * If the locked event is sent on creation of this object the
++	 * finished event may still be sent at some later time in this
++	 * object's lifetime. This is compositor policy.
++	 *
++	 * Upon receiving this event, the client should make either the
++	 * destroy request or the unlock_and_destroy request, depending on
++	 * whether or not the locked event was received on this object.
++	 */
++	void (*finished)(void *data,
++			 struct ext_session_lock_v1 *ext_session_lock_v1);
++};
++
++/**
++ * @ingroup iface_ext_session_lock_v1
++ */
++static inline int
++ext_session_lock_v1_add_listener(struct ext_session_lock_v1 *ext_session_lock_v1,
++				 const struct ext_session_lock_v1_listener *listener, void *data)
++{
++	return wl_proxy_add_listener((struct wl_proxy *) ext_session_lock_v1,
++				     (void (**)(void)) listener, data);
++}
++
++#define EXT_SESSION_LOCK_V1_DESTROY 0
++#define EXT_SESSION_LOCK_V1_GET_LOCK_SURFACE 1
++#define EXT_SESSION_LOCK_V1_UNLOCK_AND_DESTROY 2
++
++/**
++ * @ingroup iface_ext_session_lock_v1
++ */
++#define EXT_SESSION_LOCK_V1_LOCKED_SINCE_VERSION 1
++/**
++ * @ingroup iface_ext_session_lock_v1
++ */
++#define EXT_SESSION_LOCK_V1_FINISHED_SINCE_VERSION 1
++
++/**
++ * @ingroup iface_ext_session_lock_v1
++ */
++#define EXT_SESSION_LOCK_V1_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_ext_session_lock_v1
++ */
++#define EXT_SESSION_LOCK_V1_GET_LOCK_SURFACE_SINCE_VERSION 1
++/**
++ * @ingroup iface_ext_session_lock_v1
++ */
++#define EXT_SESSION_LOCK_V1_UNLOCK_AND_DESTROY_SINCE_VERSION 1
++
++/** @ingroup iface_ext_session_lock_v1 */
++static inline void
++ext_session_lock_v1_set_user_data(struct ext_session_lock_v1 *ext_session_lock_v1, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) ext_session_lock_v1, user_data);
++}
++
++/** @ingroup iface_ext_session_lock_v1 */
++static inline void *
++ext_session_lock_v1_get_user_data(struct ext_session_lock_v1 *ext_session_lock_v1)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) ext_session_lock_v1);
++}
++
++static inline uint32_t
++ext_session_lock_v1_get_version(struct ext_session_lock_v1 *ext_session_lock_v1)
++{
++	return wl_proxy_get_version((struct wl_proxy *) ext_session_lock_v1);
++}
++
++/**
++ * @ingroup iface_ext_session_lock_v1
++ *
++ * This informs the compositor that the lock object will no longer be
++ * used. Existing objects created through this interface remain valid.
++ *
++ * After this request is made, lock surfaces created through this object
++ * should be destroyed by the client as they will no longer be used by
++ * the compositor.
++ *
++ * It is a protocol error to make this request if the locked event was
++ * sent, the unlock_and_destroy request must be used instead.
++ */
++static inline void
++ext_session_lock_v1_destroy(struct ext_session_lock_v1 *ext_session_lock_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) ext_session_lock_v1,
++			 EXT_SESSION_LOCK_V1_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) ext_session_lock_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_ext_session_lock_v1
++ *
++ * The client is expected to create lock surfaces for all outputs
++ * currently present and any new outputs as they are advertised. These
++ * won't be displayed by the compositor unless the lock is successful
++ * and the locked event is sent.
++ *
++ * Providing a wl_surface which already has a role or already has a buffer
++ * attached or committed is a protocol error, as is attaching/committing
++ * a buffer before the first ext_session_lock_surface_v1.configure event.
++ *
++ * Attempting to create more than one lock surface for a given output
++ * is a duplicate_output protocol error.
++ */
++static inline struct ext_session_lock_surface_v1 *
++ext_session_lock_v1_get_lock_surface(struct ext_session_lock_v1 *ext_session_lock_v1, struct wl_surface *surface, struct wl_output *output)
++{
++	struct wl_proxy *id;
++
++	id = wl_proxy_marshal_flags((struct wl_proxy *) ext_session_lock_v1,
++			 EXT_SESSION_LOCK_V1_GET_LOCK_SURFACE, &ext_session_lock_surface_v1_interface, wl_proxy_get_version((struct wl_proxy *) ext_session_lock_v1), 0, NULL, surface, output);
++
++	return (struct ext_session_lock_surface_v1 *) id;
++}
++
++/**
++ * @ingroup iface_ext_session_lock_v1
++ *
++ * This request indicates that the session should be unlocked, for
++ * example because the user has entered their password and it has been
++ * verified by the client.
++ *
++ * This request also informs the compositor that the lock object will
++ * no longer be used and should be destroyed. Existing objects created
++ * through this interface remain valid.
++ *
++ * After this request is made, lock surfaces created through this object
++ * should be destroyed by the client as they will no longer be used by
++ * the compositor.
++ *
++ * It is a protocol error to make this request if the locked event has
++ * not been sent. In that case, the lock object must be destroyed using
++ * the destroy request.
++ *
++ * Note that a correct client that wishes to exit directly after unlocking
++ * the session must use the wl_display.sync request to ensure the server
++ * receives and processes the unlock_and_destroy request. Otherwise
++ * there is no guarantee that the server has unlocked the session due
++ * to the asynchronous nature of the Wayland protocol. For example,
++ * the server might terminate the client with a protocol error before
++ * it processes the unlock_and_destroy request.
++ */
++static inline void
++ext_session_lock_v1_unlock_and_destroy(struct ext_session_lock_v1 *ext_session_lock_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) ext_session_lock_v1,
++			 EXT_SESSION_LOCK_V1_UNLOCK_AND_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) ext_session_lock_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++#ifndef EXT_SESSION_LOCK_SURFACE_V1_ERROR_ENUM
++#define EXT_SESSION_LOCK_SURFACE_V1_ERROR_ENUM
++enum ext_session_lock_surface_v1_error {
++	/**
++	 * surface committed before first ack_configure request
++	 */
++	EXT_SESSION_LOCK_SURFACE_V1_ERROR_COMMIT_BEFORE_FIRST_ACK = 0,
++	/**
++	 * surface committed with a null buffer
++	 */
++	EXT_SESSION_LOCK_SURFACE_V1_ERROR_NULL_BUFFER = 1,
++	/**
++	 * failed to match ack'd width/height
++	 */
++	EXT_SESSION_LOCK_SURFACE_V1_ERROR_DIMENSIONS_MISMATCH = 2,
++	/**
++	 * serial provided in ack_configure is invalid
++	 */
++	EXT_SESSION_LOCK_SURFACE_V1_ERROR_INVALID_SERIAL = 3,
++};
++#endif /* EXT_SESSION_LOCK_SURFACE_V1_ERROR_ENUM */
++
++/**
++ * @ingroup iface_ext_session_lock_surface_v1
++ * @struct ext_session_lock_surface_v1_listener
++ */
++struct ext_session_lock_surface_v1_listener {
++	/**
++	 * the client should resize its surface
++	 *
++	 * This event is sent once on binding the interface and may be
++	 * sent again at the compositor's discretion, for example if output
++	 * geometry changes.
++	 *
++	 * The width and height are in surface-local coordinates and are
++	 * exact requirements. Failing to match these surface dimensions in
++	 * the next commit after acking a configure is a protocol error.
++	 * @param serial serial for use in ack_configure
++	 */
++	void (*configure)(void *data,
++			  struct ext_session_lock_surface_v1 *ext_session_lock_surface_v1,
++			  uint32_t serial,
++			  uint32_t width,
++			  uint32_t height);
++};
++
++/**
++ * @ingroup iface_ext_session_lock_surface_v1
++ */
++static inline int
++ext_session_lock_surface_v1_add_listener(struct ext_session_lock_surface_v1 *ext_session_lock_surface_v1,
++					 const struct ext_session_lock_surface_v1_listener *listener, void *data)
++{
++	return wl_proxy_add_listener((struct wl_proxy *) ext_session_lock_surface_v1,
++				     (void (**)(void)) listener, data);
++}
++
++#define EXT_SESSION_LOCK_SURFACE_V1_DESTROY 0
++#define EXT_SESSION_LOCK_SURFACE_V1_ACK_CONFIGURE 1
++
++/**
++ * @ingroup iface_ext_session_lock_surface_v1
++ */
++#define EXT_SESSION_LOCK_SURFACE_V1_CONFIGURE_SINCE_VERSION 1
++
++/**
++ * @ingroup iface_ext_session_lock_surface_v1
++ */
++#define EXT_SESSION_LOCK_SURFACE_V1_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_ext_session_lock_surface_v1
++ */
++#define EXT_SESSION_LOCK_SURFACE_V1_ACK_CONFIGURE_SINCE_VERSION 1
++
++/** @ingroup iface_ext_session_lock_surface_v1 */
++static inline void
++ext_session_lock_surface_v1_set_user_data(struct ext_session_lock_surface_v1 *ext_session_lock_surface_v1, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) ext_session_lock_surface_v1, user_data);
++}
++
++/** @ingroup iface_ext_session_lock_surface_v1 */
++static inline void *
++ext_session_lock_surface_v1_get_user_data(struct ext_session_lock_surface_v1 *ext_session_lock_surface_v1)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) ext_session_lock_surface_v1);
++}
++
++static inline uint32_t
++ext_session_lock_surface_v1_get_version(struct ext_session_lock_surface_v1 *ext_session_lock_surface_v1)
++{
++	return wl_proxy_get_version((struct wl_proxy *) ext_session_lock_surface_v1);
++}
++
++/**
++ * @ingroup iface_ext_session_lock_surface_v1
++ *
++ * This informs the compositor that the lock surface object will no
++ * longer be used.
++ *
++ * It is recommended for a lock client to destroy lock surfaces if
++ * their corresponding wl_output global is removed.
++ *
++ * If a lock surface on an active output is destroyed before the
++ * ext_session_lock_v1.unlock_and_destroy event is sent, the compositor
++ * must fall back to rendering a solid color.
++ */
++static inline void
++ext_session_lock_surface_v1_destroy(struct ext_session_lock_surface_v1 *ext_session_lock_surface_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) ext_session_lock_surface_v1,
++			 EXT_SESSION_LOCK_SURFACE_V1_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) ext_session_lock_surface_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_ext_session_lock_surface_v1
++ *
++ * When a configure event is received, if a client commits the surface
++ * in response to the configure event, then the client must make an
++ * ack_configure request sometime before the commit request, passing
++ * along the serial of the configure event.
++ *
++ * If the client receives multiple configure events before it can
++ * respond to one, it only has to ack the last configure event.
++ *
++ * A client is not required to commit immediately after sending an
++ * ack_configure request - it may even ack_configure several times
++ * before its next surface commit.
++ *
++ * A client may send multiple ack_configure requests before committing,
++ * but only the last request sent before a commit indicates which
++ * configure event the client really is responding to.
++ *
++ * Sending an ack_configure request consumes the configure event
++ * referenced by the given serial, as well as all older configure events
++ * sent on this object.
++ *
++ * It is a protocol error to issue multiple ack_configure requests
++ * referencing the same configure event or to issue an ack_configure
++ * request referencing a configure event older than the last configure
++ * event acked for a given lock surface.
++ */
++static inline void
++ext_session_lock_surface_v1_ack_configure(struct ext_session_lock_surface_v1 *ext_session_lock_surface_v1, uint32_t serial)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) ext_session_lock_surface_v1,
++			 EXT_SESSION_LOCK_SURFACE_V1_ACK_CONFIGURE, NULL, wl_proxy_get_version((struct wl_proxy *) ext_session_lock_surface_v1), 0, serial);
++}
++
++#ifdef  __cplusplus
++}
++#endif
++
++#endif
+diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party/ext-session-lock-v1-protocol.c
+--- a/linux/third_party/ext-session-lock-v1-protocol.c	1969-12-31 19:00:00.000000000 -0500
++++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-30 10:56:15.850730266 -0500
+@@ -0,0 +1,97 @@
++/* Generated by wayland-scanner 1.23.1 */
++
++/*
++ * Copyright 2021 Isaac Freund
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
++ * and/or sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
++ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++ * THE SOFTWARE.
++ */
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include "wayland-util.h"
++
++#ifndef __has_attribute
++# define __has_attribute(x) 0  /* Compatibility with non-clang compilers. */
++#endif
++
++#if (__has_attribute(visibility) || defined(__GNUC__) && __GNUC__ >= 4)
++#define WL_PRIVATE __attribute__ ((visibility("hidden")))
++#else
++#define WL_PRIVATE
++#endif
++
++extern const struct wl_interface ext_session_lock_surface_v1_interface;
++extern const struct wl_interface ext_session_lock_v1_interface;
++extern const struct wl_interface wl_output_interface;
++extern const struct wl_interface wl_surface_interface;
++
++static const struct wl_interface *ext_session_lock_v1_types[] = {
++	NULL,
++	NULL,
++	NULL,
++	&ext_session_lock_v1_interface,
++	&ext_session_lock_surface_v1_interface,
++	&wl_surface_interface,
++	&wl_output_interface,
++};
++
++static const struct wl_message ext_session_lock_manager_v1_requests[] = {
++	{ "destroy", "", ext_session_lock_v1_types + 0 },
++	{ "lock", "n", ext_session_lock_v1_types + 3 },
++};
++
++WL_PRIVATE const struct wl_interface ext_session_lock_manager_v1_interface = {
++	"ext_session_lock_manager_v1", 1,
++	2, ext_session_lock_manager_v1_requests,
++	0, NULL,
++};
++
++static const struct wl_message ext_session_lock_v1_requests[] = {
++	{ "destroy", "", ext_session_lock_v1_types + 0 },
++	{ "get_lock_surface", "noo", ext_session_lock_v1_types + 4 },
++	{ "unlock_and_destroy", "", ext_session_lock_v1_types + 0 },
++};
++
++static const struct wl_message ext_session_lock_v1_events[] = {
++	{ "locked", "", ext_session_lock_v1_types + 0 },
++	{ "finished", "", ext_session_lock_v1_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface ext_session_lock_v1_interface = {
++	"ext_session_lock_v1", 1,
++	3, ext_session_lock_v1_requests,
++	2, ext_session_lock_v1_events,
++};
++
++static const struct wl_message ext_session_lock_surface_v1_requests[] = {
++	{ "destroy", "", ext_session_lock_v1_types + 0 },
++	{ "ack_configure", "u", ext_session_lock_v1_types + 0 },
++};
++
++static const struct wl_message ext_session_lock_surface_v1_events[] = {
++	{ "configure", "uuu", ext_session_lock_v1_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface ext_session_lock_surface_v1_interface = {
++	"ext_session_lock_surface_v1", 1,
++	2, ext_session_lock_surface_v1_requests,
++	1, ext_session_lock_surface_v1_events,
++};
++
+diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/third_party/text-input-unstable-v3-client-protocol.h
+--- a/linux/third_party/text-input-unstable-v3-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
++++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-30 10:56:15.850730266 -0500
+@@ -0,0 +1,838 @@
++/* Generated by wayland-scanner 1.23.1 */
++
++#ifndef TEXT_INPUT_UNSTABLE_V3_CLIENT_PROTOCOL_H
++#define TEXT_INPUT_UNSTABLE_V3_CLIENT_PROTOCOL_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include "wayland-client.h"
++
++#ifdef  __cplusplus
++extern "C" {
++#endif
++
++/**
++ * @page page_text_input_unstable_v3 The text_input_unstable_v3 protocol
++ * Protocol for composing text
++ *
++ * @section page_desc_text_input_unstable_v3 Description
++ *
++ * This protocol allows compositors to act as input methods and to send text
++ * to applications. A text input object is used to manage state of what are
++ * typically text entry fields in the application.
++ *
++ * This document adheres to the RFC 2119 when using words like "must",
++ * "should", "may", etc.
++ *
++ * Warning! The protocol described in this file is experimental and
++ * backward incompatible changes may be made. Backward compatible changes
++ * may be added together with the corresponding interface version bump.
++ * Backward incompatible changes are done by bumping the version number in
++ * the protocol and interface names and resetting the interface version.
++ * Once the protocol is to be declared stable, the 'z' prefix and the
++ * version number in the protocol and interface names are removed and the
++ * interface version number is reset.
++ *
++ * @section page_ifaces_text_input_unstable_v3 Interfaces
++ * - @subpage page_iface_zwp_text_input_v3 - text input
++ * - @subpage page_iface_zwp_text_input_manager_v3 - text input manager
++ * @section page_copyright_text_input_unstable_v3 Copyright
++ * <pre>
++ *
++ * Copyright © 2012, 2013 Intel Corporation
++ * Copyright © 2015, 2016 Jan Arne Petersen
++ * Copyright © 2017, 2018 Red Hat, Inc.
++ * Copyright © 2018       Purism SPC
++ *
++ * Permission to use, copy, modify, distribute, and sell this
++ * software and its documentation for any purpose is hereby granted
++ * without fee, provided that the above copyright notice appear in
++ * all copies and that both that copyright notice and this permission
++ * notice appear in supporting documentation, and that the name of
++ * the copyright holders not be used in advertising or publicity
++ * pertaining to distribution of the software without specific,
++ * written prior permission.  The copyright holders make no
++ * representations about the suitability of this software for any
++ * purpose.  It is provided "as is" without express or implied
++ * warranty.
++ *
++ * THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
++ * SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
++ * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
++ * ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++ * THIS SOFTWARE.
++ * </pre>
++ */
++struct wl_seat;
++struct wl_surface;
++struct zwp_text_input_manager_v3;
++struct zwp_text_input_v3;
++
++#ifndef ZWP_TEXT_INPUT_V3_INTERFACE
++#define ZWP_TEXT_INPUT_V3_INTERFACE
++/**
++ * @page page_iface_zwp_text_input_v3 zwp_text_input_v3
++ * @section page_iface_zwp_text_input_v3_desc Description
++ *
++ * The zwp_text_input_v3 interface represents text input and input methods
++ * associated with a seat. It provides enter/leave events to follow the
++ * text input focus for a seat.
++ *
++ * Requests are used to enable/disable the text-input object and set
++ * state information like surrounding and selected text or the content type.
++ * The information about the entered text is sent to the text-input object
++ * via the preedit_string and commit_string events.
++ *
++ * Text is valid UTF-8 encoded, indices and lengths are in bytes. Indices
++ * must not point to middle bytes inside a code point: they must either
++ * point to the first byte of a code point or to the end of the buffer.
++ * Lengths must be measured between two valid indices.
++ *
++ * Focus moving throughout surfaces will result in the emission of
++ * zwp_text_input_v3.enter and zwp_text_input_v3.leave events. The focused
++ * surface must commit zwp_text_input_v3.enable and
++ * zwp_text_input_v3.disable requests as the keyboard focus moves across
++ * editable and non-editable elements of the UI. Those two requests are not
++ * expected to be paired with each other, the compositor must be able to
++ * handle consecutive series of the same request.
++ *
++ * State is sent by the state requests (set_surrounding_text,
++ * set_content_type and set_cursor_rectangle) and a commit request. After an
++ * enter event or disable request all state information is invalidated and
++ * needs to be resent by the client.
++ * @section page_iface_zwp_text_input_v3_api API
++ * See @ref iface_zwp_text_input_v3.
++ */
++/**
++ * @defgroup iface_zwp_text_input_v3 The zwp_text_input_v3 interface
++ *
++ * The zwp_text_input_v3 interface represents text input and input methods
++ * associated with a seat. It provides enter/leave events to follow the
++ * text input focus for a seat.
++ *
++ * Requests are used to enable/disable the text-input object and set
++ * state information like surrounding and selected text or the content type.
++ * The information about the entered text is sent to the text-input object
++ * via the preedit_string and commit_string events.
++ *
++ * Text is valid UTF-8 encoded, indices and lengths are in bytes. Indices
++ * must not point to middle bytes inside a code point: they must either
++ * point to the first byte of a code point or to the end of the buffer.
++ * Lengths must be measured between two valid indices.
++ *
++ * Focus moving throughout surfaces will result in the emission of
++ * zwp_text_input_v3.enter and zwp_text_input_v3.leave events. The focused
++ * surface must commit zwp_text_input_v3.enable and
++ * zwp_text_input_v3.disable requests as the keyboard focus moves across
++ * editable and non-editable elements of the UI. Those two requests are not
++ * expected to be paired with each other, the compositor must be able to
++ * handle consecutive series of the same request.
++ *
++ * State is sent by the state requests (set_surrounding_text,
++ * set_content_type and set_cursor_rectangle) and a commit request. After an
++ * enter event or disable request all state information is invalidated and
++ * needs to be resent by the client.
++ */
++extern const struct wl_interface zwp_text_input_v3_interface;
++#endif
++#ifndef ZWP_TEXT_INPUT_MANAGER_V3_INTERFACE
++#define ZWP_TEXT_INPUT_MANAGER_V3_INTERFACE
++/**
++ * @page page_iface_zwp_text_input_manager_v3 zwp_text_input_manager_v3
++ * @section page_iface_zwp_text_input_manager_v3_desc Description
++ *
++ * A factory for text-input objects. This object is a global singleton.
++ * @section page_iface_zwp_text_input_manager_v3_api API
++ * See @ref iface_zwp_text_input_manager_v3.
++ */
++/**
++ * @defgroup iface_zwp_text_input_manager_v3 The zwp_text_input_manager_v3 interface
++ *
++ * A factory for text-input objects. This object is a global singleton.
++ */
++extern const struct wl_interface zwp_text_input_manager_v3_interface;
++#endif
++
++#ifndef ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM
++#define ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * text change reason
++ *
++ * Reason for the change of surrounding text or cursor posision.
++ */
++enum zwp_text_input_v3_change_cause {
++	/**
++	 * input method caused the change
++	 */
++	ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD = 0,
++	/**
++	 * something else than the input method caused the change
++	 */
++	ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER = 1,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM */
++
++#ifndef ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM
++#define ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * content hint
++ *
++ * Content hint is a bitmask to allow to modify the behavior of the text
++ * input.
++ */
++enum zwp_text_input_v3_content_hint {
++	/**
++	 * no special behavior
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE = 0x0,
++	/**
++	 * suggest word completions
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_COMPLETION = 0x1,
++	/**
++	 * suggest word corrections
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_SPELLCHECK = 0x2,
++	/**
++	 * switch to uppercase letters at the start of a sentence
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_AUTO_CAPITALIZATION = 0x4,
++	/**
++	 * prefer lowercase letters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_LOWERCASE = 0x8,
++	/**
++	 * prefer uppercase letters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_UPPERCASE = 0x10,
++	/**
++	 * prefer casing for titles and headings (can be language dependent)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_TITLECASE = 0x20,
++	/**
++	 * characters should be hidden
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT = 0x40,
++	/**
++	 * typed text should not be stored
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA = 0x80,
++	/**
++	 * just Latin characters should be entered
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN = 0x100,
++	/**
++	 * the text input is multiline
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_MULTILINE = 0x200,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM */
++
++#ifndef ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM
++#define ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * content purpose
++ *
++ * The content purpose allows to specify the primary purpose of a text
++ * input.
++ *
++ * This allows an input method to show special purpose input panels with
++ * extra characters or to disallow some characters.
++ */
++enum zwp_text_input_v3_content_purpose {
++	/**
++	 * default input, allowing all characters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL = 0,
++	/**
++	 * allow only alphabetic characters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ALPHA = 1,
++	/**
++	 * allow only digits
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DIGITS = 2,
++	/**
++	 * input a number (including decimal separator and sign)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NUMBER = 3,
++	/**
++	 * input a phone number
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PHONE = 4,
++	/**
++	 * input an URL
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_URL = 5,
++	/**
++	 * input an email address
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL = 6,
++	/**
++	 * input a name of a person
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NAME = 7,
++	/**
++	 * input a password (combine with sensitive_data hint)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD = 8,
++	/**
++	 * input is a numeric password (combine with sensitive_data hint)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN = 9,
++	/**
++	 * input a date
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATE = 10,
++	/**
++	 * input a time
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TIME = 11,
++	/**
++	 * input a date and time
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATETIME = 12,
++	/**
++	 * input for a terminal
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL = 13,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM */
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * @struct zwp_text_input_v3_listener
++ */
++struct zwp_text_input_v3_listener {
++	/**
++	 * enter event
++	 *
++	 * Notification that this seat's text-input focus is on a certain
++	 * surface.
++	 *
++	 * If client has created multiple text input objects, compositor
++	 * must send this event to all of them.
++	 *
++	 * When the seat has the keyboard capability the text-input focus
++	 * follows the keyboard focus. This event sets the current surface
++	 * for the text-input object.
++	 */
++	void (*enter)(void *data,
++		      struct zwp_text_input_v3 *zwp_text_input_v3,
++		      struct wl_surface *surface);
++	/**
++	 * leave event
++	 *
++	 * Notification that this seat's text-input focus is no longer on
++	 * a certain surface. The client should reset any preedit string
++	 * previously set.
++	 *
++	 * The leave notification clears the current surface. It is sent
++	 * before the enter notification for the new focus. After leave
++	 * event, compositor must ignore requests from any text input
++	 * instances until next enter event.
++	 *
++	 * When the seat has the keyboard capability the text-input focus
++	 * follows the keyboard focus.
++	 */
++	void (*leave)(void *data,
++		      struct zwp_text_input_v3 *zwp_text_input_v3,
++		      struct wl_surface *surface);
++	/**
++	 * pre-edit
++	 *
++	 * Notify when a new composing text (pre-edit) should be set at
++	 * the current cursor position. Any previously set composing text
++	 * must be removed. Any previously existing selected text must be
++	 * removed.
++	 *
++	 * The argument text contains the pre-edit string buffer.
++	 *
++	 * The parameters cursor_begin and cursor_end are counted in bytes
++	 * relative to the beginning of the submitted text buffer. Cursor
++	 * should be hidden when both are equal to -1.
++	 *
++	 * They could be represented by the client as a line if both values
++	 * are the same, or as a text highlight otherwise.
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial value of text is an empty string, and cursor_begin,
++	 * cursor_end and cursor_hidden are all 0.
++	 */
++	void (*preedit_string)(void *data,
++			       struct zwp_text_input_v3 *zwp_text_input_v3,
++			       const char *text,
++			       int32_t cursor_begin,
++			       int32_t cursor_end);
++	/**
++	 * text commit
++	 *
++	 * Notify when text should be inserted into the editor widget.
++	 * The text to commit could be either just a single character after
++	 * a key press or the result of some composing (pre-edit).
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial value of text is an empty string.
++	 */
++	void (*commit_string)(void *data,
++			      struct zwp_text_input_v3 *zwp_text_input_v3,
++			      const char *text);
++	/**
++	 * delete surrounding text
++	 *
++	 * Notify when the text around the current cursor position should
++	 * be deleted.
++	 *
++	 * Before_length and after_length are the number of bytes before
++	 * and after the current cursor index (excluding the selection) to
++	 * delete.
++	 *
++	 * If a preedit text is present, in effect before_length is counted
++	 * from the beginning of it, and after_length from its end (see
++	 * done event sequence).
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial values of both before_length and after_length are 0.
++	 * @param before_length length of text before current cursor position
++	 * @param after_length length of text after current cursor position
++	 */
++	void (*delete_surrounding_text)(void *data,
++					struct zwp_text_input_v3 *zwp_text_input_v3,
++					uint32_t before_length,
++					uint32_t after_length);
++	/**
++	 * apply changes
++	 *
++	 * Instruct the application to apply changes to state requested
++	 * by the preedit_string, commit_string and delete_surrounding_text
++	 * events. The state relating to these events is double-buffered,
++	 * and each one modifies the pending state. This event replaces the
++	 * current state with the pending state.
++	 *
++	 * The application must proceed by evaluating the changes in the
++	 * following order:
++	 *
++	 * 1. Replace existing preedit string with the cursor. 2. Delete
++	 * requested surrounding text. 3. Insert commit string with the
++	 * cursor at its end. 4. Calculate surrounding text to send. 5.
++	 * Insert new preedit text in cursor position. 6. Place cursor
++	 * inside preedit text.
++	 *
++	 * The serial number reflects the last state of the
++	 * zwp_text_input_v3 object known to the compositor. The value of
++	 * the serial argument must be equal to the number of commit
++	 * requests already issued on that object.
++	 *
++	 * When the client receives a done event with a serial different
++	 * than the number of past commit requests, it must proceed with
++	 * evaluating and applying the changes as normal, except it should
++	 * not change the current state of the zwp_text_input_v3 object.
++	 * All pending state requests (set_surrounding_text,
++	 * set_content_type and set_cursor_rectangle) on the
++	 * zwp_text_input_v3 object should be sent and committed after
++	 * receiving a zwp_text_input_v3.done event with a matching serial.
++	 */
++	void (*done)(void *data,
++		     struct zwp_text_input_v3 *zwp_text_input_v3,
++		     uint32_t serial);
++};
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++static inline int
++zwp_text_input_v3_add_listener(struct zwp_text_input_v3 *zwp_text_input_v3,
++			       const struct zwp_text_input_v3_listener *listener, void *data)
++{
++	return wl_proxy_add_listener((struct wl_proxy *) zwp_text_input_v3,
++				     (void (**)(void)) listener, data);
++}
++
++#define ZWP_TEXT_INPUT_V3_DESTROY 0
++#define ZWP_TEXT_INPUT_V3_ENABLE 1
++#define ZWP_TEXT_INPUT_V3_DISABLE 2
++#define ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT 3
++#define ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE 4
++#define ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE 5
++#define ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE 6
++#define ZWP_TEXT_INPUT_V3_COMMIT 7
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_ENTER_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_LEAVE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_PREEDIT_STRING_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_COMMIT_STRING_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DELETE_SURROUNDING_TEXT_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DONE_SINCE_VERSION 1
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_ENABLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DISABLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_COMMIT_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_text_input_v3 */
++static inline void
++zwp_text_input_v3_set_user_data(struct zwp_text_input_v3 *zwp_text_input_v3, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_text_input_v3, user_data);
++}
++
++/** @ingroup iface_zwp_text_input_v3 */
++static inline void *
++zwp_text_input_v3_get_user_data(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_text_input_v3);
++}
++
++static inline uint32_t
++zwp_text_input_v3_get_version(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Destroy the wp_text_input object. Also disables all surfaces enabled
++ * through this wp_text_input object.
++ */
++static inline void
++zwp_text_input_v3_destroy(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Requests text input on the surface previously obtained from the enter
++ * event.
++ *
++ * This request must be issued every time the active text input changes
++ * to a new one, including within the current surface. Use
++ * zwp_text_input_v3.disable when there is no longer any input focus on
++ * the current surface.
++ *
++ * Clients must not enable more than one text input on the single seat
++ * and should disable the current text input before enabling the new one.
++ * At most one instance of text input may be in enabled state per instance,
++ * Requests to enable the another text input when some text input is active
++ * must be ignored by compositor.
++ *
++ * This request resets all state associated with previous enable, disable,
++ * set_surrounding_text, set_text_change_cause, set_content_type, and
++ * set_cursor_rectangle requests, as well as the state associated with
++ * preedit_string, commit_string, and delete_surrounding_text events.
++ *
++ * The set_surrounding_text, set_content_type and set_cursor_rectangle
++ * requests must follow if the text input supports the necessary
++ * functionality.
++ *
++ * State set with this request is double-buffered. It will get applied on
++ * the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The changes must be applied by the compositor after issuing a
++ * zwp_text_input_v3.commit request.
++ */
++static inline void
++zwp_text_input_v3_enable(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_ENABLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Explicitly disable text input on the current surface (typically when
++ * there is no focus on any text entry inside the surface).
++ *
++ * State set with this request is double-buffered. It will get applied on
++ * the next zwp_text_input_v3.commit request.
++ */
++static inline void
++zwp_text_input_v3_disable(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_DISABLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Sets the surrounding plain text around the input, excluding the preedit
++ * text.
++ *
++ * The client should notify the compositor of any changes in any of the
++ * values carried with this request, including changes caused by handling
++ * incoming text-input events as well as changes caused by other
++ * mechanisms like keyboard typing.
++ *
++ * If the client is unaware of the text around the cursor, it should not
++ * issue this request, to signify lack of support to the compositor.
++ *
++ * Text is UTF-8 encoded, and should include the cursor position, the
++ * complete selection and additional characters before and after them.
++ * There is a maximum length of wayland messages, so text can not be
++ * longer than 4000 bytes.
++ *
++ * Cursor is the byte offset of the cursor within text buffer.
++ *
++ * Anchor is the byte offset of the selection anchor within text buffer.
++ * If there is no selected text, anchor is the same as cursor.
++ *
++ * If any preedit text is present, it is replaced with a cursor for the
++ * purpose of this event.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The initial state for affected fields is empty, meaning that the text
++ * input does not support sending surrounding text. If the empty values
++ * get applied, subsequent attempts to change them may have no effect.
++ */
++static inline void
++zwp_text_input_v3_set_surrounding_text(struct zwp_text_input_v3 *zwp_text_input_v3, const char *text, int32_t cursor, int32_t anchor)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, text, cursor, anchor);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Tells the compositor why the text surrounding the cursor changed.
++ *
++ * Whenever the client detects an external change in text, cursor, or
++ * anchor posision, it must issue this request to the compositor. This
++ * request is intended to give the input method a chance to update the
++ * preedit text in an appropriate way, e.g. by removing it when the user
++ * starts typing with a keyboard.
++ *
++ * cause describes the source of the change.
++ *
++ * The value set with this request is double-buffered. It must be applied
++ * and reset to initial at the next zwp_text_input_v3.commit request.
++ *
++ * The initial value of cause is input_method.
++ */
++static inline void
++zwp_text_input_v3_set_text_change_cause(struct zwp_text_input_v3 *zwp_text_input_v3, uint32_t cause)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, cause);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Sets the content purpose and content hint. While the purpose is the
++ * basic purpose of an input field, the hint flags allow to modify some of
++ * the behavior.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request.
++ * Subsequent attempts to update them may have no effect. The values
++ * remain valid until the next committed enable or disable request.
++ *
++ * The initial value for hint is none, and the initial value for purpose
++ * is normal.
++ */
++static inline void
++zwp_text_input_v3_set_content_type(struct zwp_text_input_v3 *zwp_text_input_v3, uint32_t hint, uint32_t purpose)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, hint, purpose);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Marks an area around the cursor as a x, y, width, height rectangle in
++ * surface local coordinates.
++ *
++ * Allows the compositor to put a window with word suggestions near the
++ * cursor, without obstructing the text being input.
++ *
++ * If the client is unaware of the position of edited text, it should not
++ * issue this request, to signify lack of support to the compositor.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The initial values describing a cursor rectangle are empty. That means
++ * the text input does not support describing the cursor area. If the
++ * empty values get applied, subsequent attempts to change them may have
++ * no effect.
++ */
++static inline void
++zwp_text_input_v3_set_cursor_rectangle(struct zwp_text_input_v3 *zwp_text_input_v3, int32_t x, int32_t y, int32_t width, int32_t height)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, x, y, width, height);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Atomically applies state changes recently sent to the compositor.
++ *
++ * The commit request establishes and updates the state of the client, and
++ * must be issued after any changes to apply them.
++ *
++ * Text input state (enabled status, content purpose, content hint,
++ * surrounding text and change cause, cursor rectangle) is conceptually
++ * double-buffered within the context of a text input, i.e. between a
++ * committed enable request and the following committed enable or disable
++ * request.
++ *
++ * Protocol requests modify the pending state, as opposed to the current
++ * state in use by the input method. A commit request atomically applies
++ * all pending state, replacing the current state. After commit, the new
++ * pending state is as documented for each related request.
++ *
++ * Requests are applied in the order of arrival.
++ *
++ * Neither current nor pending state are modified unless noted otherwise.
++ *
++ * The compositor must count the number of commit requests coming from
++ * each zwp_text_input_v3 object and use the count as the serial in done
++ * events.
++ */
++static inline void
++zwp_text_input_v3_commit(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_COMMIT, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++#define ZWP_TEXT_INPUT_MANAGER_V3_DESTROY 0
++#define ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT 1
++
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ */
++#define ZWP_TEXT_INPUT_MANAGER_V3_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ */
++#define ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_text_input_manager_v3 */
++static inline void
++zwp_text_input_manager_v3_set_user_data(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_text_input_manager_v3, user_data);
++}
++
++/** @ingroup iface_zwp_text_input_manager_v3 */
++static inline void *
++zwp_text_input_manager_v3_get_user_data(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_text_input_manager_v3);
++}
++
++static inline uint32_t
++zwp_text_input_manager_v3_get_version(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ *
++ * Destroy the wp_text_input_manager object.
++ */
++static inline void
++zwp_text_input_manager_v3_destroy(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_manager_v3,
++			 ZWP_TEXT_INPUT_MANAGER_V3_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ *
++ * Creates a new text-input object for a given seat.
++ */
++static inline struct zwp_text_input_v3 *
++zwp_text_input_manager_v3_get_text_input(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3, struct wl_seat *seat)
++{
++	struct wl_proxy *id;
++
++	id = wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_manager_v3,
++			 ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT, &zwp_text_input_v3_interface, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3), 0, NULL, seat);
++
++	return (struct zwp_text_input_v3 *) id;
++}
++
++#ifdef  __cplusplus
++}
++#endif
++
++#endif
+diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_party/text-input-unstable-v3-protocol.c
+--- a/linux/third_party/text-input-unstable-v3-protocol.c	1969-12-31 19:00:00.000000000 -0500
++++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-30 10:56:15.850730266 -0500
+@@ -0,0 +1,97 @@
++/* Generated by wayland-scanner 1.23.1 */
++
++/*
++ * Copyright © 2012, 2013 Intel Corporation
++ * Copyright © 2015, 2016 Jan Arne Petersen
++ * Copyright © 2017, 2018 Red Hat, Inc.
++ * Copyright © 2018       Purism SPC
++ *
++ * Permission to use, copy, modify, distribute, and sell this
++ * software and its documentation for any purpose is hereby granted
++ * without fee, provided that the above copyright notice appear in
++ * all copies and that both that copyright notice and this permission
++ * notice appear in supporting documentation, and that the name of
++ * the copyright holders not be used in advertising or publicity
++ * pertaining to distribution of the software without specific,
++ * written prior permission.  The copyright holders make no
++ * representations about the suitability of this software for any
++ * purpose.  It is provided "as is" without express or implied
++ * warranty.
++ *
++ * THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
++ * SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
++ * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
++ * ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++ * THIS SOFTWARE.
++ */
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include "wayland-util.h"
++
++#ifndef __has_attribute
++# define __has_attribute(x) 0  /* Compatibility with non-clang compilers. */
++#endif
++
++#if (__has_attribute(visibility) || defined(__GNUC__) && __GNUC__ >= 4)
++#define WL_PRIVATE __attribute__ ((visibility("hidden")))
++#else
++#define WL_PRIVATE
++#endif
++
++extern const struct wl_interface wl_seat_interface;
++extern const struct wl_interface wl_surface_interface;
++extern const struct wl_interface zwp_text_input_v3_interface;
++
++static const struct wl_interface *text_input_unstable_v3_types[] = {
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	&wl_surface_interface,
++	&wl_surface_interface,
++	&zwp_text_input_v3_interface,
++	&wl_seat_interface,
++};
++
++static const struct wl_message zwp_text_input_v3_requests[] = {
++	{ "destroy", "", text_input_unstable_v3_types + 0 },
++	{ "enable", "", text_input_unstable_v3_types + 0 },
++	{ "disable", "", text_input_unstable_v3_types + 0 },
++	{ "set_surrounding_text", "sii", text_input_unstable_v3_types + 0 },
++	{ "set_text_change_cause", "u", text_input_unstable_v3_types + 0 },
++	{ "set_content_type", "uu", text_input_unstable_v3_types + 0 },
++	{ "set_cursor_rectangle", "iiii", text_input_unstable_v3_types + 0 },
++	{ "commit", "", text_input_unstable_v3_types + 0 },
++};
++
++static const struct wl_message zwp_text_input_v3_events[] = {
++	{ "enter", "o", text_input_unstable_v3_types + 4 },
++	{ "leave", "o", text_input_unstable_v3_types + 5 },
++	{ "preedit_string", "?sii", text_input_unstable_v3_types + 0 },
++	{ "commit_string", "?s", text_input_unstable_v3_types + 0 },
++	{ "delete_surrounding_text", "uu", text_input_unstable_v3_types + 0 },
++	{ "done", "u", text_input_unstable_v3_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_text_input_v3_interface = {
++	"zwp_text_input_v3", 1,
++	8, zwp_text_input_v3_requests,
++	6, zwp_text_input_v3_events,
++};
++
++static const struct wl_message zwp_text_input_manager_v3_requests[] = {
++	{ "destroy", "", text_input_unstable_v3_types + 0 },
++	{ "get_text_input", "no", text_input_unstable_v3_types + 6 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_text_input_manager_v3_interface = {
++	"zwp_text_input_manager_v3", 1,
++	2, zwp_text_input_manager_v3_requests,
++	0, NULL,
++};
++
+diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
+--- a/linux/wayland_linux.c	2026-12-30 10:42:05.000000000 -0500
++++ b/linux/wayland_linux.c	2026-12-30 10:56:15.846730110 -0500
+@@ -14,6 +14,9 @@
+ // The host and its standalone smoke driver both build this backend via shell_linux.c.
+ #include "protocols/wlr-layer-shell-unstable-v1-protocol.c"
+ #undef WL_PRIVATE
++#include "third_party/ext-session-lock-v1-client-protocol.h"
++#include "third_party/ext-session-lock-v1-protocol.c"
++#undef WL_PRIVATE
+ 
+ // Matches ui.LayerRequest. Window.open_layer scopes this copy to one synchronous
+ // Window.open, clearing it even if the host never tries Wayland.
+@@ -22,6 +25,8 @@
+     int32_t top, right, bottom, left, zone;
+     uint32_t keyboard, output;
+ } LayerRequest;
++// `LayerRequest.layer` value asking for an ext-session-lock surface instead of a layer.
++#define UI_LAYER_SESSION_LOCK 4u
+ static _Thread_local LayerRequest staged_layer;
+ static _Thread_local bool has_staged_layer;
+ 
+@@ -41,8 +46,24 @@
+     bool remapping;
+     uint64_t remap_retry_ns;
+     char app_id[256]; // from the opening title: later titles do not rename the app
++    // Session lock. The lock object is never destroyed while locked: if this process dies,
++    // the compositor keeps the session locked.
++    struct ext_session_lock_manager_v1 *lock_mgr;
++    struct ext_session_lock_v1 *lock;
++    struct ext_session_lock_surface_v1 *lock_surface;
++    struct wl_output *lock_output;
++    bool locked, lock_refused;
++    // First finger down acts as the left button; a mostly vertical drag scrolls.
++    struct wl_touch *touch;
++    int32_t touch_id;
++    bool touch_active, touch_scrolling;
++    double touch_x0, touch_y0, touch_y;
+ } WaylandRegistry;
+ 
++static bool wants_lock(const WaylandRegistry *reg) {
++    return reg->request.layer == UI_LAYER_SESSION_LOCK;
++}
++
+ #define WL_LAYER_REMAP_BACKOFF_NS 1000000000uLL
+ 
+ static WaylandRegistry *wayland_registry(const LinuxShell *s) {
+@@ -56,6 +77,26 @@
+     WaylandRegistry *reg = wayland_registry(s);
+     return reg && reg->manager;
+ }
++
++// 1 while the compositor confirms this window holds the session lock.
++uint64_t blood_linux_session_locked(uint64_t handle) {
++    BORROW_SHELL(s, handle);
++    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0;
++    WaylandRegistry *reg = wayland_registry(s);
++    return reg && reg->lock && reg->locked;
++}
++
++// Ends the lock this window holds. The only path that unlocks the session.
++uint64_t blood_linux_session_unlock(uint64_t handle) {
++    BORROW_SHELL(s, handle);
++    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0;
++    WaylandRegistry *reg = wayland_registry(s);
++    if (!reg || !reg->lock || !reg->locked) return 0;
++    ext_session_lock_v1_unlock_and_destroy(reg->lock);
++    reg->lock = NULL;
++    reg->locked = false;
++    return wl_display_roundtrip(s->wl_dpy) >= 0;
++}
+ #endif
+ 
+ #define WL_CLIP_MAX                   (4u * 1024u * 1024u)
+@@ -943,8 +984,97 @@
+     s->wl_ptr = NULL;
+ }
+ 
++#define UI_TOUCH_SLOP_PT 10.0
++
++static void touch_down(void *d, struct wl_touch *t, uint32_t ser, uint32_t ms, struct wl_surface *sf,
++                       int32_t id, wl_fixed_t x, wl_fixed_t y) {
++    (void)t; (void)ms;
++    LinuxShell *s = d;
++    WaylandRegistry *reg = wayland_registry(s);
++    if (!reg || reg->touch_active || !sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
++    wl_clip_set_serial(s, ser);
++    double us = (double)ui_scale_of(s);
++    reg->touch_id = id;
++    reg->touch_active = true;
++    reg->touch_scrolling = false;
++    reg->touch_x0 = s->ptr_x = wl_fixed_to_double(x) / us;
++    reg->touch_y0 = reg->touch_y = s->ptr_y = wl_fixed_to_double(y) / us;
++    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
++    push_point(s, EV_DOWN, xkb_mods(s->xkb_st) | (UI_BUTTON_LEFT << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
++}
++static void touch_end(LinuxShell *s, WaylandRegistry *reg, bool cancel) {
++    if (!reg->touch_active) return;
++    reg->touch_active = false;
++    if (!reg->touch_scrolling) {
++        double x = cancel ? -1.0 : s->ptr_x, y = cancel ? -1.0 : s->ptr_y;
++        push_point(s, EV_UP, xkb_mods(s->xkb_st) | (UI_BUTTON_LEFT << UI_BUTTON_SHIFT), x, y);
++    }
++    // No finger hovers.
++    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
++}
++static void touch_up(void *d, struct wl_touch *t, uint32_t ser, uint32_t ms, int32_t id) {
++    (void)t; (void)ser; (void)ms;
++    WaylandRegistry *reg = wayland_registry(d);
++    if (reg && reg->touch_active && id == reg->touch_id) touch_end(d, reg, false);
++}
++static void touch_motion(void *d, struct wl_touch *t, uint32_t ms, int32_t id, wl_fixed_t fx, wl_fixed_t fy) {
++    (void)t; (void)ms;
++    LinuxShell *s = d;
++    WaylandRegistry *reg = wayland_registry(s);
++    if (!reg || !reg->touch_active || id != reg->touch_id) return;
++    double us = (double)ui_scale_of(s);
++    double x = wl_fixed_to_double(fx) / us, y = wl_fixed_to_double(fy) / us;
++    if (!reg->touch_scrolling) {
++        double dx = fabs(x - reg->touch_x0), dy = fabs(y - reg->touch_y0);
++        if (dy > UI_TOUCH_SLOP_PT && dy > 2.0 * dx) {
++            // Release outside the window so the press under the finger does not click.
++            push_point(s, EV_UP, xkb_mods(s->xkb_st) | (UI_BUTTON_LEFT << UI_BUTTON_SHIFT), -1.0, -1.0);
++            push_point(s, EV_MOVE, xkb_mods(s->xkb_st), reg->touch_x0, reg->touch_y0);
++            reg->touch_scrolling = true;
++        }
++    }
++    if (reg->touch_scrolling) {
++        ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | UI_WHEEL_PRECISE,
++                                      .b = clamp_fp16(y - reg->touch_y), .t_ns = mono_ns() });
++    } else {
++        s->ptr_x = x;
++        s->ptr_y = y;
++        push_point(s, EV_MOVE, xkb_mods(s->xkb_st), x, y);
++    }
++    reg->touch_y = y;
++}
++static void touch_frame(void *d, struct wl_touch *t) { (void)d; (void)t; }
++static void touch_cancel(void *d, struct wl_touch *t) {
++    (void)t;
++    WaylandRegistry *reg = wayland_registry(d);
++    if (reg) touch_end(d, reg, true);
++}
++static void touch_shape(void *d, struct wl_touch *t, int32_t id, wl_fixed_t a, wl_fixed_t b) { (void)d; (void)t; (void)id; (void)a; (void)b; }
++static void touch_orientation(void *d, struct wl_touch *t, int32_t id, wl_fixed_t o) { (void)d; (void)t; (void)id; (void)o; }
++static const struct wl_touch_listener touch_l = {
++    .down = touch_down, .up = touch_up, .motion = touch_motion, .frame = touch_frame,
++    .cancel = touch_cancel, .shape = touch_shape, .orientation = touch_orientation,
++};
++static void release_wl_touch(LinuxShell *s) {
++    WaylandRegistry *reg = wayland_registry(s);
++    if (!reg || !reg->touch) return;
++    touch_end(s, reg, true);
++    if (s->wl_seat_ver >= 3u) wl_touch_release(reg->touch);
++    else wl_touch_destroy(reg->touch);
++    reg->touch = NULL;
++}
++
+ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
+     LinuxShell *s = d;
++    WaylandRegistry *reg = wayland_registry(s);
++    if (reg && !s->ignores_mouse && (caps & WL_SEAT_CAPABILITY_TOUCH)) {
++        if (!reg->touch) {
++            reg->touch = wl_seat_get_touch(seat);
++            if (reg->touch) wl_touch_add_listener(reg->touch, &touch_l, s);
++        }
++    } else {
++        release_wl_touch(s);
++    }
+     if (!s->no_key && (caps & WL_SEAT_CAPABILITY_KEYBOARD)) {
+         if (!s->wl_kbd) {
+             s->wl_kbd = wl_seat_get_keyboard(seat);
+@@ -1295,6 +1425,46 @@
+     return true;
+ }
+ 
++static void lock_locked(void *d, struct ext_session_lock_v1 *lock) {
++    (void)lock;
++    WaylandRegistry *reg = wayland_registry(d);
++    if (reg) reg->locked = true;
++}
++static void lock_finished(void *d, struct ext_session_lock_v1 *lock) {
++    // Refused (another locker is alive) or ended by the compositor: this window cannot go on.
++    LinuxShell *s = d;
++    WaylandRegistry *reg = wayland_registry(s);
++    if (!reg) return;
++    if (reg->locked) ext_session_lock_v1_unlock_and_destroy(lock);
++    else ext_session_lock_v1_destroy(lock);
++    reg->lock = NULL;
++    reg->locked = false;
++    reg->lock_refused = true;
++    if (s->gpu) shell_die(s);
++}
++static const struct ext_session_lock_v1_listener lock_l = { .locked = lock_locked, .finished = lock_finished };
++
++static void lock_configure(void *d, struct ext_session_lock_surface_v1 *surface, uint32_t serial, uint32_t w, uint32_t h) {
++    LinuxShell *s = d;
++    ext_session_lock_surface_v1_ack_configure(surface, serial);
++    s->configured = true;
++    set_size(s, wayland_points(s, w), wayland_points(s, h));
++}
++static const struct ext_session_lock_surface_v1_listener lock_surface_l = { .configure = lock_configure };
++
++// Locks the session and gives the surface its lock role on one output; the compositor blanks the
++// others. Unlike other roles, nothing may be committed before the first configure is acknowledged.
++static bool create_lock(LinuxShell *s, WaylandRegistry *reg) {
++    uint32_t i = reg->request.output < s->out_n ? reg->request.output : 0u;
++    while (i < s->out_n && !s->wl_out[i]) i++;
++    if (!reg->lock_mgr || i >= s->out_n) return false;
++    reg->lock_output = s->wl_out[i];
++    reg->lock = ext_session_lock_manager_v1_lock(reg->lock_mgr);
++    if (!reg->lock || ext_session_lock_v1_add_listener(reg->lock, &lock_l, s) < 0) return false;
++    reg->lock_surface = ext_session_lock_v1_get_lock_surface(reg->lock, s->wl_surf, reg->lock_output);
++    return reg->lock_surface && ext_session_lock_surface_v1_add_listener(reg->lock_surface, &lock_surface_l, s) == 0;
++}
++
+ static void apply_empty_input_region(LinuxShell *s) {
+     if (!s->ignores_mouse || !s->wl_comp || !s->wl_surf) return;
+     struct wl_region *empty = wl_compositor_create_region(s->wl_comp);
+@@ -1308,7 +1478,9 @@
+     WaylandRegistry *state = d;
+     LinuxShell *s = state->shell;
+     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
+-    if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
++    if (wants_lock(state) && !state->lock_mgr && strcmp(iface, ext_session_lock_manager_v1_interface.name) == 0) {
++        state->lock_mgr = wl_registry_bind(reg, name, &ext_session_lock_manager_v1_interface, 1);
++    } else if (s->is_panel && !wants_lock(state) && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
+     } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
+         uint32_t bind_ver = ver < 4u ? ver : 4u;
+@@ -1378,6 +1550,10 @@
+     LinuxShell *s = ((WaylandRegistry *)d)->shell;
+     for (uint32_t i = 0; i < s->out_n; i++) {
+         if (s->wl_out[i] && s->out_name[i] == name) {
++            WaylandRegistry *reg = d;
++            // Exit rather than leave the lock UI on a missing display: the session stays locked
++            // and the session manager starts a new locker on a display that is still there.
++            if (reg->lock && reg->lock_output == s->wl_out[i]) { shell_die(s); return; }
+             output_left(s, i);
+             drop_output(s, i);
+             break;
+@@ -1439,7 +1615,11 @@
+     if (s->ti_mgr) { zwp_text_input_manager_v3_destroy(s->ti_mgr); s->ti_mgr = NULL; }
+ #endif
+     WaylandRegistry *reg = wayland_registry(s);
++    release_wl_touch(s);
+     destroy_layer(reg);
++    if (reg && reg->lock_surface) { ext_session_lock_surface_v1_destroy(reg->lock_surface); reg->lock_surface = NULL; }
++    // reg->lock is deliberately left to the disconnect below, which keeps the session locked.
++    if (reg && reg->lock_mgr) { ext_session_lock_manager_v1_destroy(reg->lock_mgr); reg->lock_mgr = NULL; }
+     if (reg && reg->manager) {
+         if (zwlr_layer_shell_v1_get_version(reg->manager) >= ZWLR_LAYER_SHELL_V1_DESTROY_SINCE_VERSION)
+             zwlr_layer_shell_v1_destroy(reg->manager);
+@@ -1490,9 +1670,12 @@
+     WaylandRegistry *reg = calloc(1, sizeof(*reg));
+     if (!reg) goto fail;
+     reg->shell = s;
++    if (has_staged_layer) reg->request = staged_layer;
+     if (wl_registry_add_listener(s->wl_reg, &reg_l, reg) < 0) { free(reg); goto fail; }
+     if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
+-    if (!s->wl_comp || (!reg->manager && !s->xdg_base)) goto fail;
++    if (!s->wl_comp || (!reg->manager && !reg->lock_mgr && !s->xdg_base)) goto fail;
++    // Never fall back to an ordinary window that only looks like a lock screen.
++    if (wants_lock(reg) && !reg->lock_mgr) goto fail;
+     int32_t sc = 1;
+     if (s->wl_comp_ver >= 3u) {
+         for (uint32_t i = 0; i < s->out_n; i++) if (s->out_scale[i] > sc) sc = s->out_scale[i];
+@@ -1509,7 +1692,9 @@
+         s->wl_buffer_scale = sc;
+     }
+     app_id_of(s->title, reg->app_id, sizeof(reg->app_id));
+-    if (reg->manager) {
++    if (wants_lock(reg)) {
++        if (!create_lock(s, reg)) goto fail;
++    } else if (reg->manager) {
+         reg->request = has_staged_layer ? staged_layer : (LayerRequest){
+             .layer = s->is_overlay ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_TOP,
+             .keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND,
+@@ -1526,9 +1711,9 @@
+     }
+ #endif
+     apply_empty_input_region(s);
+-    wl_surface_commit(s->wl_surf);
++    if (!wants_lock(reg)) wl_surface_commit(s->wl_surf);
+     for (int i = 0; i < 50 && !s->configured; i++) {
+-        if (wl_display_roundtrip(s->wl_dpy) < 0 || reg->closed) goto fail;
++        if (wl_display_roundtrip(s->wl_dpy) < 0 || reg->closed || reg->lock_refused) goto fail;
+     }
+     if (!s->configured) goto fail;
+     float es = effective_scale(s);
+@@ -1665,6 +1850,7 @@
+ 
+ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
+     WaylandRegistry *reg = wayland_registry(s);
++    if (reg && wants_lock(reg)) return 1; // a lock surface is always shown
+     if (!ui_shell_core_is_visible(&s->core)) {
+         if (reg) reg->remap_retry_ns = 0uLL;
+         // Let the last presentation finish before unmapping. Otherwise the
+diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
+--- a/linux/wayland_stubs.c	2026-12-30 10:42:05.000000000 -0500
++++ b/linux/wayland_stubs.c	2026-12-30 10:56:15.846730110 -0500
+@@ -13,4 +13,6 @@
+     (void)handle;
+     return 0;
+ }
++uint64_t blood_linux_session_locked(uint64_t handle) { (void)handle; return 0; }
++uint64_t blood_linux_session_unlock(uint64_t handle) { (void)handle; return 0; }
+ #endif
+diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
+--- a/linux/wgpu_linux.c	2026-12-30 10:42:05.000000000 -0500
++++ b/linux/wgpu_linux.c	2026-12-30 10:56:15.846730110 -0500
+@@ -2243,7 +2243,7 @@
+ #include FT_FREETYPE_H
+ #include <hb.h>
+ #include <hb-ft.h>
+-#include "hb_linux.h"
++#include "runs_linux.h"
+ 
+ #define MEASURE_PATH_CAP  1024u
+ #define MEASURE_FONT_CAP  64u
+@@ -2281,7 +2281,6 @@
+     FT_Library        ft;
+     hb_buffer_t      *buf;
+     MeasureFaceFile   sys_faces[UI_FACE_USER];
+-    MeasureFaceFile   fallback;
+     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
+     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
+     uint64_t          clock;
+@@ -2351,10 +2350,6 @@
+     ui_measure_fc_find("monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
+     ui_measure_fc_find("sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
+     ui_measure_fc_find("monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
+-    if (!ui_measure_fc_find("DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
+-        !ui_measure_fc_find("Noto Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback)) {
+-        g_measure.fallback = g_measure.sys_faces[0];
+-    }
+     if (!g_measure.sys_faces[0].set) {
+         g_measure.failed = true;
+         return false;
+@@ -2497,6 +2492,39 @@
+ }
+ #endif
+ 
++typedef struct {
++    MeasureSizedFont *f;
++    const uint8_t    *text;
++    uint32_t          len, px_q4;
++    double            w_px;
++} MeasureCtx;
++
++static bool ui_measure_font_at(void *ctx, int slot, UiRunFont *out) {
++    MeasureCtx *mx = ctx;
++    MeasureSizedFont *f = mx->f;
++    if (slot != UI_RUN_PRIMARY) {
++        const UiFallbackFile *file = ui_fallback_file(slot);
++        if (!file) return false;
++        MeasureFaceFile ff = { .face_ix = file->index, .set = true };
++        memcpy(ff.path, file->path, sizeof ff.path);
++        ff.path_hash = ui_measure_fnv1a((const uint8_t *)ff.path, strlen(ff.path));
++        f = ui_measure_get_sized_locked(&ff, mx->px_q4);
++    }
++    if (!f) return false;
++    *out = (UiRunFont){ .hb = f->hb, .ft = f->ft };
++    return true;
++}
++
++static void ui_measure_glyph(void *ctx, int slot, uint32_t gid, uint32_t cluster, float adv, float dx, float dy) {
++    (void)slot; (void)gid; (void)dx; (void)dy;
++    MeasureCtx *mx = ctx;
++    uint8_t ch = cluster < mx->len ? mx->text[cluster] : 0u;
++    if (ch == '\r' || ch == '\n') return;
++    hb_codepoint_t sg = 0;
++    if (ch == '\t') adv = hb_font_get_nominal_glyph(mx->f->hb, ' ', &sg) ? (float)hb_font_get_glyph_h_advance(mx->f->hb, sg) / 64.0f : 0.0f;
++    mx->w_px += (double)adv;
++}
++
+ // Single-pass non-rasterizing HarfBuzz width measurement: never calls ui_text_shape or
+ // ui_text_begin_frame, so it never writes to or wipes the live glyph atlas.
+ float ui_text_measure(
+@@ -2562,47 +2590,14 @@
+         if (!ff) ff = &g_measure.sys_faces[0];
+     }
+ 
+-    MeasureSizedFont *fb = ui_measure_get_sized_locked(&g_measure.fallback, px_q4);
+     MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4);
+     if (!f) {
+         pthread_mutex_unlock(&g_measure_mu);
+         return 0.0f;
+     }
+-    if (fb && (!fb->used || fb->px_q4 != px_q4 || fb->path_hash != g_measure.fallback.path_hash ||
+-               fb->face_ix != g_measure.fallback.face_ix || strcmp(fb->path, g_measure.fallback.path) != 0)) {
+-        fb = NULL;
+-    }
+-    if (fb == f) fb = NULL;
+-
+-    ui_hb_shape_utf8(f->hb, f->ft, g_measure.buf, text, (uint32_t)text_len);
+-    unsigned int count = 0;
+-    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
+-    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+-    double w_px = 0.0;
+-    for (unsigned int i = 0; i < count; i++) {
+-        uint32_t cl = info[i].cluster;
+-        uint8_t ch = cl < text_len ? text[cl] : 0u;
+-        if (ch == '\t' || ch == '\r' || ch == '\n') {
+-            if (ch == '\t') {
+-                hb_font_t *shb = f->hb;
+-                hb_codepoint_t sg = 0;
+-                if (!hb_font_get_nominal_glyph(shb, ' ', &sg) && fb && fb->used) {
+-                    shb = fb->hb;
+-                    if (!hb_font_get_nominal_glyph(shb, ' ', &sg)) sg = 0;
+-                }
+-                if (sg != 0) w_px += (double)hb_font_get_glyph_h_advance(shb, sg) / 64.0;
+-            }
+-            continue;
+-        }
+-        if (info[i].codepoint == 0u && fb && fb->used) {
+-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
+-            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                w_px += (double)fb->ft->glyph->advance.x / 64.0;
+-                continue;
+-            }
+-        }
+-        w_px += (double)pos[i].x_advance / 64.0;
+-    }
++    MeasureCtx mx = { .f = f, .text = text, .len = (uint32_t)text_len, .px_q4 = px_q4 };
++    ui_runs_shape(g_measure.buf, text, (uint32_t)text_len, face < 4u ? face : 0u, &mx, ui_measure_font_at, ui_measure_glyph);
++    double w_px = mx.w_px;
+     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
+     if (cacheable) {
+         ui_measure_width_store(
+diff -ruN a/package.blood b/package.blood
+--- a/package.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/package.blood	2026-12-30 10:56:15.846730110 -0500
+@@ -6,17 +6,16 @@
+     caps: []
+     test_caps: [.Env, .Fs, .Process, .Stdio]
+     deps: [
+-        Dep { name: "abi" },
+-        Dep { name: "color" },
+-        Dep { name: "gpu" },
+-        Dep { name: "motion" },
++        Dep { name: "abi", source: .Blood },
++        Dep { name: "color", source: .Blood },
++        Dep { name: "gpu", source: .Blood },
++        Dep { name: "motion", source: .Blood },
+         Dep { name: "ui.authority" },
+         Dep { name: "ui.doc" },
+         Dep { name: "ui.handoff" },
+         Dep { name: "ui.render_plan" },
+         Dep { name: "ui.tokens" },
+     ]
+-    test_deps: [Dep { name: "verify" }]
+     ffi: .Some { value: Ffi {
+         symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*", "blood_win_*", "blood_android_*"]
+         // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
+@@ -43,6 +42,7 @@
+                 "optional=harfbuzz",
+                 "optional=fontconfig",
+                 "optional=freetype",
++                "optional=fribidi",
+                 "optional=dbus-1",
+             ]
+             ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
+diff -ruN a/render_plan/package.blood b/render_plan/package.blood
+--- a/render_plan/package.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/render_plan/package.blood	2026-12-30 10:56:15.854730423 -0500
+@@ -2,5 +2,5 @@
+ Package {
+     name: "ui.render_plan"
+     caps: []
+-    deps: [Dep { name: "gpu" }]
++    deps: [Dep { name: "gpu", source: .Blood }]
+ }
+diff -ruN a/wayland.blood b/wayland.blood
+--- a/wayland.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/wayland.blood	2026-12-30 10:56:15.842729953 -0500
+@@ -3,7 +3,8 @@
+ 
+ /// Stacking order, from wallpaper to the topmost overlay.
+ @derive(Copy, Eq, Show)
+-pub enum WaylandLayer { Background, Bottom, Top, Overlay }
++/// `SessionLock` asks for an ext-session-lock surface instead: see `Window.session_locked`.
++pub enum WaylandLayer { Background, Bottom, Top, Overlay, SessionLock }
+ 
+ /// Only key-capable panels may take focus. OnDemand needs layer-shell v4;
+ /// older compositors receive None. Exclusive can take focus from other apps.
+@@ -44,6 +45,8 @@
+ pub extern service WaylandHost {
+     priv fn stage(request: [LayerRequest]) = "blood_linux_stage_layer"
+     priv fn active(handle: u64) -> u64 = "blood_linux_layer_active"
++    priv fn session_locked(handle: u64) -> u64 = "blood_linux_session_locked"
++    priv fn session_unlock(handle: u64) -> u64 = "blood_linux_session_unlock"
+ }
+ 
+ priv fn layer_request(mode: ui.SurfaceMode, options: ui.WaylandOptions) -> LayerRequest {
+@@ -52,6 +55,7 @@
+         .Some(.Bottom) => 1
+         .Some(.Top) => 2
+         .Some(.Overlay) => 3
++        .Some(.SessionLock) => 4
+         .None => if mode is .OverlayHud { 3 } else { 2 }
+     }
+     let anchors: u32 = 0
+@@ -88,6 +92,24 @@
+     ui.Window.open(w, h, title, theme, mode)
+ }
+ 
++/// `Window.open_layer` for callers holding only `ui.WindowHost`, such as `ui.app.Runner`.
++pub fn Window.open_placed(w: f32, h: f32, title: str, theme: ui.tokens.Theme, mode: ui.SurfaceMode, options: ui.WaylandOptions) -> ui.Window needs { ui.WindowHost } {
++    ui.WindowHost.stage_layer([layer_request(mode, options)])
++    defer ui.WindowHost.stage_layer([])
++    ui.Window.open(w, h, title, theme, mode)
++}
++
++/// True while the compositor confirms that the window `handle` holds the session lock.
++/// If the process ends without `session_unlock`, the session stays locked.
++pub fn session_locked(handle: u64) -> bool needs { ui.WaylandHost } {
++    handle != 0 && ui.WaylandHost.session_locked(handle) != 0
++}
++
++/// Unlocks the session. Call only after authentication succeeded.
++pub fn session_unlock(handle: u64) -> bool needs { ui.WaylandHost } {
++    handle != 0 && ui.WaylandHost.session_unlock(handle) != 0
++}
++
+ /// True only for a live Wayland window using the layer-shell role (including while hidden).
+ pub fn Window.uses_layer_shell(sh: ui.Window) -> bool needs { ui.WaylandHost } {
+     let handle = sh.core.host_handle()
