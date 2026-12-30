@@ -1,0 +1,254 @@
+/// The file manager's window.
+namespace files
+
+fn State.place_name(s: State) -> str {
+    if s.in_trash() { return s.ctx.t("files.trash") }
+    for p in s.places { if p.path == s.list.dir { return p.name.clone() } }
+    xdg.base(s.list.dir)
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    s.ctx.root(mut v, 0.0) { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                if !s.only_with {
+                    top(mut v, s)
+                    if s.find is .Some(what) { finder(mut v, s, what) }
+                    v.row("middle", ui.Box { h: .Fill }) { mut v =>
+                        if s.w > 640.0 {
+                            let all: Vec<folder.Place> = []
+                            for p in s.places { all.push(p.clone()) }
+                            all.push(folder.Place { name: s.ctx.t("files.trash"), icon: "trash", path: TRASH })
+                            folder.draw_places(mut v, "places", all, s.list.dir, SIDE, look, { d => Msg.Go(d.clone()) })
+                            v.describe_label(s.ctx.t("files.places"))
+                        }
+                        s.list.draw(mut v, "list", s.ctx.tr, look, s.pics, { move a => Msg.List(move a) })
+                    }
+                    if s.slow && s.work.asking is .None { progress(mut v, s) }
+                    status(mut v, s)
+                }
+            }
+            if s.menu is .Some((item, x, y)) { menu(mut v, s, item, x, y) }
+            if s.work.asking is .Some(q) { conflict(mut v, s, q) } else if !(s.dialog is .None) { dialog(mut v, s) }
+        }
+        if s.dialog is .None && s.work.asking is .None && s.menu is .None { shortcuts(mut v) }
+        if s.menu is .Some(_) || (s.dialog is .None && s.work.asking is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
+    }
+}
+
+fn shortcuts(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let alt = ui.Mods { opt: true }
+    v.key(.Char { ch: 'x' }, ctrl, .Do(.Cut))
+    v.key(.Char { ch: 'c' }, ctrl, .Do(.Copy))
+    v.key(.Char { ch: 'v' }, ctrl, .Do(.Paste))
+    v.key(.Char { ch: 'z' }, ctrl, .Do(.Undo))
+    v.key(.Char { ch: 'n' }, ctrl, .Do(.Window))
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true, shift: true }, .Do(.NewFolder))
+    v.key(.Char { ch: 'f' }, ctrl, .Find)
+    v.key(.Char { ch: 'l' }, ctrl, .Path)
+    v.key(.Char { ch: 'h' }, ctrl, .Hidden)
+    v.key(.Char { ch: 'w' }, ctrl, .Quit)
+    v.key(.Char { ch: 'q' }, ctrl, .Quit)
+    v.key(.Delete, none, .Do(.Trash))
+    v.key(.Delete, ui.Mods { shift: true }, .Do(.Erase))
+    v.key(.F { n: 2 }, none, .Do(.Rename))
+    v.key(.F { n: 5 }, none, .Refresh)
+    v.key(.F { n: 10 }, none, .More)
+    v.key(.Enter, alt, .Do(.Info))
+    v.key(.Left, alt, .Back)
+    v.key(.Right, alt, .Forward)
+    v.key(.Up, alt, .Up)
+}
+
+fn tool(mut v: ui.View<Msg>, s: State, name: str, symbol: str, move msg: Msg) {
+    kit.icon_button(mut v, name, s.ctx.t("files.$name"), symbol, .Md, .Ghost, s.ctx.look, move msg)
+}
+
+fn top(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 8.0) })
+    v.row("top", ui.Box { style: st, h: .Fixed { pt: TOP }, gap: 2.0, align: .Center }) { mut v =>
+        tool(mut v, s, "back", "back", .Back)
+        tool(mut v, s, "forward", "forward", .Forward)
+        tool(mut v, s, "up", "up", .Up)
+        v.spacer("a", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+        if s.path is .Some(p) {
+            kit.input(mut v, "path", s.ctx.t("files.path"), p, look, { move x => Msg.PathText(x) })
+            v.on_key(.Enter, ui.Mods {}, .PathGo)
+        } else if s.in_trash() {
+            v.text_box("crumbs", s.ctx.t("files.trash"), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+            v.describe_heading()
+        } else {
+            folder.draw_crumbs(mut v, "crumbs", s.list.dir, s.ctx.tr, look, s.home, if s.w > 860.0 { 4 } else if s.w > 640.0 { 3 } else { 1 }, { d => Msg.Go(d.clone()) })
+        }
+        v.spacer("b", if s.path is .Some(_) { .Fixed { pt: 4.0 } } else { .Fill }, .Fixed { pt: 1.0 })
+        if s.in_trash() { kit.button(mut v, "empty_trash", s.ctx.t("files.empty_trash"), .{ kind: .Secondary }, look, .Do(.Empty)) } else {
+            if s.path is .None { tool(mut v, s, "path", "edit", .Path) }
+            tool(mut v, s, "find", "search", .Find)
+        }
+        if s.list.grid { tool(mut v, s, "as_list", "list", .Grid) } else { tool(mut v, s, "as_grid", "grid", .Grid) }
+        tool(mut v, s, "more", "more", .More)
+        v.describe(if s.menu is .Some((item, _, _)) && !item { ui.EXPANDED } else { 0u8 }, "")
+    }
+}
+
+fn finder(mut v: ui.View<Msg>, s: State, what: str) {
+    let t = s.ctx.look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(8.0, 7.0) })
+    v.row("finder", ui.Box { style: st, h: .Fixed { pt: BAR }, gap: 6.0, align: .Center }) { mut v =>
+        kit.input(mut v, "what", s.ctx.tr.f("files.find_in", [("name", s.place_name())]), what, s.ctx.look, { move x => Msg.FindText(x) })
+        kit.icon_button(mut v, "close", s.ctx.t("common.close"), "close", .Md, .Ghost, s.ctx.look, .Shut)
+    }
+}
+
+/// `Copying 3 of 12: name`, with a bar and a button to stop.
+fn progress(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 6.0) })
+    v.row("progress", ui.Box { style: st, h: .Fixed { pt: BAR }, gap: 10.0, align: .Center }) { mut v =>
+        v.col("about", ui.Box { gap: 5.0, h: .Hug }) { mut v =>
+            if s.work.now is .Some(q) {
+                let key = match q.task { .Copy => "files.copying", .Move => "files.moving", .Erase => "files.erasing" }
+                v.text_box("what", s.ctx.tr.f(key, [("n", s.ctx.tr.number(s.work.count)), ("total", s.ctx.tr.number(s.work.total)), ("name", xdg.base(q.from).clone())]), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                v.describe_live_polite()
+            }
+            kit.progress_bar(mut v, "bar", s.share, 0.0, look)
+        }
+        kit.button(mut v, "stop", s.ctx.t("files.stop"), .{ kind: .Secondary }, look, .Stop)
+    }
+}
+
+fn status(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 6.0) })
+    let n = s.list.count()
+    let what = s.ctx.tr.n("files.items", s.list.items.len(), [])
+    let place = ""
+    if n > 0 {
+        let bytes: u64 = 0
+        for e in s.list.items { if e.picked { bytes += e.size } }
+        what = s.ctx.tr.n("files.picked", n, [])
+        if bytes > 0 { what = "$what · ${s.ctx.tr.size(bytes)}" }
+        // Where a found file is, or a trashed one was.
+        if n == 1 && s.list.cursor < s.list.items.len() {
+            let path = s.list.items[s.list.cursor].path
+            if s.in_trash() { for x in s.trashed { if x.file() == path { place = xdg.parent(x.origin).clone() } } } else if s.find is .Some(_) { place = xdg.parent(path).clone() }
+        }
+    }
+    if s.queue.len() > 0 { what = "${s.ctx.t("files.searching")} $what" }
+    let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    v.row("status", ui.Box { style: st, h: .Fixed { pt: STATUS }, gap: 16.0, align: .Center }) { mut v =>
+        v.text_box("what", what, .Fixed { pt: std.num.min<f32>(v.measure_text(what, small) + 6.0, s.w * 0.6) }, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.muted), font: small }))
+        v.text_box("place", if s.note != "" { s.note.clone() } else { place }, .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.text), font: small }))
+        v.describe_live_polite()
+    }
+}
+
+/// The menu for the selection, or for the folder.
+fn menu(mut v: ui.View<Msg>, s: State, item: bool, x: f32, y: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let items: Vec<(str, str, Do)> = []
+    if s.in_trash() {
+        if item { items.push(("restore", "undo", .Restore)); items.push(("erase", "trash", .Erase)) } else { items.push(("empty_trash", "trash", .Empty)) }
+        items.push(("all", "check", .All))
+    } else if item {
+        items.push(("open", "open", .Open)); items.push(("with", "apps", .With))
+        items.push(("cut", "cut", .Cut)); items.push(("copy", "copy", .Copy)); items.push(("paste", "paste", .Paste))
+        items.push(("rename", "edit", .Rename)); items.push(("to_trash", "trash", .Trash)); items.push(("info", "info", .Info))
+    } else {
+        items.push(("new_folder", "folder-plus", .NewFolder)); items.push(("new_file", "file", .NewFile))
+        items.push(("paste", "paste", .Paste)); items.push(("all", "check", .All)); items.push(("undo", "undo", .Undo))
+        items.push(("window", "plus", .Window)); items.push(("terminal", "terminal", .Terminal)); items.push(("info", "info", .Info))
+    }
+    let mw: f32 = 240.0
+    let mh = (items.len() + (if item || s.in_trash() { 0 } else { 1 })).to_f32() * 36.0 + 14.0
+    let left = std.num.clamp<f32>(if v.rtl() { x - mw } else { x }, 4.0, s.w - mw - 4.0)
+    // Insets follow the reading direction, so measure from the side text starts on.
+    let place = v.style(ui.Style { pad: ui.Insets { left: if v.rtl() { s.w - left - mw } else { left }, right: 0.0, top: std.num.clamp<f32>(y, 4.0, std.num.max<f32>(s.h - mh - 4.0, 4.0)), bottom: 0.0 } })
+    v.col("place", ui.Box { style: place, h: .Fill, w: .Fill }) { mut v =>
+        let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface), color: .Some(t.text), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(6.0) })
+        v.col("menu", ui.Box { style: card, w: .Fixed { pt: mw }, h: .Hug, gap: 2.0 }) { mut v =>
+            for (key, icon, what) in items { kit.labelled_icon_button(mut v, key, icon, s.ctx.t("files.$key"), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Do(what)) }
+            if !item && !s.in_trash() { kit.labelled_icon_button(mut v, "hidden", if s.list.hidden { "eye-off" } else { "eye" }, s.ctx.t(if s.list.hidden { "files.hide_hidden" } else { "files.show_hidden" }), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Hidden) }
+        }
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Send(.Shut), _ => .Pass } }
+}
+
+fn say(mut v: ui.View<Msg>, key: str, text: str) { v.text(key, text, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) })) }
+
+fn conflict(mut v: ui.View<Msg>, s: State, q: Step) {
+    let look = s.ctx.look
+    let name = xdg.base(q.from).clone()
+    kit.dialog(mut v, "ask", true, s.ctx.t("files.taken_title"), look, Msg.Stop, { mut v =>
+        say(mut v, "what", s.ctx.tr.f("files.taken_text", [("name", name.clone()), ("folder", xdg.base(q.dir).clone())]))
+        if s.work.steps.len() > 0 { kit.checkbox(mut v, "all", s.ctx.t("files.for_all"), if s.for_all { .Checked } else { .Unchecked }, .ForAll, look) }
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+            kit.button(mut v, "skip", s.ctx.t("files.skip"), .{ kind: .Secondary }, look, .Answer(.Skip))
+            kit.button(mut v, "both", s.ctx.t("files.both"), .{ kind: .Secondary }, look, .Answer(.Both))
+            kit.button(mut v, "replace", s.ctx.t("files.replace"), .{ kind: .Danger }, look, .Answer(.Replace))
+        }
+    })
+}
+
+/// The buttons at the end of a dialog.
+fn ends(mut v: ui.View<Msg>, s: State, yes: str, danger: bool) {
+    v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        kit.button(mut v, "cancel", s.ctx.t(if yes == "" { "common.close" } else { "common.cancel" }), .{ kind: .Secondary }, s.ctx.look, .Cancel)
+        if yes != "" { kit.button(mut v, "yes", s.ctx.t(yes), .{ kind: if danger { .Danger } else { .Primary } }, s.ctx.look, .Accept) }
+    }
+}
+
+fn dialog(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let title = s.ctx.t(match s.dialog { .Rename(_) => "files.rename", .NewFolder => "files.new_folder", .NewFile => "files.new_file", .Erase(_) => "files.erase_title", .Empty => "files.empty_trash", .With { .. } => "files.with", _ => "files.info" })
+    kit.dialog(mut v, "ask", true, title, look, Msg.Cancel, { mut v =>
+        match s.dialog {
+            .None => {}
+            .Rename(_) | .NewFolder | .NewFile => {
+                kit.input(mut v, "name", s.ctx.t("files.name"), s.name, look, { move x => Msg.Name(x) })
+                v.on_key(.Enter, ui.Mods {}, .Accept)
+                if s.wrong != "" { v.text("wrong", s.wrong, v.style(ui.Style { color: .Some(look.danger()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })); v.describe_live_polite() }
+                ends(mut v, s, if s.dialog is .Rename(_) { "files.rename" } else { "files.create" }, false)
+            }
+            .Erase(all) => {
+                let names: Vec<str> = []
+                for p in all { names.push(xdg.base(p).clone()) }
+                if s.in_trash() { names.clear(); for x in s.trashed { if all.contains(x.file()) { names.push(xdg.base(x.origin).clone()) } } }
+                say(mut v, "what", s.ctx.tr.f("files.erase_text", [("names", some_names(names))]))
+                ends(mut v, s, "files.erase", true)
+            }
+            .Empty => { say(mut v, "what", s.ctx.tr.n("files.empty_text", s.trashed.len(), [])); ends(mut v, s, "files.empty_trash", true) }
+            .With { path, kind: _, apps } => {
+                say(mut v, "what", s.ctx.tr.f("files.with_text", [("name", xdg.base(path).clone())]))
+                if apps.len() == 0 { say(mut v, "none", s.ctx.t("files.with_none")) }
+                v.scroll("apps", ui.Box { h: .Fixed { pt: std.num.min<f32>(apps.len().to_f32() * 36.0, std.num.max<f32>(s.h - 260.0, 80.0)) }, gap: 2.0 }) { mut v =>
+                    for i in 0..apps.len() { v.col_ix(i, ui.Box { h: .Hug }) { mut v => kit.labelled_icon_button(mut v, "app", "app", apps[i].name, kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Program(i)) } }
+                }
+                kit.checkbox(mut v, "always", s.ctx.t("files.with_always"), if s.always { .Checked } else { .Unchecked }, .Always, look)
+                ends(mut v, s, "", false)
+            }
+            .Info(f) => {
+                let size = "${s.ctx.tr.size(f.bytes)}${if f.files > 1 { " · ${s.ctx.tr.n("files.file_count", f.files, [])}" } else { "" }}${if f.queue.len() > 0 { "…" } else { "" }}"
+                for (key, what) in [("name", f.name.clone()), ("kind", f.kind.clone()), ("size", size), ("place", f.place.clone()), ("changed", f.when.clone()), ("mode", f.mode.clone())] {
+                    if what == "" { continue }
+                    v.row(key, ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+                        v.text_box("label", s.ctx.t("files.$key"), .Fixed { pt: 110.0 }, .Hug, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                        // Paths read from left to right in every language.
+                        v.text_box("value", if key == "place" || key == "mode" { "\u{2066}$what\u{2069}" } else { what }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                    }
+                }
+                ends(mut v, s, "", false)
+            }
+        }
+    })
+}

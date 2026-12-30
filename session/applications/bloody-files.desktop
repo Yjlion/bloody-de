@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[es]=Archivos
+Name[fr]=Fichiers
+Name[de]=Dateien
+Name[pt_BR]=Arquivos
+Name[ru]=Файлы
+Name[ar]=الملفات
+Name[he]=קבצים
+Name[zh_CN]=文件
+Name[ja]=ファイル
+Exec=bloody-files %F
+Icon=system-file-manager
+Categories=System;FileManager;
+Keywords=folder;directory;trash;
+MimeType=inode/directory;

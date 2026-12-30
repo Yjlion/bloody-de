@@ -144,6 +144,9 @@ int32_t bloody_ipc_child(const uint8_t *argv, size_t len) {
 }
 
 // The exit status of a child that has ended (255 for a signal), or -1 while it runs.
+// Asks a program started with `bloody_ipc_child` to end.
+void bloody_ipc_child_stop(int32_t fd) { (void)syscall(SYS_pidfd_send_signal, fd, SIGTERM, NULL, 0); }
+
 int32_t bloody_ipc_reap(int32_t fd) {
     siginfo_t i = { 0 };
     if (waitid(P_PIDFD, (id_t)fd, &i, WEXITED | WNOHANG) < 0) return 255;

@@ -5,7 +5,7 @@
 [bloody-de]
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
-needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit"]
+needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-files"]
 debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "foot"]
 arch_opt = ["orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth", "foot: terminal"]
 debian_suggest = ["bloody-de-greeter", "bluez"]
@@ -82,6 +82,11 @@ files = ["usr/bin/bloody-edit", "usr/share/applications/bloody-edit.desktop"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 debian_opt = ["cups-client"]
 arch_opt = ["cups: printing"]
+
+[bloody-de-files]
+about = "File manager for bloody-de"
+files = ["usr/bin/bloody-files", "usr/share/applications/bloody-files.desktop"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 
 [bloody-de-greeter]
 about = "Login screen of the bloody-de desktop, for greetd"

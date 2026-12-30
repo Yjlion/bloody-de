@@ -247,6 +247,93 @@ replace = "Reemplazar"
 keep = "Conservar"
 not_made = "No se ha podido crear la carpeta"
 bad_name = "Este nombre no se puede usar"
+title = "Archivos"
+trash = "Papelera"
+back = "Atrás"
+forward = "Adelante"
+path = "Escribir una ruta"
+find = "Buscar"
+find_in = "Buscar en {name}"
+searching = "Buscando…"
+more = "Más"
+with = "Abrir con"
+with_text = "Elige un programa para «{name}»."
+with_none = "No hay instalado ningún programa que abra archivos."
+with_always = "Usar siempre este programa para este tipo de archivos"
+cut = "Cortar"
+copy = "Copiar"
+paste = "Pegar"
+rename = "Cambiar nombre"
+to_trash = "Mover a la papelera"
+restore = "Restaurar"
+erase = "Eliminar definitivamente"
+erase_title = "¿Eliminar definitivamente?"
+erase_text = "Esto no se puede deshacer: {names}"
+empty_trash = "Vaciar la papelera"
+all = "Seleccionar todo"
+undo = "Deshacer"
+window = "Ventana nueva"
+terminal = "Abrir un terminal aquí"
+new_file = "Archivo nuevo"
+info = "Propiedades"
+kind = "Tipo"
+place = "Ubicación"
+mode = "Permisos"
+copying = "Copiando {n} de {total}: {name}"
+moving = "Moviendo {n} de {total}: {name}"
+erasing = "Eliminando {n} de {total}: {name}"
+stop = "Detener"
+taken = "Este nombre ya está en uso"
+taken_title = "Ya existe"
+taken_text = "«{name}» ya existe en «{folder}»."
+for_all = "Hacer lo mismo con los demás"
+skip = "Omitir"
+both = "Conservar ambos"
+no_such = "«{name}» no existe"
+in_trash = "Restáuralo antes de abrirlo"
+nothing_to_paste = "No hay archivos que pegar"
+failed = "No ha funcionado con: {names}"
+taken_back = "Deshecho"
+
+[files.cut_done]
+one = "Se moverá {n} elemento al pegar"
+many = "Se moverán {n} de elementos al pegar"
+other = "Se moverán {n} elementos al pegar"
+
+[files.copied]
+one = "{n} elemento copiado"
+many = "{n} de elementos copiados"
+other = "{n} elementos copiados"
+
+[files.trashed]
+one = "{n} elemento movido a la papelera"
+many = "{n} de elementos movidos a la papelera"
+other = "{n} elementos movidos a la papelera"
+
+[files.restored]
+one = "{n} elemento restaurado"
+many = "{n} de elementos restaurados"
+other = "{n} elementos restaurados"
+
+[files.items]
+one = "{n} elemento"
+many = "{n} de elementos"
+other = "{n} elementos"
+
+[files.picked]
+one = "{n} seleccionado"
+many = "{n} de seleccionados"
+other = "{n} seleccionados"
+
+[files.file_count]
+one = "{n} archivo"
+many = "{n} de archivos"
+other = "{n} archivos"
+
+[files.empty_text]
+one = "Se eliminará definitivamente {n} elemento. Esto no se puede deshacer."
+many = "Se eliminarán definitivamente {n} de elementos. Esto no se puede deshacer."
+other = "Se eliminarán definitivamente {n} elementos. Esto no se puede deshacer."
 
 [edit]
 title = "Editor de texto"

@@ -43,6 +43,8 @@ pub struct Listing {
     priv typed_ns: i64 = 0
 }
 
+pub fn Listing.new() -> Listing { Listing {} }
+
 pub fn join(dir: str, name: str) -> str { if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" } }
 
 /// Compares names the way people count: `file 9` comes before `file 10`.
@@ -203,15 +205,24 @@ pub fn Listing.next_picture(mut l: Listing) -> Option<str> {
     let (from, to) = l.in_view()
     for i in from..to {
         let e = l.items[i]
-        if !e.kind.starts_with("image/") || e.size == 0 || e.size > 30000000 { continue }
+        if !l.untried(e) { continue }
         let mark = "${e.path}|${e.modified.ns}"
-        if l.tried.contains(mark) { continue }
         let path = e.path.clone()
         l.tried.insert(mark, true)
         return .Some(path)
     }
     .None
 }
+
+/// Whether `next_picture` has one to offer.
+pub fn Listing.awaits_pictures(l: Listing) -> bool {
+    if !l.grid { return false }
+    let (from, to) = l.in_view()
+    for i in from..to { if l.untried(l.items[i]) { return true } }
+    false
+}
+
+fn Listing.untried(l: Listing, e: Entry) -> bool { e.kind.starts_with("image/") && e.size > 0 && e.size <= 30000000 && !l.tried.contains("${e.path}|${e.modified.ns}") }
 
 /// Picks the entry with this name.
 pub fn Listing.pick_name(mut l: Listing, name: str) { for i in 0..l.items.len() { if l.items[i].name == name { l.pick(i); return } } }

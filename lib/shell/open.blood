@@ -13,7 +13,7 @@ pub fn symbol_for(kind: str) -> str {
 /// Opens a file, folder or desktop entry. Returns false if no program knows what to do with it.
 pub fn open_path(path: str, lang: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if is_dir(path) { return start(["bloody-files", path.clone()]) }
-    if path.ends_with(".desktop") {
+    if path.ends_with(".desktop") && trusted(path) {
         let text = std.sys.Fs.read_text(path) catch { _ => return false }
         let Some(a) = xdg.parse_app(xdg.base(path), path, text, lang) else { return false }
         a.launch([]) catch { _ => return false }
@@ -24,6 +24,16 @@ pub fn open_path(path: str, lang: str) -> bool needs { std.sys.Env, std.sys.Fs, 
     if apps.len() == 0 { return false }
     apps[0].launch([path.clone()]) catch { _ => return false }
     true
+}
+
+/// A starter runs a program, so one that was downloaded or received must first be made executable.
+/// Those in the folders for installed programs need no such mark.
+fn trusted(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { _ => return false }
+    let st = std.sys.Fs.stat(real) catch { _ => return false }
+    if st.mode & 0o111 != 0 { return true }
+    for d in xdg.data_dirs() { if real.starts_with("$d/applications/") { return true } }
+    false
 }
 
 pub fn start(argv: [str]) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {

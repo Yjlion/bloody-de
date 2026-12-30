@@ -125,6 +125,56 @@ C
     keys +125 16 -125 w100; kill $p 2>/dev/null
 }
 
-for app in ${APPS:-calc view edit}; do $app; done
+files() {
+    dir=$HOME/work; mkdir -p "$dir/Photos" "$dir/Music/old" "$HOME/Documents"
+    printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    for i in 1 2 9 10; do echo "chapter $i" > "$dir/chapter $i.txt"; done
+    echo '#!/bin/sh' > "$dir/Music/old/find me.sh"; echo deep > "$dir/Photos/note.txt"; : > "$dir/.hidden"
+    $PROBE photo "$dir/Photos/sea.jpg" 800 600; $PROBE photo "$dir/Photos/town.jpg" 600 800
+    if [ -n "${LOOK:-}" ]; then
+        "$BIN/bloody-files" "$dir" & p=$!; sleep 1.5; keys 108 w200; $PROBE pointer 1280x720 r700,430 w300; shot files-menu; kill $p; wait $p 2>/dev/null
+        printf '[files]\ngrid = true\n' >> "$settings"; "$BIN/bloody-files" "$dir/Photos" & p=$!; sleep 2; keys 102 w100 +56 28 -56 w600; shot files-info; kill $p; return
+    fi
+    "$BIN/bloody-files" "$dir" & p=$!; sleep 1.5; shot files; tree bloody-files; has bloody-files "6 items"; has bloody-files "chapter 9.txt, 10 bytes"
+    # New folder, renaming, and a change made by another program.
+    keys +29 +42 49 -42 -29 w400; $PROBE type 'X'; keys 28 w500; [ -d "$dir/New folderX" ] || fail "no new folder"
+    keys 60 w400 +29 30 -29 w100; $PROBE type 'Zeta'; keys w100 28 w500; [ -d "$dir/Zeta" ] || fail "renaming"
+    echo late > "$dir/arrived.txt"; sleep 0.8; has bloody-files "arrived.txt, 5 bytes"
+    # Copy two files into the new folder with the keyboard, then again to get the question.
+    $PROBE type 'chapter 1'; keys w100 +42 108 -42 w200; has bloody-files "2 selected"; keys +29 46 -29 w300; has bloody-files "2 items copied"; sleep 1.1
+    $PROBE type 'zeta'; keys w100 28 w500 +29 47 -29 w900; ls "$dir/Zeta" > "$out/files-copied.txt"
+    [ "$(cat "$dir/Zeta/chapter 1.txt" "$dir/Zeta/chapter 2.txt")" = "$(printf 'chapter 1\nchapter 2')" ] || fail "copying: $(cat "$out/files-copied.txt")"
+    echo changed > "$dir/Zeta/chapter 1.txt"; keys +29 47 -29 w600; has bloody-files "Already there"; tree bloody-files; shot files-conflict
+    keys 15 w100 28 w700 28 w700; [ "$(cat "$dir/Zeta/chapter 1.txt" "$dir/Zeta/chapter 1 (2).txt")" = "$(printf 'changed\nchapter 1')" ] && [ ! -e "$dir/Zeta/chapter 2 (2).txt" ] || fail "keeping both, then skipping: $(ls "$dir/Zeta")"
+    # Cut and paste moves; undo takes it back.
+    $PROBE type 'chapter 2'; keys w100 +29 45 -29 w200 14 w400 +29 47 -29 w600; has bloody-files "Already there"; keys 15 w100 15 w100 28 w700
+    [ ! -e "$dir/Zeta/chapter 2.txt" ] && [ -e "$dir/chapter 2.txt" ] || fail "moving"
+    # Replacing a folder keeps what only the old one has.
+    mkdir -p "$dir/Zeta/Music/old"; echo mine > "$dir/Zeta/Music/old/mine.txt"; sleep 1.1
+    $PROBE type 'music'; keys w100 +29 46 -29 w200; sleep 1; $PROBE type 'zeta'; keys w100 28 w500 +29 47 -29 w600; has bloody-files "Already there"; keys 15 w100 15 w100 28 w800
+    [ -e "$dir/Zeta/Music/old/mine.txt" ] && [ -e "$dir/Zeta/Music/old/find me.sh" ] && [ -e "$dir/Music/old/find me.sh" ] || fail "merging: $(find "$dir/Zeta" "$dir/Music")"
+    rm -r "$dir/Zeta/Music"; keys 14 w500; sleep 0.6
+    # Trash and back.
+    $PROBE type 'chapter 10'; sleep 1.2; keys 111 w600; has bloody-files "1 item moved to the trash"; [ ! -e "$dir/chapter 10.txt" ] || fail "trash"
+    keys +29 44 -29 w600; [ -e "$dir/chapter 10.txt" ] || fail "undo of the trash"
+    $PROBE type 'chapter 10'; keys w100 111 w600; $PROBE pointer 1280x720 260,"$(python3 tests/a11y.py bloody-files --where 170 40 Trash | cut -d, -f2)" w600; has bloody-files "chapter 10.txt, 11 bytes"; shot files-trash; tree bloody-files
+    keys 102 w200; $PROBE pointer 1280x720 r600,150 w400; has bloody-files "Put back"; keys 1 w200 +42 111 -42 w400; has bloody-files "Delete for good?"; keys 15 w100 28 w600
+    [ -z "$(ls "$XDG_DATA_HOME/Trash/files")" ] && [ -z "$(ls "$XDG_DATA_HOME/Trash/info")" ] || fail "deleting for good"
+    # Searching below the folder, and opening with a program.
+    keys +56 105 -56 w500 +29 33 -29 w300; $PROBE type 'FIND'; sleep 0.8; has bloody-files "find me.sh, 10 bytes"; has bloody-files "1 item"; keys 1 w400
+    mkdir -p "$XDG_DATA_HOME/applications" "$HOME/bin"; printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/opened"\n' "$HOME" > "$HOME/bin/tester"; chmod +x "$HOME/bin/tester"
+    printf '[Desktop Entry]\nType=Application\nName=Tester\nExec=%s/bin/tester %%f\nMimeType=text/plain;\n' "$HOME" > "$XDG_DATA_HOME/applications/tester.desktop"
+    $PROBE type 'arrived'; keys w100 28 w700; [ "$(cat "$HOME/opened" 2>/dev/null)" = "$dir/arrived.txt" ] || fail "opening a file"
+    # A starter somebody downloaded is no program until it may be executed.
+    printf '[Desktop Entry]\nType=Application\nName=Evil\nExec=touch %s/evil\n' "$HOME" > "$dir/evil.desktop"; sleep 0.6; $PROBE type 'evil'; keys w100 28 w600; [ ! -e "$HOME/evil" ] || fail "an untrusted starter ran"
+    keys 1 w300
+    # The path field, hidden files and properties.
+    keys +29 38 -29 w300 +29 30 -29; $PROBE type '~/work/Photos'; keys w100 28 w600; has bloody-files "sea.jpg"; $PROBE type sea; keys w100 +56 28 -56 w600; has bloody-files "Permissions"; has bloody-files "image/jpeg"; shot files-info; keys 1 w300
+    keys 14 w500 +29 35 -29 w400; has bloody-files ".hidden, 0 bytes"; grep -q "show_hidden = true" "$settings" || fail "showing hidden files was not kept"
+    kill $p; wait $p 2>/dev/null
+    "$BIN/bloody-files" --choose-program "$dir/arrived.txt" & p=$!; sleep 1.5; has bloody-files Tester; tree bloody-files; shot files-with; kill $p
+}
+
+for app in ${APPS:-calc view edit files}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

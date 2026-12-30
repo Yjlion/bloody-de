@@ -10,6 +10,7 @@ pub extern service Sock {
     fn uid() -> u32 = "bloody_ipc_uid"
     priv fn spawn(argv: [u8]) -> i32 = "bloody_ipc_spawn"
     priv fn child(argv: [u8]) -> i32 = "bloody_ipc_child"
+    priv fn child_stop(fd: i32) = "bloody_ipc_child_stop"
     priv fn reap(fd: i32) -> i32 = "bloody_ipc_reap"
     priv fn poll(fds: [i32], mut ready: [u8], timeout_ms: i32) = "bloody_ipc_poll"
     priv fn exec(argv: [u8]) -> i32 = "bloody_ipc_exec"
@@ -109,6 +110,9 @@ pub struct Child { pub fd: i32 = -1 }
 
 /// Starts a program. Its `fd` becomes readable when it ends.
 pub fn Child.start(argv: [str]) -> Child needs { Sock } { Child { fd: Sock.child(words(argv)) } }
+
+/// Asks the program to end. `ended` still has to be called.
+pub fn Child.stop(c: Child) needs { Sock } { if c.fd >= 0 { Sock.child_stop(c.fd) } }
 
 /// The exit status once it has ended, 255 if a signal ended it or it never started.
 pub fn Child.ended(mut c: Child) -> Option<i32> needs { Sock } {

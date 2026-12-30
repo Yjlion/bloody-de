@@ -1,0 +1,189 @@
+/// Copying, moving and deleting, one entry after the other, in helper programs so that the window never waits.
+namespace files
+
+@derive(Copy, Eq)
+pub enum Task { Copy, Move, Erase }
+
+@derive(Copy, Eq)
+pub enum Choice { Replace, Both, Skip }
+
+struct Step { task: Task, from: str, dir: str = "", choice: Option<Choice> = .None }
+
+@derive(Copy, Eq)
+enum Phase { Copy, Merge, Remove }
+
+struct Work {
+    steps: Vec<Step> = []
+    /// Steps already taken, of all in this batch.
+    count: u64 = 0
+    total: u64 = 0
+    child: ipc.Child
+    now: Option<Step> = .None
+    phase: Phase = .Copy
+    /// Where the copy grows, and what it will be called.
+    part: str = ""
+    to: str = ""
+    size: u64 = 0
+    /// Something with the same name is there: waits for an answer.
+    asking: Option<Step> = .None
+    /// Used for the rest of the batch.
+    always: Option<Choice> = .None
+    failed: Vec<str> = []
+    /// Moves that were made, for taking them back.
+    moved: Vec<(str, str)> = []
+    /// What appeared, to be selected afterwards.
+    made: Vec<str> = []
+}
+
+fn Work.busy(w: Work) -> bool { w.now is .Some(_) || w.steps.len() > 0 || w.asking is .Some(_) }
+
+fn Work.add(mut w: Work, task: Task, from: [str], dir: str) {
+    if !w.busy() { w.count = 0; w.total = 0; w.always = .None; w.failed.clear(); w.moved.clear(); w.made.clear() }
+    for f in from { w.steps.push(Step { task, from: f.clone(), dir: dir.clone() }); w.total += 1 }
+}
+
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return .None }
+    .Some(st.kind)
+}
+
+/// The first free name in `dir`.
+fn free_name(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let n: u64 = 1
+    loop {
+        let path = folder.join(dir, xdg.numbered(name, n))
+        if !xdg.exists(path) || n > 9999 { return path }
+        n += 1
+    }
+}
+
+fn Work.miss(mut w: Work, path: str) { w.failed.push(xdg.base(path).clone()) }
+
+/// Goes on until a helper runs, a question is open, or everything is done.
+fn Work.advance(mut w: Work) needs { ipc.Sock, std.sys.Fs } {
+    while w.now is .None && w.asking is .None && w.steps.len() > 0 {
+        let s = w.steps.remove(0) catch { _ => return }
+        w.count += 1
+        w.begin(move s)
+    }
+}
+
+fn Work.begin(mut w: Work, move s: Step) needs { ipc.Sock, std.sys.Fs } {
+    let from = s.from.clone()
+    if s.task == .Erase { w.phase = .Remove; w.child = ipc.Child.start(["rm", "-rf", "--", from]); w.now = .Some(move s); return }
+    let Some(kind) = kind_of(from) else { w.miss(from); return }
+    let dir = s.dir.clone()
+    // A folder cannot go into itself.
+    if kind is .Dir && (dir == from || dir.starts_with("$from/")) { w.miss(from); return }
+    let home = xdg.parent(from) == dir
+    if home && s.task == .Move { return }
+    let to = folder.join(dir, xdg.base(from))
+    let there = kind_of(to)
+    let merge = false
+    if there is .Some(old) {
+        let what: Option<Choice> = if home { .Some(.Both) } else if s.choice is .Some(c) { .Some(c) } else { w.always }
+        let both_dirs = kind is .Dir && old is .Dir
+        match what {
+            .None => { w.asking = .Some(move s); return }
+            .Some(.Skip) => return
+            .Some(.Both) => to = free_name(dir, xdg.base(from))
+            // Folders are merged; a file never takes the place of a folder, nor the other way round.
+            .Some(.Replace) => if both_dirs { merge = true } else if kind is .Dir || old is .Dir { w.miss(from); return }
+        }
+    }
+    w.to = to.clone()
+    if s.task == .Move && !merge {
+        let quick: bool = try { std.sys.Fs.rename(from, to)?; true } catch { _ => false }
+        if quick { w.moved.push((from, to.clone())); w.made.push(to); return }
+    }
+    let st = std.sys.Fs.stat(from) catch { _ => { w.miss(from); return } }
+    w.size = if st.kind is .File { st.len } else { 0 }
+    w.phase = if merge { .Merge } else { .Copy }
+    // The copy gets its name once it is complete.
+    w.part = if merge { to } else { free_name(dir, ".${xdg.base(from)}.part") }
+    w.child = ipc.Child.start(["cp", "-a", "-T", "--", from, w.part.clone()])
+    w.now = .Some(move s)
+}
+
+/// The helper ended.
+fn Work.ended(mut w: Work, code: i32) needs { ipc.Sock, std.sys.Fs } {
+    let Some(s) = std.mem.replace(mut w.now, .None) else { return }
+    let from = s.from.clone()
+    if code != 0 {
+        w.miss(from)
+        if w.phase == .Copy { w.clear(w.part.clone()) }
+        w.advance()
+        return
+    }
+    if w.phase == .Copy {
+        let named: bool = try { std.sys.Fs.rename(w.part, w.to)?; true } catch { _ => false }
+        if !named { w.miss(from); w.clear(w.part.clone()); w.advance(); return }
+    }
+    if w.phase != .Remove {
+        w.made.push(w.to.clone())
+        if s.task == .Move {
+            w.phase = .Remove
+            w.child = ipc.Child.start(["rm", "-rf", "--", from])
+            w.now = .Some(move s)
+            return
+        }
+    }
+    w.advance()
+}
+
+fn Work.clear(mut w: Work, part: str) needs { std.sys.Fs } {
+    if kind_of(part) is .Some(k) { if k is .Dir { std.sys.Fs.remove_tree(part) catch { _ => {} } } else { std.sys.Fs.remove(part) catch { _ => {} } } }
+}
+
+fn Work.answer(mut w: Work, c: Choice, all: bool) needs { ipc.Sock, std.sys.Fs } {
+    let Some(q) = std.mem.replace(mut w.asking, .None) else { return }
+    if all { w.always = .Some(c) }
+    let s = move q
+    s.choice = .Some(c)
+    w.begin(move s)
+    w.advance()
+}
+
+/// Stops the helper and forgets the rest. What was half copied goes away when the helper has ended.
+fn Work.cancel(mut w: Work) needs { ipc.Sock } {
+    w.steps.clear()
+    w.asking = .None
+    w.child.stop()
+}
+
+/// How far the batch is, from 0 to 1.
+fn Work.share(w: Work) -> f32 needs { std.sys.Fs } {
+    if w.total == 0 { return 0.0 }
+    let part: f32 = 0.0
+    if w.now is .Some(_) && w.size > 0 && w.phase == .Copy {
+        let st = std.sys.Fs.stat(w.part) catch { _ => return (w.count - 1).to_f32() / w.total.to_f32() }
+        part = std.num.min<f32>(st.len.to_f32() / w.size.to_f32(), 1.0)
+    }
+    (w.count.to_f32() - 1.0 + part) / w.total.to_f32()
+}
+
+// Copies run in helper programs, which `tests/apps.sh` covers; moves on one disk need none.
+test "moving and conflicts" {
+    provide { ipc.Sock, std.sys.MemFs } {
+        for n in ["a/x.txt", "a/y.txt", "a/z.txt", "a/in/deep.txt", "b/x.txt", "b/y.txt", "b/z.txt"] { xdg.write_text("/bloody-test/$n", n)? }
+        let a = "/bloody-test/a"
+        let b = "/bloody-test/b"
+        let w = Work { child: ipc.Child {} }
+        w.add(.Move, ["$a/x.txt", "$a/y.txt", "$a/z.txt", "$a/in"], b)
+        w.advance()
+        assert w.asking is .Some(_) && w.busy() && !xdg.exists("$b/in") && w.count == 1
+        w.answer(.Both, false)
+        assert std.sys.Fs.read_text("$b/x (2).txt")? == "a/x.txt" && std.sys.Fs.read_text("$b/x.txt")? == "b/x.txt" && w.asking is .Some(_)
+        w.answer(.Skip, false)
+        assert xdg.exists("$a/y.txt") && w.asking is .Some(_)
+        w.answer(.Replace, true)
+        assert std.sys.Fs.read_text("$b/z.txt")? == "a/z.txt" && !xdg.exists("$a/z.txt") && xdg.exists("$b/in/deep.txt")
+        assert !w.busy() && w.failed.len() == 0 && w.moved.len() == 3 && w.count == 4
+        // Into itself, onto the same place, a file over a folder, and something that is gone.
+        w.add(.Move, [b.clone()], "$b/in"); w.advance(); assert w.failed.len() == 1 && xdg.exists("$b/x.txt")
+        w.add(.Move, ["$b/x.txt"], b); w.advance(); assert w.failed.len() == 0 && xdg.exists("$b/x.txt")
+        xdg.write_text("$a/in", "file")?
+        w.add(.Move, ["$a/in", "$a/none"], b); w.always = .Some(.Replace); w.advance()
+        assert w.failed.len() == 2 && xdg.exists("$b/in/deep.txt") && xdg.exists("$a/in")
+    }
+}

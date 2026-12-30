@@ -247,6 +247,93 @@ replace = "Remplacer"
 keep = "Conserver"
 not_made = "Impossible de créer le dossier"
 bad_name = "Ce nom ne peut pas être utilisé"
+title = "Fichiers"
+trash = "Corbeille"
+back = "Précédent"
+forward = "Suivant"
+path = "Saisir un chemin"
+find = "Rechercher"
+find_in = "Rechercher dans {name}"
+searching = "Recherche…"
+more = "Plus"
+with = "Ouvrir avec"
+with_text = "Choisissez un programme pour « {name} »."
+with_none = "Aucun programme installé n’ouvre de fichiers."
+with_always = "Toujours utiliser ce programme pour ce type de fichiers"
+cut = "Couper"
+copy = "Copier"
+paste = "Coller"
+rename = "Renommer"
+to_trash = "Mettre à la corbeille"
+restore = "Restaurer"
+erase = "Supprimer définitivement"
+erase_title = "Supprimer définitivement ?"
+erase_text = "Cette action est irréversible : {names}"
+empty_trash = "Vider la corbeille"
+all = "Tout sélectionner"
+undo = "Annuler l’action"
+window = "Nouvelle fenêtre"
+terminal = "Ouvrir un terminal ici"
+new_file = "Nouveau fichier"
+info = "Propriétés"
+kind = "Type"
+place = "Emplacement"
+mode = "Permissions"
+copying = "Copie {n} sur {total} : {name}"
+moving = "Déplacement {n} sur {total} : {name}"
+erasing = "Suppression {n} sur {total} : {name}"
+stop = "Arrêter"
+taken = "Ce nom est déjà utilisé"
+taken_title = "Existe déjà"
+taken_text = "« {name} » existe déjà dans « {folder} »."
+for_all = "Faire de même pour les autres"
+skip = "Ignorer"
+both = "Garder les deux"
+no_such = "« {name} » n’existe pas"
+in_trash = "Restaurez-le avant de l’ouvrir"
+nothing_to_paste = "Aucun fichier à coller"
+failed = "Cela n’a pas fonctionné pour : {names}"
+taken_back = "Action annulée"
+
+[files.cut_done]
+one = "{n} élément sera déplacé lors du collage"
+many = "{n} d’éléments seront déplacés lors du collage"
+other = "{n} éléments seront déplacés lors du collage"
+
+[files.copied]
+one = "{n} élément copié"
+many = "{n} d’éléments copiés"
+other = "{n} éléments copiés"
+
+[files.trashed]
+one = "{n} élément mis à la corbeille"
+many = "{n} d’éléments mis à la corbeille"
+other = "{n} éléments mis à la corbeille"
+
+[files.restored]
+one = "{n} élément restauré"
+many = "{n} d’éléments restaurés"
+other = "{n} éléments restaurés"
+
+[files.items]
+one = "{n} élément"
+many = "{n} d’éléments"
+other = "{n} éléments"
+
+[files.picked]
+one = "{n} sélectionné"
+many = "{n} de sélectionnés"
+other = "{n} sélectionnés"
+
+[files.file_count]
+one = "{n} fichier"
+many = "{n} de fichiers"
+other = "{n} fichiers"
+
+[files.empty_text]
+one = "{n} élément sera supprimé définitivement. Cette action est irréversible."
+many = "{n} d’éléments seront supprimés définitivement. Cette action est irréversible."
+other = "{n} éléments seront supprimés définitivement. Cette action est irréversible."
 
 [edit]
 title = "Éditeur de texte"

@@ -246,6 +246,85 @@ replace = "Ersetzen"
 keep = "Behalten"
 not_made = "Der Ordner konnte nicht angelegt werden"
 bad_name = "Dieser Name ist nicht möglich"
+title = "Dateien"
+trash = "Papierkorb"
+back = "Zurück"
+forward = "Vor"
+path = "Pfad eingeben"
+find = "Suchen"
+find_in = "In {name} suchen"
+searching = "Suche läuft…"
+more = "Mehr"
+with = "Öffnen mit"
+with_text = "Wähle ein Programm für „{name}“."
+with_none = "Es ist kein Programm installiert, das Dateien öffnet."
+with_always = "Dieses Programm immer für diese Art von Dateien verwenden"
+cut = "Ausschneiden"
+copy = "Kopieren"
+paste = "Einfügen"
+rename = "Umbenennen"
+to_trash = "In den Papierkorb"
+restore = "Wiederherstellen"
+erase = "Endgültig löschen"
+erase_title = "Endgültig löschen?"
+erase_text = "Das lässt sich nicht rückgängig machen: {names}"
+empty_trash = "Papierkorb leeren"
+all = "Alles auswählen"
+undo = "Rückgängig"
+window = "Neues Fenster"
+terminal = "Terminal hier öffnen"
+new_file = "Neue Datei"
+info = "Eigenschaften"
+kind = "Art"
+place = "Ort"
+mode = "Zugriffsrechte"
+copying = "{n} von {total} wird kopiert: {name}"
+moving = "{n} von {total} wird verschoben: {name}"
+erasing = "{n} von {total} wird gelöscht: {name}"
+stop = "Anhalten"
+taken = "Dieser Name wird schon verwendet"
+taken_title = "Schon vorhanden"
+taken_text = "„{name}“ gibt es in „{folder}“ schon."
+for_all = "Für die übrigen genauso"
+skip = "Überspringen"
+both = "Beide behalten"
+no_such = "„{name}“ gibt es nicht"
+in_trash = "Vor dem Öffnen wiederherstellen"
+nothing_to_paste = "Es gibt keine Dateien zum Einfügen"
+failed = "Das ging nicht bei: {names}"
+taken_back = "Rückgängig gemacht"
+
+[files.cut_done]
+one = "{n} Objekt wird beim Einfügen verschoben"
+other = "{n} Objekte werden beim Einfügen verschoben"
+
+[files.copied]
+one = "{n} Objekt kopiert"
+other = "{n} Objekte kopiert"
+
+[files.trashed]
+one = "{n} Objekt in den Papierkorb verschoben"
+other = "{n} Objekte in den Papierkorb verschoben"
+
+[files.restored]
+one = "{n} Objekt wiederhergestellt"
+other = "{n} Objekte wiederhergestellt"
+
+[files.items]
+one = "{n} Objekt"
+other = "{n} Objekte"
+
+[files.picked]
+one = "{n} ausgewählt"
+other = "{n} ausgewählt"
+
+[files.file_count]
+one = "{n} Datei"
+other = "{n} Dateien"
+
+[files.empty_text]
+one = "{n} Objekt wird endgültig gelöscht. Das lässt sich nicht rückgängig machen."
+other = "{n} Objekte werden endgültig gelöscht. Das lässt sich nicht rückgängig machen."
 
 [edit]
 title = "Texteditor"

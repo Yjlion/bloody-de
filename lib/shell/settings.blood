@@ -29,6 +29,7 @@ pub struct Settings {
     pub lock_on_sleep: bool = true
     pub screen_reader: bool = false
     pub show_hidden: bool = false
+    pub files_grid: bool = false
     pub calc_scientific: bool = false
     pub edit_wrap: bool = true
     pub edit_numbers: bool = true
@@ -109,6 +110,7 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     if t.get_bool("screen_reader") is .Some(v) { s.screen_reader = v }
     t = table(doc, "files")
     if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
+    if t.get_bool("grid") is .Some(v) { s.files_grid = v }
     t = table(doc, "calculator")
     if t.get_bool("scientific") is .Some(v) { s.calc_scientific = v }
     t = table(doc, "editor")

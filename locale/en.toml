@@ -247,6 +247,85 @@ replace = "Replace"
 keep = "Keep"
 not_made = "The folder could not be created"
 bad_name = "This name cannot be used"
+title = "Files"
+trash = "Trash"
+back = "Back"
+forward = "Forward"
+path = "Type a path"
+find = "Search"
+find_in = "Search in {name}"
+searching = "Searching…"
+more = "More"
+with = "Open with"
+with_text = "Choose a program for “{name}”."
+with_none = "No program that opens files is installed."
+with_always = "Always use this program for files of this kind"
+cut = "Cut"
+copy = "Copy"
+paste = "Paste"
+rename = "Rename"
+to_trash = "Move to trash"
+restore = "Put back"
+erase = "Delete for good"
+erase_title = "Delete for good?"
+erase_text = "This cannot be taken back: {names}"
+empty_trash = "Empty trash"
+all = "Select all"
+undo = "Undo"
+window = "New window"
+terminal = "Open a terminal here"
+new_file = "New file"
+info = "Properties"
+kind = "Kind"
+place = "Location"
+mode = "Permissions"
+copying = "Copying {n} of {total}: {name}"
+moving = "Moving {n} of {total}: {name}"
+erasing = "Deleting {n} of {total}: {name}"
+stop = "Stop"
+taken = "This name is already in use"
+taken_title = "Already there"
+taken_text = "“{name}” already exists in “{folder}”."
+for_all = "Do the same for the others"
+skip = "Skip"
+both = "Keep both"
+no_such = "“{name}” does not exist"
+in_trash = "Put it back before opening it"
+nothing_to_paste = "There are no files to paste"
+failed = "This did not work for: {names}"
+taken_back = "Undone"
+
+[files.cut_done]
+one = "{n} item will be moved when you paste"
+other = "{n} items will be moved when you paste"
+
+[files.copied]
+one = "{n} item copied"
+other = "{n} items copied"
+
+[files.trashed]
+one = "{n} item moved to the trash"
+other = "{n} items moved to the trash"
+
+[files.restored]
+one = "{n} item put back"
+other = "{n} items put back"
+
+[files.items]
+one = "{n} item"
+other = "{n} items"
+
+[files.picked]
+one = "{n} selected"
+other = "{n} selected"
+
+[files.file_count]
+one = "{n} file"
+other = "{n} files"
+
+[files.empty_text]
+one = "{n} item will be deleted for good. This cannot be taken back."
+other = "{n} items will be deleted for good. This cannot be taken back."
 
 [edit]
 title = "Text Editor"

@@ -247,6 +247,93 @@ replace = "החלפה"
 keep = "השארה"
 not_made = "לא ניתן היה ליצור את התיקייה"
 bad_name = "אי אפשר להשתמש בשם הזה"
+title = "קבצים"
+trash = "אשפה"
+back = "הקודם"
+forward = "הבא"
+path = "הקלדת נתיב"
+find = "חיפוש"
+find_in = "חיפוש ב־{name}"
+searching = "בחיפוש…"
+more = "עוד"
+with = "פתיחה באמצעות"
+with_text = "בחרו תוכנית לפתיחת „{name}”."
+with_none = "לא מותקנת תוכנית שפותחת קבצים."
+with_always = "להשתמש תמיד בתוכנית הזאת לקבצים מהסוג הזה"
+cut = "גזירה"
+copy = "העתקה"
+paste = "הדבקה"
+rename = "שינוי שם"
+to_trash = "העברה לאשפה"
+restore = "שחזור"
+erase = "מחיקה לצמיתות"
+erase_title = "למחוק לצמיתות?"
+erase_text = "אי אפשר לבטל את הפעולה: {names}"
+empty_trash = "ריקון האשפה"
+all = "בחירת הכול"
+undo = "ביטול פעולה"
+window = "חלון חדש"
+terminal = "פתיחת מסוף כאן"
+new_file = "קובץ חדש"
+info = "מאפיינים"
+kind = "סוג"
+place = "מיקום"
+mode = "הרשאות"
+copying = "בהעתקה {n} מתוך {total}: {name}"
+moving = "בהעברה {n} מתוך {total}: {name}"
+erasing = "במחיקה {n} מתוך {total}: {name}"
+stop = "עצירה"
+taken = "השם הזה כבר בשימוש"
+taken_title = "כבר קיים"
+taken_text = "„{name}” כבר קיים בתיקייה „{folder}”."
+for_all = "לעשות אותו דבר לשאר"
+skip = "דילוג"
+both = "שמירת שניהם"
+no_such = "„{name}” לא קיים"
+in_trash = "יש לשחזר לפני הפתיחה"
+nothing_to_paste = "אין קבצים להדבקה"
+failed = "הפעולה לא הצליחה עבור: {names}"
+taken_back = "הפעולה בוטלה"
+
+[files.cut_done]
+one = "פריט אחד יועבר בהדבקה"
+two = "שני פריטים יועברו בהדבקה"
+other = "{n} פריטים יועברו בהדבקה"
+
+[files.copied]
+one = "פריט אחד הועתק"
+two = "שני פריטים הועתקו"
+other = "{n} פריטים הועתקו"
+
+[files.trashed]
+one = "פריט אחד הועבר לאשפה"
+two = "שני פריטים הועברו לאשפה"
+other = "{n} פריטים הועברו לאשפה"
+
+[files.restored]
+one = "פריט אחד שוחזר"
+two = "שני פריטים שוחזרו"
+other = "{n} פריטים שוחזרו"
+
+[files.items]
+one = "פריט אחד"
+two = "שני פריטים"
+other = "{n} פריטים"
+
+[files.picked]
+one = "נבחר פריט אחד"
+two = "נבחרו שני פריטים"
+other = "נבחרו {n} פריטים"
+
+[files.file_count]
+one = "קובץ אחד"
+two = "שני קבצים"
+other = "{n} קבצים"
+
+[files.empty_text]
+one = "פריט אחד יימחק לצמיתות. אי אפשר לבטל את הפעולה."
+two = "שני פריטים יימחקו לצמיתות. אי אפשר לבטל את הפעולה."
+other = "{n} פריטים יימחקו לצמיתות. אי אפשר לבטל את הפעולה."
 
 [edit]
 title = "עורך טקסט"

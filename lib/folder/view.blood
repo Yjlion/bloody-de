@@ -59,6 +59,9 @@ pub fn takes(key: ui.KeyIn, m: ui.Mods) -> bool {
     }
 }
 
+/// Whether a name is being typed.
+fn Listing.typing(l: Listing, now_ns: i64) -> bool { l.typed != "" && now_ns - l.typed_ns < 1000000000 }
+
 pub fn Listing.act(mut l: Listing, move what: Act, rtl: bool, now_ns: i64) -> Outcome {
     match what {
         .Press { i, clicks, toggle, range } => {
@@ -79,8 +82,10 @@ pub fn Listing.act(mut l: Listing, move what: Act, rtl: bool, now_ns: i64) -> Ou
         }
         .Order(by) => { l.sort_by_column(by); l.reveal(); .Nothing }
         .Letters(t) => {
+            // The space bar comes as a key.
+            if t == " " { return .Nothing }
             // Letters typed quickly one after the other look for a longer beginning.
-            l.typed = if now_ns - l.typed_ns < 1000000000 { "${l.typed}${t.lower()}" } else { t.lower() }
+            l.typed = if l.typing(now_ns) { "${l.typed}${t.lower()}" } else { t.lower() }
             l.typed_ns = now_ns
             for i in 0..l.items.len() {
                 let k = (l.cursor + i + (if l.typed.len() == t.len() { 1 } else { 0 })) % l.items.len()
@@ -94,6 +99,7 @@ pub fn Listing.act(mut l: Listing, move what: Act, rtl: bool, now_ns: i64) -> Ou
             if key is .Enter || (key is .Down && mods.cmd) { return if l.cursor < n && l.count() > 0 { .Open(l.cursor) } else { .Nothing } }
             if key is .Char { .. } { l.pick_all(); return .Picked }
             if n == 0 { return .Nothing }
+            if key is .Space && l.typing(now_ns) { l.typed.push(" "); l.typed_ns = now_ns; return .Nothing }
             if key is .Space { let c = l.cursor; l.pick(c, true); return .Picked }
             let across = l.across()
             let page = std.num.max<u64>((l.view_h() / l.step()).to_u64(), 1) * across

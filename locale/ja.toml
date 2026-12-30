@@ -245,6 +245,77 @@ replace = "置き換える"
 keep = "残す"
 not_made = "フォルダーを作成できませんでした"
 bad_name = "この名前は使えません"
+title = "ファイル"
+trash = "ゴミ箱"
+back = "戻る"
+forward = "進む"
+path = "パスを入力"
+find = "検索"
+find_in = "{name} を検索"
+searching = "検索中…"
+more = "その他"
+with = "プログラムから開く"
+with_text = "「{name}」を開くプログラムを選んでください。"
+with_none = "ファイルを開けるプログラムがインストールされていません。"
+with_always = "この種類のファイルにはいつもこのプログラムを使う"
+cut = "切り取り"
+copy = "コピー"
+paste = "貼り付け"
+rename = "名前を変更"
+to_trash = "ゴミ箱へ移動"
+restore = "元の場所に戻す"
+erase = "完全に削除"
+erase_title = "完全に削除しますか？"
+erase_text = "この操作は元に戻せません: {names}"
+empty_trash = "ゴミ箱を空にする"
+all = "すべて選択"
+undo = "元に戻す"
+window = "新しいウィンドウ"
+terminal = "ここで端末を開く"
+new_file = "新しいファイル"
+info = "プロパティ"
+kind = "種類"
+place = "場所"
+mode = "アクセス権"
+copying = "コピー中 {n}/{total}: {name}"
+moving = "移動中 {n}/{total}: {name}"
+erasing = "削除中 {n}/{total}: {name}"
+stop = "中止"
+taken = "この名前はすでに使われています"
+taken_title = "すでにあります"
+taken_text = "「{folder}」には「{name}」がすでにあります。"
+for_all = "残りも同じようにする"
+skip = "スキップ"
+both = "両方残す"
+no_such = "「{name}」はありません"
+in_trash = "開く前に元の場所に戻してください"
+nothing_to_paste = "貼り付けるファイルがありません"
+failed = "次の項目では失敗しました: {names}"
+taken_back = "元に戻しました"
+
+[files.cut_done]
+other = "貼り付けると {n} 個の項目が移動します"
+
+[files.copied]
+other = "{n} 個の項目をコピーしました"
+
+[files.trashed]
+other = "{n} 個の項目をゴミ箱に移動しました"
+
+[files.restored]
+other = "{n} 個の項目を元の場所に戻しました"
+
+[files.items]
+other = "{n} 個の項目"
+
+[files.picked]
+other = "{n} 個を選択"
+
+[files.file_count]
+other = "{n} 個のファイル"
+
+[files.empty_text]
+other = "{n} 個の項目を完全に削除します。この操作は元に戻せません。"
 
 [edit]
 title = "テキストエディター"

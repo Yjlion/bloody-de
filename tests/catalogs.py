@@ -58,6 +58,8 @@ for f, text in sources.items():
         if s in known: used.add(s)
     for s in re.findall(r'\.[tfn]\([^()"]*"([a-z_]+(?:\.[a-z0-9_]+)+)"', text):
         if s not in known: bad.append(f"{f.relative_to(ROOT)}: no message {s}")
+    for s in re.findall(r'\.date\([^"()]*, "([a-z_.]+)"', text):
+        if s not in known: bad.append(f"{f.relative_to(ROOT)}: no message {s}")
     words = {w for g, t in sources.items() if g.parent == f.parent for w in re.findall(r'"([a-z0-9_]+)"', t)}
     for prefix in re.findall(r'"([a-z_]+(?:\.[a-z_]+)*)\.\$', text):
         used |= {k for k in known if k.startswith(prefix + ".") and (k[len(prefix) + 1:] in words or k[len(prefix) + 1:].isdigit())}

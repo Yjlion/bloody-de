@@ -245,6 +245,77 @@ replace = "替换"
 keep = "保留"
 not_made = "无法创建文件夹"
 bad_name = "不能使用此名称"
+title = "文件"
+trash = "回收站"
+back = "后退"
+forward = "前进"
+path = "输入路径"
+find = "搜索"
+find_in = "在“{name}”中搜索"
+searching = "正在搜索…"
+more = "更多"
+with = "打开方式"
+with_text = "选择用来打开“{name}”的程序。"
+with_none = "没有安装能打开文件的程序。"
+with_always = "此类文件始终使用这个程序"
+cut = "剪切"
+copy = "复制"
+paste = "粘贴"
+rename = "重命名"
+to_trash = "移到回收站"
+restore = "还原"
+erase = "彻底删除"
+erase_title = "要彻底删除吗？"
+erase_text = "此操作无法撤销：{names}"
+empty_trash = "清空回收站"
+all = "全选"
+undo = "撤销"
+window = "新建窗口"
+terminal = "在此打开终端"
+new_file = "新建文件"
+info = "属性"
+kind = "类型"
+place = "位置"
+mode = "权限"
+copying = "正在复制第 {n} 项，共 {total} 项：{name}"
+moving = "正在移动第 {n} 项，共 {total} 项：{name}"
+erasing = "正在删除第 {n} 项，共 {total} 项：{name}"
+stop = "停止"
+taken = "此名称已被使用"
+taken_title = "已存在"
+taken_text = "“{folder}”中已有“{name}”。"
+for_all = "对其余项目执行相同操作"
+skip = "跳过"
+both = "两者都保留"
+no_such = "“{name}”不存在"
+in_trash = "请先还原再打开"
+nothing_to_paste = "没有可粘贴的文件"
+failed = "以下项目操作失败：{names}"
+taken_back = "已撤销"
+
+[files.cut_done]
+other = "粘贴时将移动 {n} 个项目"
+
+[files.copied]
+other = "已复制 {n} 个项目"
+
+[files.trashed]
+other = "已将 {n} 个项目移到回收站"
+
+[files.restored]
+other = "已还原 {n} 个项目"
+
+[files.items]
+other = "{n} 个项目"
+
+[files.picked]
+other = "已选择 {n} 个"
+
+[files.file_count]
+other = "{n} 个文件"
+
+[files.empty_text]
+other = "将彻底删除 {n} 个项目。此操作无法撤销。"
 
 [edit]
 title = "文本编辑器"

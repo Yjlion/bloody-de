@@ -247,6 +247,93 @@ replace = "Substituir"
 keep = "Manter"
 not_made = "Não foi possível criar a pasta"
 bad_name = "Este nome não pode ser usado"
+title = "Arquivos"
+trash = "Lixeira"
+back = "Voltar"
+forward = "Avançar"
+path = "Digitar um caminho"
+find = "Pesquisar"
+find_in = "Pesquisar em {name}"
+searching = "Pesquisando…"
+more = "Mais"
+with = "Abrir com"
+with_text = "Escolha um programa para “{name}”."
+with_none = "Não há programas instalados que abram arquivos."
+with_always = "Usar sempre este programa para este tipo de arquivo"
+cut = "Recortar"
+copy = "Copiar"
+paste = "Colar"
+rename = "Renomear"
+to_trash = "Mover para a lixeira"
+restore = "Restaurar"
+erase = "Excluir definitivamente"
+erase_title = "Excluir definitivamente?"
+erase_text = "Isto não pode ser desfeito: {names}"
+empty_trash = "Esvaziar a lixeira"
+all = "Selecionar tudo"
+undo = "Desfazer"
+window = "Nova janela"
+terminal = "Abrir um terminal aqui"
+new_file = "Novo arquivo"
+info = "Propriedades"
+kind = "Tipo"
+place = "Local"
+mode = "Permissões"
+copying = "Copiando {n} de {total}: {name}"
+moving = "Movendo {n} de {total}: {name}"
+erasing = "Excluindo {n} de {total}: {name}"
+stop = "Parar"
+taken = "Este nome já está em uso"
+taken_title = "Já existe"
+taken_text = "“{name}” já existe em “{folder}”."
+for_all = "Fazer o mesmo com os outros"
+skip = "Pular"
+both = "Manter os dois"
+no_such = "“{name}” não existe"
+in_trash = "Restaure antes de abrir"
+nothing_to_paste = "Não há arquivos para colar"
+failed = "Isto não funcionou para: {names}"
+taken_back = "Desfeito"
+
+[files.cut_done]
+one = "{n} item será movido ao colar"
+many = "{n} de itens serão movidos ao colar"
+other = "{n} itens serão movidos ao colar"
+
+[files.copied]
+one = "{n} item copiado"
+many = "{n} de itens copiados"
+other = "{n} itens copiados"
+
+[files.trashed]
+one = "{n} item movido para a lixeira"
+many = "{n} de itens movidos para a lixeira"
+other = "{n} itens movidos para a lixeira"
+
+[files.restored]
+one = "{n} item restaurado"
+many = "{n} de itens restaurados"
+other = "{n} itens restaurados"
+
+[files.items]
+one = "{n} item"
+many = "{n} de itens"
+other = "{n} itens"
+
+[files.picked]
+one = "{n} selecionado"
+many = "{n} de selecionados"
+other = "{n} selecionados"
+
+[files.file_count]
+one = "{n} arquivo"
+many = "{n} de arquivos"
+other = "{n} arquivos"
+
+[files.empty_text]
+one = "{n} item será excluído definitivamente. Isto não pode ser desfeito."
+many = "{n} de itens serão excluídos definitivamente. Isto não pode ser desfeito."
+other = "{n} itens serão excluídos definitivamente. Isto não pode ser desfeito."
 
 [edit]
 title = "Editor de texto"

@@ -1,0 +1,583 @@
+/// `bloody-files`: the file manager. `--choose-program FILE` only asks which program opens a file.
+namespace files
+
+/// What menus, buttons and shortcuts do with the selection or the folder.
+@derive(Copy, Eq)
+enum Do { Open, With, Cut, Copy, Paste, Rename, Trash, Erase, NewFolder, NewFile, All, Terminal, Info, Restore, Empty, Undo, Window }
+
+enum Msg {
+    Settings
+    Window(ui.WindowInfo)
+    /// Something changed in the folder.
+    Stir
+    Refresh
+    List(folder.Act)
+    Go(str)
+    Back
+    Forward
+    Up
+    Path
+    PathText(str)
+    PathGo
+    Find
+    FindText(str)
+    Look
+    Grid
+    Hidden
+    More
+    Shut
+    Do(Do)
+    Name(str)
+    Accept
+    Cancel
+    Program(u64)
+    Always
+    Answer(Choice)
+    ForAll
+    Worked
+    Progress
+    Stop
+    Preview
+    Quiet
+    Quit
+}
+
+/// Facts about one entry, or about all that are picked.
+struct Facts {
+    name: str
+    kind: str = ""
+    place: str = ""
+    when: str = ""
+    mode: str = ""
+    /// Folders still to be counted.
+    queue: Vec<str> = []
+    files: u64 = 0
+    bytes: u64 = 0
+}
+
+enum Dialog {
+    None
+    Rename(str)
+    NewFolder
+    NewFile
+    Erase(Vec<str>)
+    Empty
+    With { path: str, kind: str, apps: Vec<xdg.App> }
+    Info(Facts)
+}
+
+enum Undo { Names(Vec<(str, str)>), Trashed(Vec<xdg.Trashed>) }
+
+struct State {
+    ctx: shell.Context
+    list: folder.Listing
+    places: Vec<folder.Place> = []
+    types: xdg.Types
+    watch: ipc.Watch
+    stirred: bool = false
+    past: Vec<str> = []
+    future: Vec<str> = []
+    /// The path being typed in place of the folder buttons.
+    path: Option<str> = .None
+    find: Option<str> = .None
+    queue: Vec<str> = []
+    trashed: Vec<xdg.Trashed> = []
+    menu: Option<(bool, f32, f32)> = .None
+    dialog: Dialog = .None
+    name: str = ""
+    wrong: str = ""
+    always: bool = false
+    for_all: bool = false
+    work: Work
+    undo: Vec<Undo> = []
+    pics: shell.Pictures
+    note: str = ""
+    host: u64 = 0
+    w: f32 = 900.0
+    h: f32 = 620.0
+    fresh: bool = true
+    /// How far copying is, and the home folder, for drawing.
+    share: f32 = 0.0
+    /// It takes long enough to be shown.
+    slow: bool = false
+    home: str = ""
+    /// Only the question about a program is shown.
+    only_with: bool = false
+}
+
+const TRASH: str = "trash:///"
+const SIDE: f32 = 190.0
+const TOP: f32 = 52.0
+const BAR: f32 = 50.0
+const STATUS: f32 = 30.0
+const MOST_FOUND: u64 = 2000
+
+fn main_id() -> ui.Id { ui.Id.root().child("root").child("all").child("main") }
+fn list_id() -> ui.Id { main_id().child("middle").child("list") }
+fn field_id() -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel").child("name") }
+fn button_id(name: str) -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel").child("buttons").child(name) }
+
+fn State.in_trash(s: State) -> bool { s.list.dir == TRASH }
+
+/// Every trash can there is: at home and on other disks.
+fn cans(places: [folder.Place]) -> Vec<str> needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = [xdg.home_trash()]
+    for p in places { if p.icon == "drive" { let can = folder.join(p.path, ".Trash-${ipc.Sock.uid()}"); if shell.is_dir(can) { out.push(can) } } }
+    out
+}
+
+fn State.read(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    if s.find is .Some(what) && what.trim() != "" { return }
+    let dir = s.list.dir.clone()
+    if !s.in_trash() { s.list.read(dir, s.types); return }
+    let held: Vec<str> = s.list.picked()
+    s.trashed.clear()
+    let items: Vec<folder.Entry> = []
+    for can in cans(s.places) {
+        for t in xdg.list_trash(can) {
+            let Some(found) = folder.look_at(t.file(), s.types) else { continue }
+            let e = move found
+            e.name = xdg.base(t.origin).clone()
+            e.kind = if e.dir { e.kind.clone() } else { s.types.of(e.name) }
+            items.push(move e)
+            s.trashed.push(t.clone())
+        }
+    }
+    s.list.show(move items)
+    for i in 0..s.list.items.len() { if held.contains(s.list.items[i].path) { s.list.items[i].picked = true } }
+}
+
+fn State.enter(mut s: State, dir: str) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let from = s.list.dir.clone()
+    s.path = .None
+    s.find = .None
+    s.queue.clear()
+    s.menu = .None
+    s.note = ""
+    if dir == TRASH { s.list.dir = TRASH; s.read(); s.list.pick_none() } else {
+        s.list.read(dir, s.types)
+        if xdg.parent(from) == dir { s.list.pick_name(xdg.base(from)) }
+    }
+    s.watch.clear()
+    let _ = s.watch.add(if dir == TRASH { "${xdg.home_trash()}/info" } else { dir.clone() })
+    s.places = folder.places(s.ctx.tr)
+}
+
+fn State.go(mut s: State, dir: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    if s.list.dir != "" && s.list.dir != dir { s.past.push(s.list.dir.clone()); s.future.clear() }
+    s.enter(dir)
+    s.to_list(mut cmds)
+}
+
+fn State.to_list(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if s.list.items.len() > 0 { s.list.id_of(list_id(), s.list.cursor) } else { list_id() }) }
+
+/// Fits the listing into what the bars leave.
+fn State.fit(mut s: State) {
+    let bars: f32 = (if s.find is .Some(_) { BAR } else { 0.0 }) + (if s.slow && s.work.asking is .None { BAR } else { 0.0 })
+    s.list.resize(s.w - (if s.w > 640.0 { SIDE } else { 0.0 }), std.num.max<f32>(s.h - TOP - STATUS - bars, 60.0))
+}
+
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(6000), .Quiet) }
+
+fn State.open(mut s: State, path: str, dir: bool, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.in_trash() { s.say(s.ctx.t("files.in_trash"), mut cmds); return }
+    if dir { s.go(path, mut cmds) } else if !shell.open_path(path, s.ctx.tr.lang) { s.choose(path, mut cmds) }
+}
+
+/// Asks for a program: first those that say they open this kind, then all the others.
+fn State.choose(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let kind = if shell.is_dir(path) { "inode/directory" } else { s.types.of(xdg.base(path)) }
+    let all = xdg.all_apps(s.ctx.tr.lang)
+    let apps = xdg.load_defaults().apps_for(all, kind)
+    for a in xdg.menu_apps(s.ctx.tr.lang) {
+        let known = false
+        for b in apps { if b.id == a.id { known = true } }
+        // A program that takes no files cannot open one.
+        if !known && (a.exec.contains("%f") || a.exec.contains("%F") || a.exec.contains("%u") || a.exec.contains("%U")) { apps.push(a.clone()) }
+    }
+    s.always = false
+    s.dialog = .With { path: path.clone(), kind, apps: move apps }
+    cmds.focus(button_id("cancel"))
+}
+
+fn State.put_away(mut s: State, cut: bool) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    let text = ""
+    for p in s.list.picked() { text.push(xdg.to_uri(p)); text.push("\n") }
+    if text == "" { return }
+    let _ = ui.engine.host_clipboard_write(s.host, text)
+    // The clipboard only holds text, so a note beside it says that these files are to be moved.
+    let mark = cut_mark()
+    if cut { std.sys.Fs.write(mark, std.bytes.of_str(text)) catch { _ => {} } } else { std.sys.Fs.remove(mark) catch { _ => {} } }
+    s.note = s.ctx.tr.n(if cut { "files.cut_done" } else { "files.copied" }, s.list.count(), [])
+}
+
+fn cut_mark() -> str needs { std.sys.Env } { "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? xdg.cache_home()}/bloody-files-cut" }
+
+/// The files a clipboard text names: one address or absolute path a line.
+fn files_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line == "" { continue }
+        if !line.starts_with("file://") && !line.starts_with("/") { return [] }
+        out.push(xdg.to_path(line))
+    }
+    out
+}
+
+fn State.paste(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    if s.in_trash() { return }
+    let text = ui.engine.host_clipboard_read(s.host) ?? ""
+    let all = files_in(text)
+    if all.len() == 0 { s.say(s.ctx.t("files.nothing_to_paste"), mut cmds); return }
+    let mark = cut_mark()
+    let cut = (std.sys.Fs.read_text(mark) catch { _ => "" }).trim() == text.trim()
+    if cut { std.sys.Fs.remove(mark) catch { _ => {} } }
+    let dir = s.list.dir.clone()
+    s.start(if cut { .Move } else { .Copy }, all, dir, mut cmds)
+}
+
+fn State.start(mut s: State, task: Task, from: [str], dir: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    s.for_all = false
+    s.work.add(task, from, dir)
+    if s.work.now is .None { s.work.advance() }
+    s.worked(mut cmds)
+}
+
+/// After a step: shows a question, or sums up when all is done.
+fn State.worked(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    if s.work.asking is .Some(_) { cmds.focus(button_id("skip")); return }
+    if s.work.busy() { return }
+    s.slow = false
+    s.read()
+    if s.work.made.len() > 0 && !s.in_trash() {
+        s.list.pick_none()
+        for i in 0..s.list.items.len() { if s.work.made.contains(s.list.items[i].path) { s.list.items[i].picked = true; s.list.cursor = i } }
+        s.list.reveal()
+    }
+    if s.work.moved.len() > 0 { let back: Vec<(str, str)> = []; for (a, b) in s.work.moved { back.push((a.clone(), b.clone())) }; s.undo.push(.Names(move back)) }
+    if s.work.failed.len() > 0 { s.say(s.ctx.tr.f("files.failed", [("names", some_names(s.work.failed))]), mut cmds) }
+    s.to_list(mut cmds)
+}
+
+/// Up to three names in one line.
+fn some_names(all: [str]) -> str {
+    let out = ""
+    for i in 0..std.num.min<u64>(all.len(), 3) { if i > 0 { out.push(", ") }; out.push(all[i]) }
+    if all.len() > 3 { out.push("…") }
+    out
+}
+
+fn State.trash(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let gone: Vec<xdg.Trashed> = []
+    let left: Vec<str> = []
+    for p in s.list.picked() {
+        let got: Option<xdg.Trashed> = try { .Some(xdg.trash(p, ipc.Sock.uid(), shell.stamp())?) } catch { _ => .None }
+        if move got is .Some(t) { gone.push(move t) } else { left.push(p.clone()) }
+    }
+    let n = gone.len()
+    if n > 0 { s.undo.push(.Trashed(move gone)) }
+    if left.len() > 0 {
+        // Some disks have no room for a trash can.
+        s.dialog = .Erase(move left)
+        cmds.focus(button_id("cancel"))
+    }
+    let c = s.list.cursor
+    if s.find is .Some(_) { s.drop_missing() } else { s.read() }
+    if s.list.items.len() > 0 { s.list.cursor = std.num.min<u64>(c, s.list.items.len() - 1) }
+    if n > 0 { s.say(s.ctx.tr.n("files.trashed", n, []), mut cmds) }
+}
+
+/// Takes entries that are no longer there out of the search results.
+fn State.drop_missing(mut s: State) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < s.list.items.len() { if xdg.exists(s.list.items[i].path) { i += 1 } else { let _ = s.list.items.remove(i) catch { _ => return } } }
+}
+
+fn State.take_back(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let last = s.undo.pop() catch { _ => return }
+    let bad: Vec<str> = []
+    match last {
+        .Names(all) => for (from, to) in all {
+            let ok: bool = if xdg.exists(from) { false } else { try { std.sys.Fs.rename(to, from)?; true } catch { _ => false } }
+            if !ok { bad.push(xdg.base(to).clone()) }
+        }
+        .Trashed(all) => for t in all { let ok: bool = try { xdg.restore(t)?; true } catch { _ => false }; if !ok { bad.push(xdg.base(t.origin).clone()) } }
+    }
+    s.read()
+    s.say(if bad.len() > 0 { s.ctx.tr.f("files.failed", [("names", some_names(bad))]) } else { s.ctx.t("files.taken_back") }, mut cmds)
+    s.to_list(mut cmds)
+}
+
+fn State.restore(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let bad: Vec<str> = []
+    let n: u64 = 0
+    for p in s.list.picked() {
+        for t in s.trashed {
+            if t.file() != p { continue }
+            let ok: bool = try { xdg.restore(t)?; true } catch { _ => false }
+            if ok { n += 1 } else { bad.push(xdg.base(t.origin).clone()) }
+        }
+    }
+    s.read()
+    s.say(if bad.len() > 0 { s.ctx.tr.f("files.failed", [("names", some_names(bad))]) } else { s.ctx.tr.n("files.restored", n, []) }, mut cmds)
+}
+
+/// Deletes trashed files for good, all of them or those with these paths.
+fn State.purge(mut s: State, only: Option<Vec<str>>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    for t in s.trashed { if only is .Some(some) && !some.contains(t.file()) { continue }; xdg.erase(t) catch { _ => {} } }
+    s.read()
+}
+
+fn usable(name: str) -> bool { name != "" && name != "." && name != ".." && !name.contains("/") && name.len() < 256 }
+
+/// Ends a dialog with its main button.
+fn State.accept(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let name = s.name.trim().clone()
+    let dir = s.list.dir.clone()
+    match std.mem.replace(mut s.dialog, .None) {
+        .None | .Info(_) | .With { .. } => {}
+        .Rename(from) => {
+            let to = folder.join(xdg.parent(from), name)
+            let bad = if !usable(name) { "files.bad_name" } else if to != from && xdg.exists(to) { "files.taken" } else { "" }
+            if bad != "" { s.wrong = s.ctx.t(bad); s.dialog = .Rename(from.clone()); return }
+            if to != from {
+                let ok: bool = try { std.sys.Fs.rename(from, to)?; true } catch { _ => false }
+                if ok { s.undo.push(.Names([(from.clone(), to.clone())])) } else { s.say(s.ctx.tr.f("files.failed", [("names", xdg.base(from).clone())]), mut cmds) }
+            }
+            s.read()
+            s.list.pick_name(name)
+        }
+        .NewFolder => {
+            let to = folder.join(dir, name)
+            if !usable(name) || xdg.exists(to) { s.wrong = s.ctx.t(if usable(name) { "files.taken" } else { "files.bad_name" }); s.dialog = .NewFolder; return }
+            std.sys.Fs.create_dir(to) catch { _ => { s.wrong = s.ctx.t("files.not_made"); s.dialog = .NewFolder; return } }
+            s.read()
+            s.list.pick_name(name)
+        }
+        .NewFile => {
+            let to = folder.join(dir, name)
+            if !usable(name) || xdg.exists(to) { s.wrong = s.ctx.t(if usable(name) { "files.taken" } else { "files.bad_name" }); s.dialog = .NewFile; return }
+            std.sys.Fs.write(to, []) catch { _ => s.say(s.ctx.tr.f("files.failed", [("names", name.clone())]), mut cmds) }
+            s.read()
+            s.list.pick_name(name)
+        }
+        .Erase(all) => if s.in_trash() { s.purge(.Some(all.clone())) } else { s.start(.Erase, all, "", mut cmds) }
+        .Empty => s.purge(.None)
+    }
+    s.wrong = ""
+    s.to_list(mut cmds)
+}
+
+/// `rwxr-x---` and so on.
+fn mode_text(mode: u32) -> str {
+    let out = ""
+    let letters = ["r", "w", "x"]
+    for i in 0u64..9u64 { out.push(if (mode >> (8 - i).to_u32()) & 1 == 1 { letters[i % 3] } else { "-" }) }
+    out
+}
+
+fn State.facts(s: State) -> Facts needs { std.sys.Clock, std.sys.Fs } {
+    let all = s.list.picked()
+    let one = if all.len() == 1 { all[0].clone() } else if all.len() == 0 { s.list.dir.clone() } else { "" }
+    let f = Facts { name: if one != "" { xdg.base(one).clone() } else { s.ctx.tr.n("files.items", all.len(), []) }, place: if one != "" { xdg.parent(one).clone() } else { s.list.dir.clone() } }
+    if one != "" {
+        if f.name == "" { f.name = "/" }
+        if folder.look_at(one, s.types) is .Some(e) {
+            f.kind = if e.dir { s.ctx.t("files.folder") } else { e.kind.clone() }
+            let t = std.time.local(e.modified) catch { _ => std.time.utc(e.modified) }
+            f.when = "${s.ctx.tr.date(t.date, "date.full")} · ${s.ctx.tr.time(t)}"
+            let st = std.sys.Fs.stat(one) catch { _ => { return f } }
+            f.mode = mode_text(st.mode.to_u32())
+            if e.link { f.kind = "${f.kind} → ${std.sys.Fs.read_link(one) catch { _ => "?" }}" }
+        }
+        f.queue.push(one)
+    } else { for p in all { f.queue.push(p.clone()) } }
+    f
+}
+
+/// Counts what is in the folders asked about, a little at a time.
+fn Facts.count(mut f: Facts) needs { std.sys.Fs } {
+    for _ in 0..60 {
+        let path = f.queue.pop() catch { _ => return }
+        let st = std.sys.Fs.lstat(path) catch { _ => continue }
+        if st.kind is .Dir { for e in (std.sys.Fs.list(path) catch { _ => continue }) { f.queue.push(folder.join(path, e.name)) } } else { f.files += 1; f.bytes += st.len }
+    }
+}
+
+/// Looks through a few more folders for the name searched.
+fn State.look(mut s: State) needs { std.sys.Fs } {
+    let what = (s.find ?? "").trim().lower()
+    if what == "" { s.queue.clear(); return }
+    let items = std.mem.replace(mut s.list.items, [])
+    for _ in 0..40 {
+        if s.queue.len() == 0 || items.len() >= MOST_FOUND { s.queue.clear(); break }
+        let dir = s.queue.remove(0) catch { _ => break }
+        for e in (std.sys.Fs.list(dir) catch { _ => continue }) {
+            if !s.list.hidden && e.name.starts_with(".") { continue }
+            let path = folder.join(dir, e.name)
+            if e.name.lower().contains(what) && folder.look_at(path, s.types) is .Some(found) { items.push(found.clone()) }
+            if e.kind is .Dir { s.queue.push(path) }
+        }
+    }
+    s.list.items = move items
+    if s.queue.len() == 0 { s.list.arrange() }
+}
+
+fn State.perform(mut s: State, what: Do, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+    s.menu = .None
+    s.wrong = ""
+    let picked = s.list.picked()
+    match what {
+        .Open => {
+            if picked.len() == 1 { let c = s.list.cursor; let dir = shell.is_dir(picked[0]); s.list.cursor = c; s.open(picked[0], dir, mut cmds) }
+            // Folders among several open in windows of their own.
+            else if picked.len() < 20 { for p in picked { if !shell.open_path(p, s.ctx.tr.lang) { s.say(s.ctx.tr.f("files.failed", [("names", xdg.base(p).clone())]), mut cmds) } } }
+        }
+        .With => if picked.len() > 0 && !s.in_trash() { s.choose(picked[0], mut cmds) }
+        .Cut => if !s.in_trash() { s.put_away(true) }
+        .Copy => if !s.in_trash() { s.put_away(false) }
+        .Paste => s.paste(mut cmds)
+        .Rename => if picked.len() == 1 && !s.in_trash() { s.name = xdg.base(picked[0]).clone(); s.dialog = .Rename(picked[0].clone()); cmds.focus(field_id()) }
+        .Trash => if s.in_trash() { if picked.len() > 0 { s.dialog = .Erase(move picked); cmds.focus(button_id("cancel")) } } else if picked.len() > 0 { s.trash(mut cmds); if s.dialog is .None { s.to_list(mut cmds) } }
+        .Erase => if picked.len() > 0 { s.dialog = .Erase(move picked); cmds.focus(button_id("cancel")) }
+        .NewFolder => if !s.in_trash() { s.name = s.ctx.t("files.new_folder"); s.dialog = .NewFolder; cmds.focus(field_id()) }
+        .NewFile => if !s.in_trash() { s.name = "${s.ctx.t("edit.untitled")}.txt"; s.dialog = .NewFile; cmds.focus(field_id()) }
+        .All => s.list.pick_all()
+        .Terminal => if !s.in_trash() { xdg.spawn(["bloody-session", "terminal"], s.list.dir) catch { _ => s.say(s.ctx.tr.f("files.failed", [("names", "bloody-session")]), mut cmds) } }
+        .Info => if !(s.in_trash() && picked.len() == 0) { s.dialog = .Info(s.facts()); cmds.focus(button_id("cancel")) }
+        .Restore => if s.in_trash() { s.restore(mut cmds) }
+        .Empty => if s.list.items.len() > 0 { s.dialog = .Empty; cmds.focus(button_id("cancel")) }
+        .Undo => s.take_back(mut cmds)
+        .Window => { let _ = shell.start(["bloody-files", if s.in_trash() { xdg.home() } else { s.list.dir.clone() }]) }
+    }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    match m {
+        .Settings => if s.ctx.refresh() { s.places = folder.places(s.ctx.tr) }
+        .Window(info) => {
+            s.w = info.w; s.h = info.h
+            if info.focused && s.fresh { s.fresh = false; if s.only_with { cmds.focus(button_id("cancel")) } else { s.to_list(mut cmds) } }
+        }
+        // Many changes in a row are read once.
+        .Stir => if s.watch.changed() && !s.stirred { s.stirred = true; cmds.after(std.time.millis(200), .Refresh) }
+        .Refresh => { s.stirred = false; s.read() }
+        .List(a) => match s.list.act(move a, s.ctx.tr.rtl, std.sys.Clock.wall().ns) {
+            .Open(i) => if i < s.list.items.len() { let path = s.list.items[i].path.clone(); let dir = s.list.items[i].dir; s.open(path, dir, mut cmds) }
+            .Picked => { s.menu = .None; if !s.work.busy() { s.note = "" }; s.to_list(mut cmds) }
+            .Menu { i, x, y } => { s.menu = .Some((i is .Some(_), x, y)); s.to_list(mut cmds) }
+            .Up => cmds.send(.Up)
+            .Nothing => {
+                let (from, to) = s.list.in_view()
+                if s.list.cursor < from || s.list.cursor >= to { cmds.focus(list_id()) }
+            }
+        }
+        .Go(dir) => s.go(dir, mut cmds)
+        .Back => if s.past.len() > 0 { let dir = s.past.pop() catch { _ => return }; s.future.push(s.list.dir.clone()); s.enter(dir); s.to_list(mut cmds) }
+        .Forward => if s.future.len() > 0 { let dir = s.future.pop() catch { _ => return }; s.past.push(s.list.dir.clone()); s.enter(dir); s.to_list(mut cmds) }
+        .Up => if !s.in_trash() && s.list.dir != "/" { let up = xdg.parent(s.list.dir).clone(); s.go(up, mut cmds) }
+        .Path => { s.path = .Some(if s.in_trash() { "/" } else { s.list.dir.clone() }); cmds.focus(main_id().child("top").child("path")) }
+        .PathText(t) => s.path = .Some(t)
+        .PathGo => {
+            let t = (s.path ?? "").trim().clone()
+            let to = if t == "~" { xdg.home() } else if t.starts_with("~/") { "${xdg.home()}${t[1..]}" } else { xdg.to_path(t) }
+            if shell.is_dir(to) { s.go(to, mut cmds) } else if xdg.exists(to) { let up = xdg.parent(to).clone(); s.go(up, mut cmds); s.list.pick_name(xdg.base(to)); s.to_list(mut cmds) } else { s.say(s.ctx.tr.f("files.no_such", [("name", t)]), mut cmds) }
+        }
+        .Find => if !s.in_trash() { if s.find is .None { s.find = .Some("") }; cmds.focus(main_id().child("finder").child("what")) }
+        .FindText(t) => {
+            s.find = .Some(t.clone())
+            s.queue.clear()
+            if t.trim() == "" { s.read() } else { s.list.show([]); s.queue.push(s.list.dir.clone()); s.look() }
+        }
+        .Look => s.look()
+        .Grid => { s.list.grid = !s.list.grid; let _ = shell.save_bool("files.grid", s.list.grid); s.fit(); s.list.reveal(); s.to_list(mut cmds) }
+        .Hidden => { s.list.hidden = !s.list.hidden; let _ = shell.save_bool("files.show_hidden", s.list.hidden); s.read() }
+        .More => s.menu = if s.menu is .Some(_) { .None } else { .Some((false, if s.ctx.tr.rtl { 8.0 } else { s.w - 8.0 }, TOP - 4.0)) }
+        .Shut => {
+            if s.menu is .Some(_) { s.menu = .None } else if s.path is .Some(_) { s.path = .None } else if s.find is .Some(_) { s.find = .None; s.queue.clear(); s.read() } else { s.list.pick_none() }
+            s.to_list(mut cmds)
+        }
+        .Do(what) => s.perform(what, mut cmds)
+        .Name(t) => { s.name = t; s.wrong = "" }
+        .Accept => s.accept(mut cmds)
+        .Cancel => { s.dialog = .None; s.wrong = ""; if s.only_with { cmds.quit() }; s.to_list(mut cmds) }
+        .Program(i) => if s.dialog is .With { path, kind, apps } && i < apps.len() {
+            let failed: bool = try { apps[i].launch([path.clone()])?; false } catch { _ => true }
+            if s.always { xdg.set_default(kind, apps[i].id) catch { _ => {} } }
+            let name = apps[i].name.clone()
+            s.dialog = .None
+            if failed { s.say(s.ctx.tr.f("files.failed", [("names", name)]), mut cmds) } else if s.only_with { cmds.quit() }
+            s.to_list(mut cmds)
+        }
+        .Always => s.always = !s.always
+        .Answer(c) => { let all = s.for_all; s.work.answer(c, all); s.worked(mut cmds) }
+        .ForAll => s.for_all = !s.for_all
+        .Worked => if s.work.child.ended() is .Some(code) { s.work.ended(code); s.worked(mut cmds) }
+        .Progress => if s.work.busy() { s.slow = s.slow || s.work.now is .Some(_); s.share = s.work.share() } else if s.dialog is .Info(f) && f.queue.len() > 0 {
+            if std.mem.replace(mut s.dialog, .None) is .Info(g) { let h = move g; h.count(); s.dialog = .Info(move h) }
+        }
+        .Stop => { s.work.cancel(); s.worked(mut cmds) }
+        .Preview => if s.list.next_picture() is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } }
+        .Quiet => if !s.work.busy() { s.note = "" }
+        .Quit => cmds.quit()
+    }
+    s.fit()
+    s.list.prepare(s.ctx.tr, shell.local_now().date)
+}
+
+fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open(), list: folder.Listing.new(), types: xdg.load_types(), watch: ipc.Watch.open(), work: Work { child: ipc.Child {} }, pics: shell.Pictures.new() }
+    s.list.hidden = s.ctx.settings.show_hidden
+    s.list.grid = s.ctx.settings.files_grid
+    s.home = xdg.home()
+    let target = ""
+    for a in std.os.args() { if a == "--choose-program" { s.only_with = true } else if a.starts_with("trash:") { target = TRASH } else { target = xdg.to_path(a) } }
+    if target != "" && target != TRASH && !target.starts_with("/") { target = folder.join(std.sys.Env.var_non_empty("PWD") ?? xdg.home(), target) }
+    let first = ui.Cmds.new<Msg>()
+    if s.only_with { s.choose(target, mut first) }
+    else if target == TRASH || shell.is_dir(target) { s.enter(target) }
+    else if target != "" && xdg.exists(target) { s.enter(xdg.parent(target)); s.list.pick_name(xdg.base(target)) }
+    else { s.enter(xdg.home()) }
+    s.fit()
+    s.list.prepare(s.ctx.tr, shell.local_now().date)
+    let with_h: f32 = if s.dialog is .With { apps, .. } { std.num.clamp<f32>(270.0 + apps.len().to_f32() * 36.0, 320.0, 620.0) } else { 320.0 }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Files", if s.only_with { s.ctx.window(460.0, with_h, 380.0, 280.0) } else { s.ctx.window(940.0, 640.0, 420.0, 320.0) })
+            sh.on_change { info => Msg.Window(info) }
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.watch.fd >= 0 { sh.fd(s.watch.fd, .Stir) }
+            if s.work.child.fd >= 0 { sh.fd(s.work.child.fd, .Worked) }
+            if s.queue.len() > 0 { sh.every("look", std.time.millis(5), .Look) }
+            if s.work.busy() || (s.dialog is .Info(f) && f.queue.len() > 0) { sh.every("progress", std.time.millis(if s.work.busy() { 300 } else { 60 }), .Progress) }
+            if s.list.grid && s.list.awaits_pictures() { sh.every("previews", std.time.millis(20), .Preview) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let title = if s.only_with { s.ctx.t("files.with") } else { "${s.place_name()} – ${s.ctx.t("files.title")}" }
+        let waiting = s.pics.waiting()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            s.host = w.host_handle()
+            if waiting { s.pics.flush(mut w) }
+        })
+        if waiting { r.invalidate(ui.app.MAIN) }
+    }
+    // A copy that is still running goes on until it is done, but nobody would name it. Stop it.
+    if s.work.busy() {
+        s.work.cancel()
+        let _ = ipc.wait([s.work.child.fd], 3000)
+        if s.work.child.ended() is .Some(_) && s.work.phase == .Copy { s.work.clear(s.work.part.clone()) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run() }; 0 }
+
+test "clipboard text names files only if every line does" {
+    assert files_in("file:///a%20b\n/c\n").len() == 2 && files_in("file:///a%20b\n")[0] == "/a b"
+    assert files_in("hello\n/c").len() == 0 && files_in("").len() == 0
+    assert mode_text(0o750) == "rwxr-x---" && some_names(["a", "b", "c", "d"]) == "a, b, c…"
+}
