@@ -14,7 +14,18 @@ pub fn decode_picture(bytes: [u8], is_svg: bool, w: u32, h: u32) -> Option<image
         let tall = svg.render(bytes, 0, h.to_u64()) catch { _ => return .None }
         return .Some(image.Image { w: tall.width.to_u32(), h: tall.height.to_u32(), pixels: move tall.pixels })
     }
-    let src = image.decode(bytes, image.Caps.default()) catch { _ => return .None }
+    let caps = image.Caps.default()
+    let head = image.inspect(bytes, caps) catch { _ => return .None }
+    let turn: u32 = if head.format is .Jpeg { jpeg_turn(bytes) } else { 1 }
+    let src: Option<image.Image> = try {
+        // A JPEG much larger than needed is unpacked at a half, a quarter or an eighth of its size.
+        let eighths: u32 = 8
+        let side = std.num.max<u32>(w, h)
+        while head.format is .Jpeg && eighths > 1 && head.w * (eighths / 2) / 8 >= side && head.h * (eighths / 2) / 8 >= side { eighths = eighths / 2 }
+        .Some(if eighths < 8 { image.jpeg_decode(bytes, caps, eighths)? } else { image.decode(bytes, caps)? })
+    } catch { _ => .None }
+    let Some(whole) = src else { return .None }
+    let src = if turn == 1 { whole } else { turned(whole, turn) }
     if src.w <= w && src.h <= h { return .Some(move src) }
     let k = std.num.min<f64>(w.to_f64() / src.w.to_f64(), h.to_f64() / src.h.to_f64())
     let tw = std.num.max<u32>((src.w.to_f64() * k).to_u32(), 1)
@@ -58,6 +69,10 @@ pub fn Pictures.remove(mut p: Pictures, name: str, mut w: ui.Window) needs { ui.
 /// The size in pixels of an uploaded picture.
 pub fn Pictures.size(p: Pictures, name: str) -> Option<(u32, u32)> {
     if p.slots.lookup_str(name) is .Some(s) { .Some((s.w, s.h)) } else { .None }
+}
+
+pub fn Pictures.id(p: Pictures, name: str) -> Option<ui.ImageId> {
+    if p.slots.lookup_str(name) is .Some(s) && !s.id.is_none() { .Some(s.id) } else { .None }
 }
 
 /// Draws `name` centred in a box of `w` by `h`, keeping its shape. Returns false if it is not loaded.

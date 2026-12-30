@@ -8,6 +8,7 @@ Package {
         Dep { name: "xdg" }
         Dep { name: "dbus" }
         Dep { name: "osk", allow_ffi: true }
+        Dep { name: "system" }
         Dep { name: "ipc", allow_ffi: true }
     ]
 }

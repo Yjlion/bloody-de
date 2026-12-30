@@ -1,0 +1,75 @@
+/// Where the picture goes: how large it is drawn and which part of it the window shows.
+namespace view
+
+/// A picture laid out in a window. `base_*` is its size when it fits; `k` enlarges that, held at the
+/// point `ax`, `ay` (fractions of the picture), which is how the toolkit scales things.
+@derive(Copy)
+struct Frame { z: f32, base_w: f32, base_h: f32, pad_x: f32, pad_y: f32, k: f32, ax: f32, ay: f32, left: f32, top: f32 }
+
+const LARGEST: f32 = 16.0
+
+/// The largest size at which all of a picture shows, but never larger than the original.
+fn fit(iw: f32, ih: f32, vw: f32, vh: f32) -> f32 {
+    if iw <= 0.0 || ih <= 0.0 { return 1.0 }
+    std.num.max<f32>(std.num.min<f32>(std.num.min<f32>(vw / iw, vh / ih), 1.0), 0.001)
+}
+
+/// Where one side starts: centred if it fits, otherwise `c` (a fraction) sits in the middle as far as the edges allow.
+fn start(size: f32, view: f32, c: f32) -> f32 {
+    if size <= view { (view - size) * 0.5 } else { std.num.clamp<f32>(view * 0.5 - c * size, view - size, 0.0) }
+}
+
+fn hold(pad: f32, from: f32, base: f32, k: f32) -> f32 {
+    let grown = (k - 1.0) * base
+    if grown < 0.01 && grown > -0.01 { 0.5 } else { std.num.clamp<f32>((pad - from) / grown, 0.0, 1.0) }
+}
+
+/// `zoom` is points for each pixel of the picture, 0 to fit the window.
+fn place(iw: f32, ih: f32, vw: f32, vh: f32, zoom: f32, cx: f32, cy: f32) -> Frame {
+    let f = fit(iw, ih, vw, vh)
+    let z: f32 = if zoom <= 0.0 { f } else { std.num.clamp<f32>(zoom, std.num.min<f32>(f, 0.05), LARGEST) }
+    let base_w = iw * f
+    let base_h = ih * f
+    let pad_x = (vw - base_w) * 0.5
+    let pad_y = (vh - base_h) * 0.5
+    let left = start(iw * z, vw, cx)
+    let top = start(ih * z, vh, cy)
+    let k = z / f
+    Frame { z, base_w, base_h, pad_x, pad_y, k, ax: hold(pad_x, left, base_w, k), ay: hold(pad_y, top, base_h, k), left, top }
+}
+
+/// The new middle after zooming to `z` with the spot under `at` staying where it is.
+fn towards(at: f32, from: f32, old: f32, new: f32, view: f32) -> f32 {
+    if old <= 0.0 || new <= 0.0 { return 0.5 }
+    inside((at - from) / old + (view * 0.5 - at) / new, new, view)
+}
+
+/// `c` kept where the picture still covers the window.
+fn inside(c: f32, size: f32, view: f32) -> f32 {
+    if size <= view { return 0.5 }
+    let edge = view * 0.5 / size
+    std.num.clamp<f32>(c, edge, 1.0 - edge)
+}
+
+fn near(a: f32, b: f32) -> bool { a - b < 0.01 && b - a < 0.01 }
+
+test "pictures fit, fill and stay inside the window" {
+    let a = place(200.0, 100.0, 100.0, 100.0, 0.0, 0.5, 0.5)
+    assert near(a.z, 0.5) && near(a.left, 0.0) && near(a.top, 25.0) && near(a.k, 1.0)
+    // Small ones keep their size.
+    assert near(place(10.0, 10.0, 100.0, 100.0, 0.0, 0.5, 0.5).z, 1.0)
+    // Drawn at twice the fitting size about the held point, the left edge lands where it should.
+    for c in [0.0f32, 0.3, 0.5, 0.9, 1.0] {
+        let b = place(200.0, 100.0, 100.0, 100.0, 1.5, c, c)
+        assert near(b.pad_x + (1.0 - b.k) * b.ax * b.base_w, b.left) && b.left <= 0.0 && b.left >= -200.0
+        assert near(b.pad_y + (1.0 - b.k) * b.ay * b.base_h, b.top)
+    }
+}
+
+test "zooming keeps the spot under the pointer" {
+    let old = place(1000.0, 1000.0, 100.0, 100.0, 0.5, 0.5, 0.5)
+    let c = towards(20.0, old.left, 500.0, 1000.0, 100.0)
+    let new = place(1000.0, 1000.0, 100.0, 100.0, 1.0, c, 0.5)
+    assert near((20.0 - old.left) / 500.0, (20.0 - new.left) / 1000.0)
+    assert near(inside(0.0, 200.0, 100.0), 0.25) && near(inside(0.9, 50.0, 100.0), 0.5)
+}

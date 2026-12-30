@@ -1,0 +1,13 @@
+/// `bloody-calc`: the calculator.
+Package {
+    name: "calc"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "shell" }
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "decimal", source: .Blood }
+    ]
+}

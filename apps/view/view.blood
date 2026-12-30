@@ -1,0 +1,378 @@
+/// `bloody-view`: shows a picture and the others in its folder.
+namespace view
+
+enum Msg {
+    Settings
+    Window(ui.WindowInfo)
+    Step(i64)
+    First
+    Last
+    /// Zooms to a size around the middle of the window; 0 fits the window.
+    Zoom(f32)
+    /// Zooms by a factor around a spot in the window, given with the window's size.
+    Around { by: f32, x: f32, y: f32, w: f32, h: f32 }
+    Grab { x: f32, y: f32 }
+    Drag { x: f32, y: f32, w: f32, h: f32 }
+    Drop
+    Near(bool)
+    Turn(u32)
+    Show
+    Tick
+    Full
+    Leave
+    Wallpaper
+    Print
+    Printed
+    Trash
+    Quiet
+}
+
+struct State {
+    ctx: shell.Context
+    files: Vec<str> = []
+    at: u64 = 0
+    pics: shell.Pictures
+    /// The picture on screen, kept for turning and printing. Empty when it could not be opened.
+    img: image.Image
+    /// Pixels of the original for each pixel kept here.
+    reduced: f32 = 1.0
+    turns: u64 = 0
+    bytes: u64 = 0
+    zoom: f32 = 0.0
+    cx: f32 = 0.5
+    cy: f32 = 0.5
+    /// Where the picture is held while it is dragged.
+    grab: Option<(f32, f32)> = .None
+    dpi: f32 = 1.0
+    full: bool = false
+    /// The pointer is at the top edge, where the buttons appear in full screen.
+    near: bool = false
+    playing: bool = false
+    note: str = ""
+    job: ipc.Child
+    paper: str = ""
+}
+
+/// The longest side kept in memory. Larger pictures are reduced, which only shows when zooming far in.
+const SIDE: u32 = 4096
+const BAR: f32 = 52.0
+
+fn can_show(name: str) -> bool {
+    let n = name.lower()
+    if n.starts_with(".") { return false }
+    for e in [".png", ".jpg", ".jpeg", ".jpe", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff", ".tga", ".qoi", ".ppm"] { if n.ends_with(e) { return true } }
+    false
+}
+
+/// Lists the pictures of a folder by name.
+fn pictures_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch { _ => return out }
+    for e in entries { if can_show(e.name) && !(e.kind is .Dir) { out.push(if dir == "/" { "/${e.name}" } else { "$dir/${e.name}" }) } }
+    out.sort_by(|a: str, b: str| -> std.Ordering { a.lower().cmp(b.lower()) })
+    out
+}
+
+/// Opens what the command line named: one picture with its neighbours, several, or a folder.
+fn State.open(mut s: State, targets: [str]) needs { std.sys.Env, std.sys.Fs } {
+    s.files.clear()
+    s.at = 0
+    if targets.len() > 1 { for t in targets { s.files.push(xdg.to_path(t)) }; s.load(); return }
+    let path = if targets.len() == 1 { xdg.to_path(targets[0]) } else { xdg.user_dir(.Pictures) ?? xdg.home() }
+    if shell.is_dir(path) { s.files = pictures_in(path); s.load(); return }
+    s.files = pictures_in(xdg.parent(path))
+    let found = false
+    for i in 0..s.files.len() { if s.files[i] == path { s.at = i; found = true } }
+    if !found { s.files.insert(0, path.clone()) catch { _ => {} } }
+    s.load()
+}
+
+fn State.load(mut s: State) needs { std.sys.Fs } {
+    s.img = image.Image { w: 0, h: 0, pixels: [] }
+    s.zoom = 0.0; s.cx = 0.5; s.cy = 0.5; s.turns = 0; s.bytes = 0; s.reduced = 1.0; s.grab = .None; s.note = ""
+    if s.at >= s.files.len() { return }
+    let bytes = std.sys.Fs.read(s.files[s.at]) catch { _ => { s.note = s.ctx.t("view.broken"); return } }
+    s.bytes = bytes.len()
+    let vector = s.files[s.at].lower().ends_with(".svg")
+    let side: u32 = if vector { 2048 } else { SIDE }
+    let Some(img) = shell.decode_picture(bytes, vector, side, side) else { s.note = s.ctx.t("view.broken"); return }
+    if !vector {
+        let head: Option<image.Header> = try { .Some(image.inspect(bytes, image.Caps.default())?) } catch { _ => .None }
+        // Turning swaps the sides, so compare the longest.
+        if head is .Some(h) { s.reduced = std.num.max<u32>(h.w, h.h).to_f32() / std.num.max<u32>(img.w, img.h).to_f32() }
+    }
+    s.img = move img
+    s.pics.add("photo", image.Image { w: s.img.w, h: s.img.h, pixels: s.img.pixels.clone() })
+}
+
+fn State.name(s: State) -> str { if s.at < s.files.len() { xdg.base(s.files[s.at]).clone() } else { "" } }
+
+fn State.shown(s: State) -> bool { s.img.w > 0 }
+
+/// The size of the original in points, so that at a zoom of 1 each of its pixels is a pixel of the screen.
+fn State.size(s: State) -> (f32, f32) { (s.img.w.to_f32() * s.reduced / s.dpi, s.img.h.to_f32() * s.reduced / s.dpi) }
+
+fn State.frame(s: State, w: f32, h: f32) -> Frame {
+    let (iw, ih) = s.size()
+    place(iw, ih, w, h, s.zoom, s.cx, s.cy)
+}
+
+fn State.step(mut s: State, by: i64) needs { std.sys.Fs } {
+    let n = s.files.len().to_i64()
+    if n < 1 { return }
+    let next = ((s.at.to_i64() + by) % n + n) % n
+    if next.to_u64() != s.at || !s.shown() { s.at = next.to_u64(); s.load() }
+}
+
+/// Prints through CUPS. The picture is handed over as it is shown, upright and in a format every printer setup reads.
+fn State.print(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if !s.shown() || s.paper != "" { return }
+    let png = image.png_encode(s.img) catch { _ => { s.note = s.ctx.t("view.not_printed"); return } }
+    let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? xdg.cache_home()
+    let path = "$dir/bloody-print-${std.sys.Clock.wall().ns}.png"
+    std.sys.Fs.write(path, png) catch { _ => { s.note = s.ctx.t("view.not_printed"); return } }
+    s.paper = path
+    s.note = s.ctx.t("view.printing")
+    s.job = ipc.Child.start(["lp", "-t", s.name(), "-o", "fit-to-page", s.paper.clone()])
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match m {
+        .Settings => { let _ = s.ctx.refresh() }
+        .Window(info) => { if info.scale > 0.0 { s.dpi = info.scale } }
+        .Step(by) => { s.playing = false; s.step(by) }
+        .First => { s.playing = false; s.at = 0; s.load() }
+        .Last => { s.playing = false; if s.files.len() > 0 { s.at = s.files.len() - 1; s.load() } }
+        .Tick => if s.playing { s.step(1) }
+        .Zoom(z) => { s.zoom = if z <= 0.0 { 0.0 } else { std.num.min<f32>(z, LARGEST) } }
+        .Around { by, x, y, w, h } => if s.shown() {
+            let old = s.frame(w, h)
+            let (iw, ih) = s.size()
+            let z = place(iw, ih, w, h, old.z * by, 0.5, 0.5).z
+            s.cx = towards(x, old.left, iw * old.z, iw * z, w)
+            s.cy = towards(y, old.top, ih * old.z, ih * z, h)
+            s.zoom = z
+        }
+        .Grab { x, y } => s.grab = .Some((x, y))
+        .Drag { x, y, w, h } => if s.grab is .Some((gx, gy)) {
+            let (iw, ih) = s.size()
+            let z = s.frame(w, h).z
+            s.cx = inside(s.cx - (x - gx) / (iw * z), iw * z, w)
+            s.cy = inside(s.cy - (y - gy) / (ih * z), ih * z, h)
+            s.grab = .Some((x, y))
+        }
+        .Drop => s.grab = .None
+        .Near(on) => s.near = on
+        .Turn(how) => if s.shown() {
+            s.img = shell.turned(s.img, how)
+            s.turns = (s.turns + (if how == 6 { 1 } else { 3 })) % 4
+            s.cx = 0.5; s.cy = 0.5
+            s.pics.add("photo", image.Image { w: s.img.w, h: s.img.h, pixels: s.img.pixels.clone() })
+        }
+        .Show => s.playing = !s.playing && s.files.len() > 1
+        .Full => { s.full = !s.full; s.near = false; cmds.fullscreen() }
+        .Leave => { if s.playing { s.playing = false } else if s.full { s.full = false; cmds.fullscreen() } }
+        .Wallpaper => if s.shown() && shell.save_text("appearance.wallpaper", s.files[s.at]) { s.note = s.ctx.t("view.wallpaper_set"); cmds.after(std.time.millis(4000), .Quiet) }
+        .Print => s.print()
+        .Printed => if s.job.ended() is .Some(code) {
+            std.sys.Fs.remove(s.paper) catch { _ => {} }
+            s.paper = ""
+            s.note = s.ctx.t(if code == 0 { "view.printed" } else { "view.not_printed" })
+            cmds.after(std.time.millis(6000), .Quiet)
+        }
+        .Trash => if s.at < s.files.len() {
+            let name = s.name()
+            s.playing = false
+            let done: bool = try { let _ = xdg.trash(s.files[s.at], ipc.Sock.uid(), shell.stamp())?; true } catch { _ => false }
+            if done {
+                let _ = s.files.remove(s.at) catch { _ => "" }
+                if s.at >= s.files.len() && s.at > 0 { s.at -= 1 }
+                s.load()
+            }
+            if s.note == "" || !done { s.note = if done { s.ctx.tr.f("view.trashed", [("name", name)]) } else { s.ctx.t("view.not_trashed") } }
+            cmds.after(std.time.millis(4000), .Quiet)
+        }
+        .Quiet => if s.shown() && s.paper == "" { s.note = "" }
+    }
+}
+
+/// `3 of 12 · 4000 × 3000 · 2.4 MB`
+fn State.facts(s: State) -> str {
+    if s.files.len() == 0 { return "" }
+    let out = s.ctx.tr.f("view.position", [("n", s.ctx.tr.number(s.at + 1)), ("total", s.ctx.tr.number(s.files.len()))])
+    if s.shown() && !s.files[s.at].lower().ends_with(".svg") {
+        let w = (s.img.w.to_f32() * s.reduced + 0.5).to_u64()
+        let h = (s.img.h.to_f32() * s.reduced + 0.5).to_u64()
+        out = "$out · \u{2066}$w × $h\u{2069}"
+    }
+    if s.bytes > 0 { out = "$out · ${s.ctx.tr.size(s.bytes)}" }
+    out
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let bar = !s.full || s.near
+    let w = v.width()
+    let h = std.num.max<f32>(v.height() - (if s.full { 0.0 } else { BAR }), 10.0)
+    let forward: i64 = if s.ctx.tr.rtl { -1 } else { 1 }
+    s.ctx.root(mut v, 0.0) { mut v =>
+        let f = s.frame(w, h)
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                if !s.full { bar_row(mut v, s, f.z, w) }
+                stage(mut v, s, f, w, h)
+            }
+            if s.full && bar { bar_row(mut v, s, f.z, w) }
+            if s.note != "" { note(mut v, s, w, v.height()) }
+        }
+        let none = ui.Mods {}
+        let ctrl = ui.Mods { cmd: true }
+        v.key(.Left, none, .Step(0 - forward))
+        v.key(.Right, none, .Step(forward))
+        v.key(.PageUp, none, .Step(-1))
+        v.key(.PageDown, none, .Step(1))
+        v.key(.Home, none, .First)
+        v.key(.End, none, .Last)
+        v.key(.Up, none, .Zoom(f.z * 1.25))
+        v.key(.Down, none, .Zoom(f.z / 1.25))
+        v.key(.Char { ch: '+' }, ctrl, .Zoom(f.z * 1.25))
+        v.key(.Char { ch: '=' }, ctrl, .Zoom(f.z * 1.25))
+        v.key(.Char { ch: '-' }, ctrl, .Zoom(f.z / 1.25))
+        v.key(.Char { ch: '0' }, ctrl, .Zoom(0.0))
+        v.key(.Char { ch: '1' }, ctrl, .Zoom(1.0))
+        v.key(.Char { ch: 'r' }, ctrl, .Turn(6))
+        v.key(.Char { ch: 'l' }, ctrl, .Turn(8))
+        v.key(.Char { ch: 'p' }, ctrl, .Print)
+        v.key(.F { n: 5 }, none, .Show)
+        v.key(.F { n: 11 }, none, .Full)
+        v.key(.Escape, none, .Leave)
+        v.key(.Delete, none, .Trash)
+    }
+}
+
+/// The picture and what the pointer does on it.
+fn stage(mut v: ui.View<Msg>, s: State, f: Frame, w: f32, h: f32) {
+    let t = s.ctx.look.colors()
+    let back = if s.full { ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { ui.Color.over_srgb(t.bg, t.text, 0.05) }
+    let ground = v.style(ui.Style { bg: .Some(back), clip_children: true, direction: .LeftToRight })
+    v.stack("stage", ui.Box { style: ground, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if s.shown() {
+            let pad = v.style(ui.Style { pad: ui.Insets { left: f.pad_x, top: f.pad_y, right: 0.0, bottom: 0.0 } })
+            v.col("place", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+                let grown = v.style(ui.Style { scale: f.k, anchor_x: f.ax, anchor_y: f.ay })
+                v.col("zoomed", ui.Box { style: grown, w: .Hug, h: .Hug }) { mut v =>
+                    if s.pics.id("photo") is .Some(id) { v.image("photo", ui.Size { w: f.base_w, h: f.base_h }, id); v.describe_image(s.name()) }
+                }
+            }
+        } else {
+            let mid = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center), pad: ui.Insets { left: 24.0, right: 24.0, top: h * 0.5 - 14.0, bottom: 0.0 } })
+            v.text("none", if s.files.len() == 0 { s.ctx.t("view.empty") } else { s.ctx.t("view.broken") }, mid)
+        }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel)) { move e =>
+            match e.kind {
+                .Down { button, clicks } => if !(button is .Left) { .Pass } else if clicks == 2 { if s.zoom == 0.0 { .Send(.Around { by: 1.0 / f.z, x: e.x, y: e.y, w, h }) } else { .Send(.Zoom(0.0)) } } else { .Send(.Grab { x: e.x, y: e.y }) }
+                .Move => if s.grab is .Some(_) { .Send(.Drag { x: e.x, y: e.y, w, h }) } else if s.full && (e.y < BAR) != s.near { .Send(.Near(e.y < BAR)) } else { .Pass }
+                .Up { .. } | .Cancel => .Send(.Drop)
+                .Wheel { dy, precise, .. } => {
+                    let by: f32 = if precise { std.num.clamp<f32>(1.0 - dy * 0.005, 0.8, 1.25) } else if dy > 0.0 { 1.0 / 1.15 } else { 1.15 }
+                    .Send(.Around { by, x: e.x, y: e.y, w, h })
+                }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn tool(mut v: ui.View<Msg>, s: State, name: str, symbol: str, move msg: Msg) {
+    kit.icon_button(mut v, name, s.ctx.t("view.$name"), symbol, .Md, .Ghost, s.ctx.look, move msg)
+}
+
+fn bar_row(mut v: ui.View<Msg>, s: State, z: f32, w: f32) {
+    let t = s.ctx.look.colors()
+    let st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.xy(8.0, 8.0) })
+    v.row("bar", ui.Box { style: st, gap: 2.0, align: .Center, h: .Fixed { pt: BAR } }) { mut v =>
+        tool(mut v, s, "previous", "chevron-left", .Step(-1))
+        tool(mut v, s, "next", "chevron-right", .Step(1))
+        let room = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+        v.col("about", ui.Box { style: room }) { mut v =>
+            if w > 560.0 {
+                v.text_box("name", s.name(), .Fill, .Fixed { pt: 19.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+                v.text_box("facts", s.facts(), .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+            }
+        }
+        if s.shown() {
+            tool(mut v, s, "zoom_out", "zoom-out", .Zoom(z / 1.25))
+            let small = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), radius: 6.0, bg: .Some(t.bg), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.07)) })
+            v.button_box("actual", s.ctx.tr.percent(z.to_f64()), .Fixed { pt: 48.0 }, .Fixed { pt: 32.0 }, small, .Zoom(1.0))
+            v.describe_label("${s.ctx.t("view.actual")}, ${s.ctx.tr.percent(z.to_f64())}")
+            tool(mut v, s, "zoom_in", "zoom-in", .Zoom(z * 1.25))
+            tool(mut v, s, "fit", "zoom-fit", .Zoom(0.0))
+            tool(mut v, s, "left", "rotate-left", .Turn(8))
+            tool(mut v, s, "right", "rotate-right", .Turn(6))
+        }
+        if s.files.len() > 1 { if s.playing { tool(mut v, s, "stop", "pause", .Show) } else { tool(mut v, s, "slideshow", "play", .Show) } }
+        tool(mut v, s, "fullscreen", "maximize", .Full)
+        if s.shown() {
+            tool(mut v, s, "wallpaper", "desktop", .Wallpaper)
+            tool(mut v, s, "print", "printer", .Print)
+        }
+        if s.files.len() > 0 { tool(mut v, s, "trash", "trash", .Trash) }
+    }
+}
+
+/// A short message near the bottom edge.
+fn note(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    if !s.shown() && s.note == s.ctx.t("view.broken") { return }
+    let look = s.ctx.look
+    let t = look.colors()
+    let font = ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center)
+    let tw = std.num.min<f32>(v.measure_text(s.note, font) + 40.0, w - 24.0)
+    let pad = v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets { left: (w - tw) * 0.5, top: h - 64.0, right: 0.0, bottom: 0.0 } })
+    v.col("note", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(t.text), radius: 10.0, pad: ui.Insets.xy(16.0, 10.0) })
+        v.col("card", ui.Box { style: card, w: .Fixed { pt: tw }, h: .Fixed { pt: 40.0 } }) { mut v =>
+            v.text_box("text", s.note, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(t.bg), font }))
+            v.describe_live_polite()
+        }
+    }
+}
+
+fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open(), pics: shell.Pictures.new(), img: image.Image { w: 0, h: 0, pixels: [] }, job: ipc.Child {} }
+    let targets: Vec<str> = []
+    for a in std.os.args() { targets.push(a.clone()) }
+    s.open(targets)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Image Viewer", s.ctx.window(960.0, 680.0, 420.0, 320.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.job.fd >= 0 { sh.fd(s.job.fd, .Printed) }
+            if s.playing { sh.every("slides", std.time.millis(4000), .Tick) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let title = if s.name() == "" { s.ctx.t("view.title") } else { "${s.name()} – ${s.ctx.t("view.title")}" }
+        let waiting = s.pics.waiting()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            if waiting { s.pics.flush(mut w) }
+        })
+        if waiting { r.invalidate(ui.app.MAIN) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run() }; 0 }
+
+test "the folder of a picture is what one can page through" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        for n in ["b.PNG", "a.jpg", "notes.txt", ".hidden.png", "C.svg"] { xdg.write_text("/p/$n", "x")? }
+        let all = pictures_in("/p")
+        assert all.len() == 3 && all[0] == "/p/a.jpg" && all[1] == "/p/b.PNG" && all[2] == "/p/C.svg"
+        assert pictures_in("/nowhere").len() == 0
+    }
+}

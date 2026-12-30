@@ -1,0 +1,86 @@
+# One table for both distributions; packaging/make.py turns it into .deb files and Arch packages.
+# files: paths in the staged tree. debian/arch: dependencies. *_opt: recommended (Debian) or
+# optional (Arch) packages. "=name" is one of ours at the same version.
+
+[bloody-de]
+about = "A Wayland desktop written in the Blood language (complete desktop)"
+files = []
+needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view"]
+debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "foot"]
+arch_opt = ["orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth", "foot: terminal"]
+debian_suggest = ["bloody-de-greeter", "bluez"]
+
+[bloody-de-wgpu]
+about = "GPU library used by the bloody-de programs"
+license = "MIT OR Apache-2.0"
+files = ["usr/lib/bloody-de/libwgpu_native.so", "usr/share/doc/bloody-de-wgpu"]
+debian = ["mesa-vulkan-drivers", "libvulkan1"]
+arch = ["vulkan-icd-loader", "vulkan-swrast"]
+
+[bloody-de-data]
+about = "Translations and wallpapers of the bloody-de desktop"
+any = true
+files = ["usr/share/bloody-de/locale", "usr/share/bloody-de/wallpapers"]
+debian = ["fonts-noto-core", "xkb-data"]
+arch = ["noto-fonts", "xkeyboard-config"]
+debian_opt = ["fonts-noto-cjk", "fonts-noto-color-emoji", "adwaita-icon-theme"]
+arch_opt = ["noto-fonts-cjk: Chinese and Japanese text", "noto-fonts-emoji: emoji", "adwaita-icon-theme: icons"]
+
+[bloody-de-session]
+about = "Session manager of the bloody-de desktop"
+files = ["usr/bin/bloody-session", "usr/share/wayland-sessions/bloody.desktop", "usr/lib/systemd/user/bloody-session.target"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["labwc", "xdg-user-dirs", "dbus-user-session", "libpam-systemd", "libglib2.0-bin", "gsettings-desktop-schemas", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "grim", "wlr-randr"]
+arch = ["labwc", "xorg-xwayland", "xdg-user-dirs", "dbus", "glib2", "gsettings-desktop-schemas", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "grim", "wlr-randr"]
+
+[bloody-de-panel]
+about = "Panel with menu, window list and system controls for bloody-de"
+files = ["usr/bin/bloody-panel"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["pipewire-bin", "wireplumber"]
+arch = ["pipewire", "wireplumber"]
+
+[bloody-de-desktop]
+about = "Wallpaper and desktop icons for bloody-de"
+files = ["usr/bin/bloody-desktop"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+
+[bloody-de-lock]
+about = "Lock screen of the bloody-de desktop"
+files = ["usr/bin/bloody-lock", "etc/pam.d/bloody-lock"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["libpam-runtime"]
+arch = ["pam"]
+
+[bloody-de-polkit]
+about = "Permission prompt of the bloody-de desktop"
+files = ["usr/bin/bloody-polkit"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["polkitd"]
+arch = ["polkit"]
+
+[bloody-de-keyboard]
+about = "On-screen keyboard for bloody-de and other wlroots desktops"
+files = ["usr/bin/bloody-keyboard", "usr/share/applications/bloody-keyboard.desktop"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+
+[bloody-de-calc]
+about = "Calculator with exact arithmetic for bloody-de"
+files = ["usr/bin/bloody-calc", "usr/share/applications/bloody-calc.desktop"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+
+[bloody-de-view]
+about = "Image viewer for bloody-de"
+files = ["usr/bin/bloody-view", "usr/share/applications/bloody-view.desktop"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian_opt = ["cups-client"]
+arch_opt = ["cups: printing"]
+
+[bloody-de-greeter]
+about = "Login screen of the bloody-de desktop, for greetd"
+files = ["usr/bin/bloody-greeter", "usr/bin/bloody-greeter-setup", "usr/share/bloody-de/greetd.toml", "usr/lib/tmpfiles.d/bloody-greeter.conf"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["greetd", "labwc", "libpam-systemd"]
+arch = ["greetd", "labwc"]
+after_install = "systemd-tmpfiles --create bloody-greeter.conf || true"
+note = "To use this login screen run: sudo bloody-greeter-setup"

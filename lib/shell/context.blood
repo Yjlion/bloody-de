@@ -6,6 +6,7 @@ pub struct Context {
     pub look: kit.Palette
     pub tr: i18n.Catalog
     priv watch: ipc.Watch
+    priv dressed: str = ""
 }
 
 pub fn Context.open() -> Context needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -57,3 +58,13 @@ pub fn Context.window(c: Context, w: f32, h: f32, min_w: f32, min_h: f32) -> ui.
 }
 
 pub fn Context.theme(c: Context) -> ui.tokens.Theme { if c.look.dark { .Dark } else { .Light } }
+
+/// Keeps the title and text size of a program's one window current. Windows open with an English
+/// title because the toolkit takes the program's name from it.
+pub fn Context.dress(mut c: Context, mut w: ui.Window, title: str) needs { ui.WindowHost } {
+    let want = "${c.settings.scale} $title"
+    if want == c.dressed { return }
+    let _ = w.set_ui_scale((c.settings.scale * 1000.0).to_u64())
+    let _ = w.set_title(title)
+    c.dressed = want
+}

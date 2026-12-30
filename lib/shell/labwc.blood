@@ -1,5 +1,5 @@
 /// The compositor's configuration, written from the user's settings.
-namespace session
+namespace shell
 
 fn key(k: str, action: str) -> str { "    <keybind key=\"$k\">$action</keybind>\n" }
 fn act(name: str) -> str { "<action name=\"$name\" />" }
@@ -7,7 +7,7 @@ fn run_cmd(cmd: str) -> str { "<action name=\"Execute\" command=\"$cmd\" />" }
 fn snap(to: str) -> str { "<action name=\"SnapToEdge\" direction=\"$to\" />" }
 
 /// `rc.xml`: window behaviour and keyboard shortcuts.
-pub fn rc_xml(s: shell.Settings) -> str {
+fn rc_xml(s: Settings) -> str {
     let out = "<?xml version=\"1.0\"?>\n<!-- Written by bloody-session; changes are overwritten. -->\n<labwc_config>\n"
     let pt = (10.0 * s.scale + 0.5).to_u64()
     out.push("  <core><decoration>server</decoration><gap>0</gap></core>\n  <placement><policy>center</policy></placement>\n")
@@ -41,14 +41,14 @@ pub fn rc_xml(s: shell.Settings) -> str {
 }
 
 /// `themerc-override`: window colours that match the programs.
-pub fn themerc(s: shell.Settings) -> str {
+fn themerc(s: Settings) -> str {
     let look = s.palette()
     let t = look.colors()
     let bg = hex(t.surface)
     let quiet = hex(t.bg)
     let text = hex(t.text)
     let muted = hex(t.muted)
-    let accent = shell.color_text(s.accent)
+    let accent = color_text(s.accent)
     let ink = hex(look.on_accent())
     let border = hex(ui.Color.over_srgb(t.bg, t.text, 0.16))
     "border.width: 1\nwindow.titlebar.padding.height: 4\nwindow.titlebar.padding.width: 6\nwindow.label.text.justify: center\nwindow.active.border.color: $border\nwindow.inactive.border.color: $border\nwindow.active.title.bg.color: $bg\nwindow.inactive.title.bg.color: $quiet\nwindow.active.label.text.color: $text\nwindow.inactive.label.text.color: $muted\nwindow.active.button.unpressed.image.color: $text\nwindow.inactive.button.unpressed.image.color: $muted\nmenu.border.color: $border\nmenu.items.bg.color: $bg\nmenu.items.text.color: $text\nmenu.items.active.bg.color: $accent\nmenu.items.active.text.color: $ink\nosd.bg.color: $bg\nosd.border.color: $border\nosd.label.text.color: $text\nsnapping.overlay.edge.bg.color: $accent 40\n"
@@ -57,11 +57,11 @@ pub fn themerc(s: shell.Settings) -> str {
 fn part(x: f32) -> u32 { (std.num.clamp<f32>(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
 
 fn hex(c: ui.Color) -> str {
-    shell.color_text(part(c.r) << 16 | part(c.g) << 8 | part(c.b))
+    color_text(part(c.r) << 16 | part(c.g) << 8 | part(c.b))
 }
 
 /// `environment`: the keyboard. The layout in use comes first and the others stay reachable for shortcuts.
-pub fn environment(s: shell.Settings) -> str {
+fn environment(s: Settings) -> str {
     let names = ""
     let variants = ""
     for i in 0..s.layouts.len() {
@@ -77,12 +77,13 @@ pub fn environment(s: shell.Settings) -> str {
 }
 
 /// The folder labwc reads, private to this session.
-pub fn folder() -> str needs { ipc.Sock, std.sys.Env } {
+pub fn labwc_folder() -> str needs { ipc.Sock, std.sys.Env } {
     "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run/user/${ipc.Sock.uid()}"}/bloody-de/labwc"
 }
 
-pub fn write_config(s: shell.Settings) needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let dir = folder()
+/// Writes labwc's configuration for a desktop session.
+pub fn write_labwc(s: Settings) needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = labwc_folder()
     xdg.write_text("$dir/rc.xml", rc_xml(s))?
     xdg.write_text("$dir/themerc-override", themerc(s))?
     xdg.write_text("$dir/environment", environment(s))?
@@ -90,8 +91,18 @@ pub fn write_config(s: shell.Settings) needs { ipc.Sock, std.sys.Env, std.sys.Fs
     xdg.write_text("$dir/menu.xml", "<openbox_menu><menu id=\"root-menu\" label=\"\"></menu></openbox_menu>\n")?
 }
 
+/// Writes labwc's configuration for the login screen. One harmless binding of each kind keeps
+/// labwc from adding its default ones, which could start programs before anyone has signed in.
+pub fn write_labwc_greeter(s: Settings) needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = labwc_folder()
+    xdg.write_text("$dir/rc.xml", "<?xml version=\"1.0\"?>\n<labwc_config>\n  <keyboard><keybind key=\"C-A-Delete\"><action name=\"None\" /></keybind></keyboard>\n  <mouse><context name=\"Root\"><mousebind button=\"Right\" action=\"Press\"><action name=\"None\" /></mousebind></context></mouse>\n</labwc_config>\n")?
+    xdg.write_text("$dir/themerc-override", themerc(s))?
+    xdg.write_text("$dir/environment", environment(s))?
+    xdg.write_text("$dir/menu.xml", "<openbox_menu><menu id=\"root-menu\" label=\"\"></menu></openbox_menu>\n")?
+}
+
 test "the layout in use comes first" {
-    let s = shell.Settings { layouts: ["us", "de(neo)", "ara"], layout: 1 }
+    let s = Settings { layouts: ["us", "de(neo)", "ara"], layout: 1 }
     assert environment(s).starts_with("XKB_DEFAULT_LAYOUT=de,ara,us\nXKB_DEFAULT_VARIANT=neo,,\n")
     assert themerc(s).contains("menu.items.active.bg.color: #3584e4")
 }

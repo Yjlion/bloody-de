@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Bloody
+Comment=A Wayland desktop written in Blood
+Exec=systemd-cat --identifier=bloody-session bloody-session
+TryExec=bloody-session
+DesktopNames=Bloody;wlroots;

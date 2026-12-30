@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=On-screen keyboard
+Name[es]=Teclado en pantalla
+Name[fr]=Clavier à l’écran
+Name[de]=Bildschirmtastatur
+Name[pt_BR]=Teclado na tela
+Name[ru]=Экранная клавиатура
+Name[ar]=لوحة المفاتيح على الشاشة
+Name[he]=מקלדת על המסך
+Name[zh_CN]=屏幕键盘
+Name[ja]=スクリーンキーボード
+Exec=bloody-keyboard
+Icon=input-keyboard
+Categories=Utility;Accessibility;

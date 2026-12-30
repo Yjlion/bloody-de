@@ -15,6 +15,12 @@ pub fn input<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, theme: 
     v.field(key, label, value, ui.FieldSpec { style }, { move x => send(move x) })
 }
 
+/// Like `input`, with text of `size` points.
+pub fn input_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, size: f32, theme: Palette, send: |move str| -> Msg) {
+    let style = input_style(mut v, key, theme)
+    v.field(key, label, value, ui.FieldSpec { style, font: .Some(ui.Font.sized(size, ui.FACE_REGULAR)), h: .Fixed { pt: size * 1.4 + 14.0 } }, { move x => send(move x) })
+}
+
 const BULLET: str = "•"
 
 /// A password being typed. The toolkit only ever holds bullets, so the text cannot be drawn,

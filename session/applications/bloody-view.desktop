@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Image Viewer
+Name[es]=Visor de imágenes
+Name[fr]=Visionneuse d’images
+Name[de]=Bildbetrachter
+Name[pt_BR]=Visualizador de imagens
+Name[ru]=Просмотр изображений
+Name[ar]=عارض الصور
+Name[he]=מציג התמונות
+Name[zh_CN]=图片查看器
+Name[ja]=画像ビューアー
+Exec=bloody-view %F
+Icon=image-viewer
+Categories=Graphics;Viewer;
+Keywords=photo;picture;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/svg+xml;image/tiff;image/x-tga;image/qoi;image/x-portable-pixmap;

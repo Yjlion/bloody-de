@@ -69,3 +69,16 @@ pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, th
     })
     v.text_field(key, label, f, .{ style: st }, |move c| send(move c))
 }
+
+/// A key of a calculator or keypad, `h` points high, with its face in the middle.
+pub fn key_button<Msg>(mut v: ui.View<Msg>, key: str, face: str, kind: ButtonKind, h: f32, theme: Palette, move msg: Msg) {
+    let (bg, fg, border, border_w) = button_colors(theme, kind)
+    let ground = if bg.a > 0.0 { bg } else { kit_theme(theme).bg }
+    let (hover_bg, pressed_bg) = kit_button_fill_states(ground, fg)
+    let size: f32 = std.num.clamp<f32>(h * 0.4, 13.0, 22.0)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(size, ui.FACE_MEDIUM, .Center), bg: .Some(ground), hover_bg, pressed_bg, color: .Some(fg), border_w, border: .Some(border)
+        radius: 8.0, pad: ui.Insets.xy(2.0, std.num.max<f32>((h - size * 1.36) * 0.5, 0.0)), focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, face, .Fill, .Fixed { pt: h }, st, move msg)
+}

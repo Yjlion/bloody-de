@@ -1,6 +1,6 @@
 diff -ruN a/app/runner.blood b/app/runner.blood
 --- a/app/runner.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/app/runner.blood	2026-12-30 11:40:44.951424256 -0500
++++ b/app/runner.blood	2026-12-30 14:18:15.685282432 -0500
 @@ -914,7 +914,11 @@
                  } else {
                      decl_spec.kind.surface_mode(start_hidden)
@@ -16,7 +16,7 @@ diff -ruN a/app/runner.blood b/app/runner.blood
                  } else {
 diff -ruN a/app/spec.blood b/app/spec.blood
 --- a/app/spec.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/app/spec.blood	2026-12-30 11:40:44.951424256 -0500
++++ b/app/spec.blood	2026-12-30 14:18:15.685282432 -0500
 @@ -112,6 +112,8 @@
      pub motion: ui.MotionPref = ui.MotionPref.Full
      pub screen_share_private: bool = false
@@ -28,7 +28,7 @@ diff -ruN a/app/spec.blood b/app/spec.blood
  /// Value equality for `ui.tokens.Theme` (`Theme` does not currently derive `Eq`).
 diff -ruN a/host/abi.blood b/host/abi.blood
 --- a/host/abi.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/host/abi.blood	2026-12-30 11:40:44.951424256 -0500
++++ b/host/abi.blood	2026-12-30 14:18:15.685282432 -0500
 @@ -493,6 +493,7 @@
      /// `HostEvent.t_ns` (`0` when no native host clock is linked or while a scripted `--headless-render` shell is open).
      fn now_ns() -> u64 = "blood_ui_now_ns"
@@ -39,7 +39,7 @@ diff -ruN a/host/abi.blood b/host/abi.blood
      /// main thread returns `ui.engine.CLOSE_WRONG_THREAD` (`UI_CLOSE_WRONG_THREAD`, `1`) without
 diff -ruN a/linux/a11y_linux.c b/linux/a11y_linux.c
 --- a/linux/a11y_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/a11y_linux.c	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/a11y_linux.c	2026-12-30 14:18:15.681282275 -0500
 @@ -1,8 +1,8 @@
 -// Optional AT-SPI D-Bus accessibility adapter for Linux (pkg/ui/linux/a11y_linux.c).
 -// Active only when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1);
@@ -1393,7 +1393,7 @@ diff -ruN a/linux/hb_linux.h b/linux/hb_linux.h
 -#endif
 diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 --- a/linux/runs_linux.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/runs_linux.h	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/runs_linux.h	2026-12-30 14:18:15.681282275 -0500
 @@ -0,0 +1,183 @@
 +// Multilingual shaping shared by drawing (text_linux.c) and measuring (wgpu_linux.c): splits a line
 +// into runs of one direction, script and font, picks fallback fonts per character, and shapes the
@@ -1580,7 +1580,7 @@ diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 +#endif
 diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
 --- a/linux/shell_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/shell_linux.c	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/shell_linux.c	2026-12-30 14:18:15.681282275 -0500
 @@ -16,7 +16,7 @@
  UI_LINUX_DEP_LIB("xcb-randr");
  #endif
@@ -1602,6 +1602,15 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
      push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
  }
  
+@@ -839,7 +844,7 @@
+     bool primary = (mods & MOD_PRIMARY) != 0;
+     if (primary && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q)) {
+         push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
+-    } else if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
++    } else if (((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
+         if (!is_repeat) (void)toggle_fullscreen(s);
+     } else if (named != 0) {
+         push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .t_ns = ts });
 @@ -2206,8 +2211,6 @@
      const char *wl = getenv("WAYLAND_DISPLAY");
      const char *x = getenv("DISPLAY");
@@ -1656,7 +1665,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
      if (next.active == 0u) {
 diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
 --- a/linux/shell_linux.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/shell_linux.h	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/shell_linux.h	2026-12-30 14:18:15.681282275 -0500
 @@ -42,7 +42,7 @@
  #include <xkbcommon/xkbcommon-keysyms.h>
  
@@ -1676,7 +1685,7 @@ diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
      bool          is_overlay;
 diff -ruN a/linux/text_linux.c b/linux/text_linux.c
 --- a/linux/text_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/text_linux.c	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/text_linux.c	2026-12-30 14:18:15.681282275 -0500
 @@ -23,7 +23,9 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -2112,7 +2121,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
              continue;
 diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/third_party/ext-session-lock-v1-client-protocol.h
 --- a/linux/third_party/ext-session-lock-v1-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-30 14:18:15.681282275 -0500
 @@ -0,0 +1,684 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2800,7 +2809,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/thir
 +#endif
 diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party/ext-session-lock-v1-protocol.c
 --- a/linux/third_party/ext-session-lock-v1-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-30 14:18:15.681282275 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2901,7 +2910,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party
 +
 diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/third_party/text-input-unstable-v3-client-protocol.h
 --- a/linux/third_party/text-input-unstable-v3-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-30 14:18:15.681282275 -0500
 @@ -0,0 +1,838 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3743,7 +3752,7 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/t
 +#endif
 diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_party/text-input-unstable-v3-protocol.c
 --- a/linux/third_party/text-input-unstable-v3-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-30 14:18:15.681282275 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3844,7 +3853,7 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_pa
 +
 diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
 --- a/linux/ui_linux.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/ui_linux.h	2026-12-30 11:40:44.947424099 -0500
++++ b/linux/ui_linux.h	2026-12-30 14:18:15.681282275 -0500
 @@ -157,7 +157,7 @@
  
  // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
@@ -3869,7 +3878,7 @@ diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
  // by FreeType from the faces Fontconfig finds, shaped by HarfBuzz.
 diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
 --- a/linux/wayland_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wayland_linux.c	2026-12-30 11:40:44.943423941 -0500
++++ b/linux/wayland_linux.c	2026-12-30 14:18:15.681282275 -0500
 @@ -14,6 +14,9 @@
  // The host and its standalone smoke driver both build this backend via shell_linux.c.
  #include "protocols/wlr-layer-shell-unstable-v1-protocol.c"
@@ -4201,7 +4210,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
          float cw_in = (isfinite(next.w) && next.w > 0.0f) ? next.w : 1.0f;
 diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
 --- a/linux/wayland_stubs.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wayland_stubs.c	2026-12-30 11:40:44.943423941 -0500
++++ b/linux/wayland_stubs.c	2026-12-30 14:18:15.681282275 -0500
 @@ -13,4 +13,6 @@
      (void)handle;
      return 0;
@@ -4211,7 +4220,7 @@ diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
  #endif
 diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
 --- a/linux/wgpu_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wgpu_linux.c	2026-12-30 11:40:44.943423941 -0500
++++ b/linux/wgpu_linux.c	2026-12-30 14:18:15.681282275 -0500
 @@ -2243,7 +2243,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
@@ -4333,7 +4342,7 @@ diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
          ui_measure_width_store(
 diff -ruN a/package.blood b/package.blood
 --- a/package.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/package.blood	2026-12-30 11:40:44.943423941 -0500
++++ b/package.blood	2026-12-30 14:18:15.681282275 -0500
 @@ -6,17 +6,16 @@
      caps: []
      test_caps: [.Env, .Fs, .Process, .Stdio]
@@ -4366,7 +4375,7 @@ diff -ruN a/package.blood b/package.blood
              ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
 diff -ruN a/render_plan/package.blood b/render_plan/package.blood
 --- a/render_plan/package.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/render_plan/package.blood	2026-12-30 11:40:44.963424730 -0500
++++ b/render_plan/package.blood	2026-12-30 14:18:15.689282589 -0500
 @@ -2,5 +2,5 @@
  Package {
      name: "ui.render_plan"
@@ -4376,7 +4385,7 @@ diff -ruN a/render_plan/package.blood b/render_plan/package.blood
  }
 diff -ruN a/sem.blood b/sem.blood
 --- a/sem.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/sem.blood	2026-12-30 11:40:44.939423784 -0500
++++ b/sem.blood	2026-12-30 14:18:15.677282119 -0500
 @@ -8,3 +8,5 @@
  pub const DISABLED: u8 = 8u8
  pub const SELECTABLE: u8 = 16u8
@@ -4385,7 +4394,7 @@ diff -ruN a/sem.blood b/sem.blood
 +pub const SECRET: u8 = 64u8
 diff -ruN a/slab/field.blood b/slab/field.blood
 --- a/slab/field.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/slab/field.blood	2026-12-30 11:40:44.939423784 -0500
++++ b/slab/field.blood	2026-12-30 14:18:15.677282119 -0500
 @@ -465,9 +465,21 @@
          let u16_lo = ui.edit_utf16(bytes, text_at.to_u64(), sel_lo.to_u64(), sel_lo.to_u64())
          let u16_hi = if sel_lo == sel_hi { u16_lo } else { ui.edit_utf16(bytes, text_at.to_u64(), sel_hi.to_u64(), sel_hi.to_u64()) }
@@ -4410,7 +4419,7 @@ diff -ruN a/slab/field.blood b/slab/field.blood
      let .Some(node) = decl.find(field) else { return .None }
 diff -ruN a/ui_host_abi.h b/ui_host_abi.h
 --- a/ui_host_abi.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/ui_host_abi.h	2026-12-30 11:40:44.935423626 -0500
++++ b/ui_host_abi.h	2026-12-30 14:18:15.677282119 -0500
 @@ -156,6 +156,7 @@
  #define UI_A11Y_FLAG_DISABLED 8u
  #define UI_A11Y_FLAG_SELECTABLE 16u
@@ -4421,7 +4430,7 @@ diff -ruN a/ui_host_abi.h b/ui_host_abi.h
  // EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
 diff -ruN a/wayland.blood b/wayland.blood
 --- a/wayland.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/wayland.blood	2026-12-30 11:40:44.935423626 -0500
++++ b/wayland.blood	2026-12-30 14:18:15.677282119 -0500
 @@ -3,7 +3,8 @@
  
  /// Stacking order, from wallpaper to the topmost overlay.

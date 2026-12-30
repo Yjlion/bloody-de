@@ -1,0 +1,43 @@
+/// Whether the display hardware can draw 3D, or is one of the simple cards virtual machines have.
+namespace system
+
+const CARDS: str = "/sys/class/drm"
+const SIMPLE: [str; 11] = ["bochs-drm", "bochs-drmkms", "bochs", "qxl", "cirrus", "vboxvideo", "hyperv_drm", "simple-framebuffer", "simpledrm", "ast", "mgag200"]
+
+fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+
+/// True when there are display cards and none of them has 3D.
+pub fn simple_graphics() -> bool needs { std.sys.Fs } {
+    let seen = false
+    let cards = std.sys.Fs.list(CARDS) catch { _ => return false }
+    for c in cards {
+        if !c.name.starts_with("card") || c.name.contains("-") { continue }
+        seen = true
+        let dir = "$CARDS/${c.name}/device"
+        let driver = ""
+        for line in read("$dir/uevent").split("\n") { if line.starts_with("DRIVER=") { driver = line[7..line.len()].trim().clone() } }
+        if driver == "virtio-pci" || driver == "virtio-mmio" || driver == "virtio_gpu" {
+            // The first feature bit says whether the host lends its 3D.
+            let bits = read("$dir/features")
+            for e in std.sys.Fs.list(dir) catch { _ => [] } { if e.name.starts_with("virtio") { bits = read("$dir/${e.name}/features") } }
+            if bits.starts_with("0") { continue }
+            return false
+        }
+        let simple = false
+        for x in SIMPLE { if x == driver { simple = true } }
+        if !simple { return false }
+    }
+    seen
+}
+
+test "a virtual card counts as simple only without 3D" {
+    provide { std.sys.MemFs } {
+        assert !simple_graphics()
+        xdg.write_text("/sys/class/drm/card0/device/uevent", "DRIVER=virtio-pci\nPCI_ID=1AF4:1050\n")?
+        xdg.write_text("/sys/class/drm/card0/device/virtio1/features", "0100000000\n")?
+        xdg.write_text("/sys/class/drm/card0-Virtual-1/status", "connected\n")?
+        assert simple_graphics()
+        xdg.write_text("/sys/class/drm/card0/device/virtio1/features", "1100000000\n")?
+        assert !simple_graphics()
+    }
+}

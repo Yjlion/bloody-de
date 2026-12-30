@@ -1,4 +1,5 @@
-/// `bloody-greeter`: signs people in through greetd, then starts the desktop they chose.
+/// `bloody-greeter`: signs people in through greetd, then starts the desktop they chose. greetd
+/// starts it on a bare terminal, where it first runs labwc with itself inside.
 namespace greeter
 
 /// The Wayland desktops that are installed, ours first.
@@ -28,6 +29,13 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         auth.guard()
         let Some(socket) = std.sys.Env.var_non_empty("GREETD_SOCK") else {
             std.sys.Stdio.eprintln("bloody-greeter: greetd starts this program; GREETD_SOCK is not set")
+            return 1
+        }
+        if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None {
+            shell.write_labwc_greeter(shell.load_settings()) catch { _ => { std.sys.Stdio.eprintln("bloody-greeter: cannot write to ${shell.labwc_folder()}"); return 1 } }
+            if system.simple_graphics() { ipc.set_env("WLR_RENDERER", "pixman") }
+            let e = ipc.exec(["labwc", "-C", shell.labwc_folder(), "-S", "bloody-greeter"])
+            std.sys.Stdio.eprintln("bloody-greeter: ${e.what}")
             return 1
         }
         let l = auth.Login.new(shell.Context.open(), true, auth.User { name: "", full: "" })

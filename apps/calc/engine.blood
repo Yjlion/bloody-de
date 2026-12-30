@@ -1,0 +1,312 @@
+/// Arithmetic on text such as `2 × (3 + 4)`. Sums, products and roots without a remainder are
+/// exact to 28 digits; everything else continues with 15 digits.
+namespace calc
+
+/// A number and whether it is exact.
+@derive(Copy)
+pub enum Num { Exact(decimal.Decimal), Rough(f64) }
+
+/// Why there is no result; the key of a message.
+pub struct Wrong { pub key: str }
+
+fn exact(n: i64) -> Num { .Exact(decimal.Decimal.from_i64(n)) }
+
+pub fn Num.f64(x: Num) -> f64 { match x { .Exact(d) => d.to_f64(), .Rough(f) => f } }
+
+fn rough(x: f64) -> Num fails { Wrong } {
+    if std.f64.is_nan(x) { fail Wrong { key: "calc.undefined" } }
+    if !std.f64.is_finite(x) { fail Wrong { key: "calc.too_big" } }
+    .Rough(x)
+}
+
+fn add(a: Num, b: Num, minus: bool) -> Num fails { Wrong } {
+    if a is .Exact(x) && b is .Exact(y) {
+        let sum: Option<decimal.Decimal> = try { .Some(if minus { x.checked_sub(y)? } else { x.checked_add(y)? }) } catch { _ => .None }
+        if sum is .Some(s) { return .Exact(s) }
+    }
+    rough(if minus { a.f64() - b.f64() } else { a.f64() + b.f64() })?
+}
+
+/// Whether a product or quotient ran out of digits: the decimal type then keeps 28 places, which is
+/// far too few digits for tiny numbers.
+fn thin(d: decimal.Decimal, near: f64) -> bool { near != 0.0 && std.f64.abs(near) < 0.000000000001 }
+
+fn mul(a: Num, b: Num) -> Num fails { Wrong } {
+    let near = a.f64() * b.f64()
+    if a is .Exact(x) && b is .Exact(y) {
+        let p: Option<decimal.Decimal> = try { .Some(x.checked_mul(y)?) } catch { _ => .None }
+        if p is .Some(d) && !thin(d, near) { return .Exact(d) }
+    }
+    rough(near)?
+}
+
+fn div(a: Num, b: Num) -> Num fails { Wrong } {
+    if b.f64() == 0.0 { fail Wrong { key: "calc.by_zero" } }
+    let near = a.f64() / b.f64()
+    if a is .Exact(x) && b is .Exact(y) {
+        let q: Option<decimal.Decimal> = try { .Some(x.checked_div(y)?) } catch { _ => .None }
+        if q is .Some(d) && !thin(d, near) { return .Exact(d) }
+    }
+    rough(near)?
+}
+
+fn power(a: Num, b: Num) -> Num fails { Wrong } {
+    if b is .Exact(e) && e.is_integer() {
+        let n = e.to_i64_trunc() catch { _ => 1000 }
+        if n >= -200 && n <= 200 && a is .Exact(_) {
+            if n < 0 && a.f64() == 0.0 { fail Wrong { key: "calc.by_zero" } }
+            let out = exact(1)
+            for _i in 0i64..(if n < 0 { -n } else { n }) { out = mul(out, a)? }
+            return if n < 0 { div(exact(1), out)? } else { out }
+        }
+    }
+    rough(std.f64.pow(a.f64(), b.f64()))?
+}
+
+fn factorial(a: Num) -> Num fails { Wrong } {
+    let ok = a is .Exact(d) && d.is_integer() && !d.is_negative()
+    if !ok { fail Wrong { key: "calc.undefined" } }
+    if a.f64() > 170.0 { fail Wrong { key: "calc.too_big" } }
+    let out = exact(1)
+    let n = a.f64().to_i64()
+    let i: i64 = 2
+    while i <= n { out = mul(out, exact(i))?; i += 1 }
+    out
+}
+
+fn root(a: Num) -> Num fails { Wrong } {
+    if a.f64() < 0.0 { fail Wrong { key: "calc.undefined" } }
+    let r = std.f64.sqrt(a.f64())
+    // A root that squares back exactly, like √2.25, stays exact.
+    if a is .Exact(x) {
+        let near: Option<decimal.Decimal> = try { .Some(decimal.Decimal.from_f64(r)?.normalize()) } catch { _ => .None }
+        if near is .Some(d) {
+            let square: Option<decimal.Decimal> = try { .Some(d.checked_mul(d)?) } catch { _ => .None }
+            if square is .Some(s) && s.cmp(x) is .Equal { return .Exact(d) }
+        }
+    }
+    rough(r)?
+}
+
+const PI: f64 = 3.141592653589793
+const E: f64 = 2.718281828459045
+
+/// Sine and the others give clean zeros where the rounded π would leave a speck.
+fn clean(x: f64) -> f64 { if std.f64.abs(x) < 0.0000000000000005 { 0.0 } else { x } }
+
+fn call(name: str, a: Num, degrees: bool) -> Num fails { Wrong } {
+    let x = a.f64()
+    let turn = if degrees { PI / 180.0 } else { 1.0 }
+    match name {
+        "sqrt" | "√" => root(a)?
+        "abs" => if x < 0.0 { add(exact(0), a, true)? } else { a }
+        "sin" => rough(clean(std.f64.sin(x * turn)))?
+        "cos" => rough(clean(std.f64.cos(x * turn)))?
+        "tan" => {
+            if std.f64.abs(std.f64.cos(x * turn)) < 0.000000000000001 { fail Wrong { key: "calc.undefined" } }
+            rough(clean(std.f64.tan(x * turn)))?
+        }
+        "asin" => rough(std.f64.asin(x) / turn)?
+        "acos" => rough(std.f64.acos(x) / turn)?
+        "atan" => rough(std.f64.atan(x) / turn)?
+        "ln" => { if x <= 0.0 { fail Wrong { key: "calc.undefined" } }; rough(std.f64.ln(x))? }
+        "log" => { if x <= 0.0 { fail Wrong { key: "calc.undefined" } }; rough(std.f64.log10(x))? }
+        "exp" => rough(std.f64.exp(x))?
+        _ => fail Wrong { key: "calc.unclear" }
+    }
+}
+
+/// Reads an expression from left to right.
+/// `share` is set after a value that ended in `%`.
+struct Reader { chars: Vec<u32>, at: u64 = 0, mark: u32, degrees: bool, last: Num, depth: u64 = 0, share: bool = false }
+
+fn Reader.peek(mut r: Reader) -> u32 {
+    while r.at < r.chars.len() && (r.chars[r.at] == 32 || r.chars[r.at] == 0xa0 || r.chars[r.at] == 0x202f) { r.at += 1 }
+    if r.at < r.chars.len() { r.chars[r.at] } else { 0 }
+}
+
+fn Reader.take(mut r: Reader, any: str) -> bool {
+    let c = r.peek()
+    if c == 0 { return false }
+    for x in any.chars() { let u: u32 = x; if u == c { r.at += 1; return true } }
+    false
+}
+
+fn digit(c: u32) -> bool { c >= 48 && c <= 57 }
+fn letter(c: u32) -> bool { c >= 97 && c <= 122 }
+
+fn Reader.sum(mut r: Reader) -> Num fails { Wrong } {
+    r.depth += 1
+    if r.depth > 100 { fail Wrong { key: "calc.unclear" } }
+    let left = r.product()?
+    loop {
+        let minus = if r.take("+") { false } else if r.take("-−–") { true } else { break }
+        let right = r.product()?
+        // 200 + 10 % means ten per cent more than 200.
+        left = if r.share { mul(left, add(exact(1), right, minus)?)? } else { add(left, right, minus)? }
+    }
+    r.depth -= 1
+    left
+}
+
+fn Reader.product(mut r: Reader) -> Num fails { Wrong } {
+    let left = r.sign()?
+    loop {
+        if r.take("*×·") { left = mul(left, r.sign()?)?; r.share = false }
+        else if r.take("/÷:") { left = div(left, r.sign()?)?; r.share = false }
+        else {
+            // Side by side means times: 2π, 3(4+5).
+            let c = r.peek()
+            if c == '(' || c == 'π' || c == '√' || letter(c) { left = mul(left, r.sign()?)?; r.share = false } else { return left }
+        }
+    }
+}
+
+fn Reader.sign(mut r: Reader) -> Num fails { Wrong } {
+    if r.take("-−–") { return add(exact(0), r.sign()?, true)? }
+    if r.take("+") { return r.sign()? }
+    let base = r.after()?
+    if r.take("^") { r.share = false; return power(base, r.sign()?)? }
+    base
+}
+
+/// A value with what may follow it: `!`, `²`, `%`.
+fn Reader.after(mut r: Reader) -> Num fails { Wrong } {
+    let x = r.value()?
+    r.share = false
+    loop {
+        if r.take("!") { x = factorial(x)? }
+        else if r.take("²") { x = mul(x, x)? }
+        else if r.take("%٪") { x = div(x, exact(100))?; r.share = true }
+        else { return x }
+    }
+}
+
+fn Reader.value(mut r: Reader) -> Num fails { Wrong } {
+    let c = r.peek()
+    if c == 0 { fail Wrong { key: "calc.unfinished" } }
+    if r.take("(") {
+        let x = r.sum()?
+        // A bracket still open at the end is as good as closed.
+        if !r.take(")") && r.peek() != 0 { fail Wrong { key: "calc.unclear" } }
+        return x
+    }
+    if r.take("√") { return root(r.after()?)? }
+    if r.take("π") { return .Rough(PI) }
+    if digit(c) || c == '.' || c == r.mark { return r.number()? }
+    if !letter(c) { fail Wrong { key: "calc.unclear" } }
+    let name = ""
+    while r.at < r.chars.len() && letter(r.chars[r.at]) { std.text.push_scalar(mut name, r.chars[r.at]); r.at += 1 }
+    match name {
+        "pi" => .Rough(PI)
+        "e" => .Rough(E)
+        "ans" => r.last
+        _ => {
+            let x = if r.peek() == '(' { r.value()? } else { r.after()? }
+            call(name, x, r.degrees)?
+        }
+    }
+}
+
+fn Reader.number(mut r: Reader) -> Num fails { Wrong } {
+    let text = ""
+    let dots: u64 = 0
+    while r.at < r.chars.len() {
+        let c = r.chars[r.at]
+        if digit(c) { std.text.push_scalar(mut text, c) }
+        else if c == '.' || c == r.mark { dots += 1; text.push(".") }
+        else if (c == 'e' || c == 'E') && r.at + 1 < r.chars.len() && (digit(r.chars[r.at + 1]) || ((r.chars[r.at + 1] == '-' || r.chars[r.at + 1] == '+') && r.at + 2 < r.chars.len() && digit(r.chars[r.at + 2]))) {
+            text.push("e")
+            r.at += 1
+            std.text.push_scalar(mut text, r.chars[r.at])
+        }
+        else { break }
+        r.at += 1
+    }
+    if dots > 1 || text == "." { fail Wrong { key: "calc.unclear" } }
+    if text.starts_with(".") { text = "0$text" }
+    let d: Option<decimal.Decimal> = try { .Some(decimal.Decimal.parse(text)?) } catch { _ => .None }
+    let f = std.num.parse_f64(text) ?? 0.0
+    if d is .Some(x) && (!x.is_zero() || f == 0.0) && !thin(x, f) { return .Exact(x) }
+    rough(f)?
+}
+
+/// Works out `text`. `mark` is the language's decimal separator (a point always works), `last` the
+/// value of `ans`.
+pub fn eval(text: str, mark: str, degrees: bool, last: Num) -> Num fails { Wrong } {
+    let chars: Vec<u32> = []
+    for c in text.chars() { let u: u32 = c; chars.push(if u >= 65 && u <= 90 && u != 'E' { u + 32 } else { u }) }
+    let m: u32 = '.'
+    for c in mark.chars() { let u: u32 = c; m = u }
+    let r = Reader { chars, mark: m, degrees, last }
+    let x = r.sum()?
+    if r.peek() != 0 { fail Wrong { key: "calc.unclear" } }
+    x
+}
+
+/// The number in plain digits with a point, or like `1.5e40` when it is very large or small.
+pub fn Num.plain(x: Num) -> str {
+    let f = x.f64()
+    let size = std.f64.abs(f)
+    if f == 0.0 { return "0" }
+    if x is .Exact(d) && size < 1e21 && size >= 0.0000001 { return d.normalize().to_str() }
+    let e = std.f64.floor(std.f64.log10(size)).to_i64()
+    let plain = e >= -7 && e < 15
+    let scaled = if plain { f } else { f / std.f64.pow(10.0, e.to_f64()) }
+    let places: i64 = if plain { 14 - e } else { 13 }
+    let d = try { decimal.Decimal.from_f64(scaled)?.round_dp(std.num.clamp<i64>(places, 0, 28).to_u8())?.normalize().to_str() } catch { _ => "$scaled" }
+    if plain { d } else { "${d}e$e" }
+}
+
+fn check(text: str) -> str {
+    let x = eval(text, ",", true, exact(7)) catch { Wrong { key } => return key }
+    x.plain()
+}
+
+test "arithmetic is exact and follows the usual order" {
+    assert check("0.1 + 0.2") == "0.3"
+    assert check("2 + 3 × 4") == "14"
+    assert check("(2+3)*4") == "20"
+    assert check("2^3^2") == "512"
+    assert check("-2^2") == "-4"
+    assert check("2^-2") == "0.25"
+    assert check("1 ÷ 3 × 3") == "0.9999999999999999999999999999" || check("1 ÷ 3 × 3") == "1"
+    assert check("10 - 4 - 3") == "3"
+    assert check("7,5 + 0,5") == "8"
+    assert check("12345678901234567890 + 1") == "12345678901234567891"
+}
+
+test "per cent, factorial, roots and names" {
+    assert check("200 + 10%") == "220"
+    assert check("200 − 10 %") == "180"
+    assert check("50%") == "0.5"
+    assert check("200 × 10%") == "20"
+    assert check("5!") == "120"
+    assert check("√(2.25)") == "1.5"
+    assert check("√16 + 1") == "5"
+    assert check("sqrt(2)") == "1.41421356237309" || check("sqrt(2)") == "1.4142135623731"
+    assert check("sin(30)") == "0.5" && check("cos(90)") == "0"
+    assert check("2π").starts_with("6.2831853071795")
+    assert check("ans × 2") == "14"
+    assert check("3²") == "9"
+    assert check("2(3+4)") == "14"
+    assert check("ln(e)") == "1" && check("log(1000)") == "3"
+}
+
+test "very large and very small numbers" {
+    assert check("2^300").ends_with("e90")
+    assert check("1e-20 × 3") == "3e-20"
+    assert check("20!") == "2432902008176640000"
+    assert check("10^400") == "calc.too_big"
+}
+
+test "mistakes are named" {
+    assert check("1/0") == "calc.by_zero"
+    assert check("√(-1)") == "calc.undefined"
+    assert check("tan(90)") == "calc.undefined"
+    assert check("2 +") == "calc.unfinished"
+    assert check("2 $$ 3") == "calc.unclear"
+    assert check("1.2.3") == "calc.unclear"
+    assert check("foo(2)") == "calc.unclear"
+    assert check("(2+3") == "5"
+}

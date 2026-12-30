@@ -1,0 +1,26 @@
+#!/bin/sh
+# Makes greetd show the bloody-de login screen. "bloody-greeter-setup --undo" goes back.
+set -eu
+[ "$(id -u)" = 0 ] || { echo "Run this as root: sudo bloody-greeter-setup" >&2; exit 1; }
+config=/etc/greetd/config.toml; old=/etc/greetd/config.toml.before-bloody; other=/etc/greetd/display-manager.before-bloody
+if [ "${1:-}" = --undo ]; then
+    [ -e "$old" ] && mv "$old" "$config"
+    if [ -e "$other" ]; then
+        systemctl disable greetd.service
+        systemctl enable --force "$(cat "$other")"
+        rm "$other"
+    fi
+    echo "The old login screen comes back at the next start."
+    exit 0
+fi
+# Keep what was there the first time only, so that running this twice loses nothing.
+[ -e "$old" ] || [ ! -e "$config" ] || cp -p "$config" "$old"
+cp /usr/share/bloody-de/greetd.toml "$config"
+now=$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || true); now=${now##*/}
+if [ -n "$now" ] && [ "$now" != greetd.service ]; then
+    echo "$now" > "$other"
+    systemctl disable "$now"
+fi
+systemctl enable --force greetd.service
+systemctl set-default graphical.target
+echo "The bloody-de login screen appears at the next start."

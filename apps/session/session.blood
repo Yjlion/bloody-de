@@ -67,8 +67,10 @@ fn prepare() -> u8 needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, s
     if has != lang && locale_for(lang) is .Some(l) { ipc.set_env("LANG", l); ipc.set_env("LC_ALL", "") }
     ipc.set_env("LANGUAGE", lang.replace("-", "_"))
     ipc.set_env("QT_QPA_PLATFORM", std.sys.Env.var_non_empty("QT_QPA_PLATFORM") ?? "wayland;xcb")
-    write_config(s) catch { _ => { say("cannot write to ${folder()}"); return 1 } }
-    let e = ipc.exec(["labwc", "-C", folder(), "-S", "bloody-session inside"])
+    // Without 3D the compositor's simple renderer is faster, and some virtual cards show torn tiles with the other.
+    if std.sys.Env.var_non_empty("WLR_RENDERER") is .None && system.simple_graphics() { ipc.set_env("WLR_RENDERER", "pixman") }
+    shell.write_labwc(s) catch { _ => { say("cannot write to ${shell.labwc_folder()}"); return 1 } }
+    let e = ipc.exec(["labwc", "-C", shell.labwc_folder(), "-S", "bloody-session inside"])
     say(e.what)
     1
 }
@@ -192,7 +194,7 @@ fn Session.command(mut s: Session, c: str) needs { ipc.Sock, std.sys.Clock, std.
 
 fn Session.settings_changed(mut s: Session) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if !s.ctx.refresh() { return }
-    write_config(s.ctx.settings) catch { _ => say("cannot write to ${folder()}") }
+    shell.write_labwc(s.ctx.settings) catch { _ => say("cannot write to ${shell.labwc_folder()}") }
     quietly("labwc", ["--reconfigure"])
     dress_others(s.ctx.settings)
     s.watch_idle()

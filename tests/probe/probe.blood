@@ -76,15 +76,29 @@ fn keys(tokens: [str]) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl
     let k = wl.Keyboard.open()?
     k.keymap(wl.layout_keymap("pc+us+inet(evdev)"))?
     settle()
+    let held: u32 = 0
     for t in tokens {
         let n = std.num.parse_u64(if t.starts_with("+") || t.starts_with("-") || t.starts_with("w") { t[1..t.len()].clone() } else { t.clone() }) ?? 0
         if t.starts_with("w") { std.sys.Clock.sleep(std.time.millis(n.to_i64())) }
         else if t.starts_with("+") { k.key(n.to_u32(), true)? }
         else if t.starts_with("-") { k.key(n.to_u32(), false)? }
         else { tap(mut k, n.to_u32())? }
+        // The compositor leaves it to a virtual keyboard to say which modifiers are held.
+        let bit: u32 = match n { 29 => 4, 42 => 1, 56 => 8, 125 => 64, _ => 0 }
+        if bit != 0 && t.starts_with("+") { held = held | bit; k.mods(held)? } else if bit != 0 && t.starts_with("-") { held = held & (255 - bit); k.mods(held)? }
         k.sync()?
     }
     k.close()
+}
+
+/// Writes a JPEG picture with some detail in it.
+fn photo(path: str, w: u64, h: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: Vec.with_capacity(w * h * 4) }
+    for y in 0..h {
+        for x in 0..w { img.pixels.push((x * 255 / w).to_u8()); img.pixels.push((y * 255 / h).to_u8()); img.pixels.push(((x ^ y) & 127).to_u8()); img.pixels.push(255) }
+    }
+    let jpeg = image.jpeg_encode(img, 85) catch { _ => return }
+    std.sys.Fs.write(path, jpeg)?
 }
 
 fn type_text(text: str) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
@@ -126,8 +140,9 @@ fn run(a: Vec<str>) needs { std.sys.Host, ipc.Sock } fails { std.sys.IoError, db
         "type" => type_text(a.get(1) ?? "")?,
         "ime" => ime(a.get(1) ?? "", a.get(2) ?? "")?,
         "idle" => idle()?,
+        "photo" => photo(a.get(1) ?? "", std.num.parse_u64(a.get(2) ?? "") ?? 0, std.num.parse_u64(a.get(3) ?? "") ?? 0)?,
         "pointer" => pointer(a.view_of()[1..a.len()])?,
-        _ => std.sys.Stdio.eprintln("usage: probe dbus-serve|type-layouts|keys TOKEN...|type TEXT|ime DRAFT TEXT|idle"),
+        _ => std.sys.Stdio.eprintln("usage: probe dbus-serve|type-layouts|keys TOKEN...|type TEXT|ime DRAFT TEXT|idle|photo FILE WIDTH HEIGHT"),
     }
 }
 

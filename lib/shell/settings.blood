@@ -29,6 +29,7 @@ pub struct Settings {
     pub lock_on_sleep: bool = true
     pub screen_reader: bool = false
     pub show_hidden: bool = false
+    pub calc_scientific: bool = false
 }
 
 /// The fit's name in the settings file.
@@ -104,6 +105,8 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     if t.get_bool("screen_reader") is .Some(v) { s.screen_reader = v }
     t = table(doc, "files")
     if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
+    t = table(doc, "calculator")
+    if t.get_bool("scientific") is .Some(v) { s.calc_scientific = v }
 }
 
 /// Only characters XKB names use, so that a value can go into a configuration file unquoted.
@@ -116,9 +119,40 @@ fn plain(s: str) -> bool {
 
 fn valid_layout(s: str) -> bool { s != "" && s.len() < 40 && plain(s) && !s.contains(",") }
 
+/// Takes the layouts from a system file: `XKBLAYOUT=us,de` or `Option "XkbLayout" "us,de"`.
+fn Settings.read_keyboard(mut s: Settings, text: str) {
+    let names = ""
+    let variants = ""
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l.starts_with("#") { continue }
+        for (want, layout) in [("xkblayout", true), ("xkbvariant", false)] {
+            let low = l.lower()
+            let at = low.find(want) catch { _ => continue }
+            let rest = l[at + want.len()..l.len()].clone()
+            let bare = rest.replace("\"", " ").replace("=", " ")
+            if layout { names = bare.trim().clone() } else { variants = bare.trim().clone() }
+        }
+    }
+    let found: Vec<str> = []
+    let others: Vec<str> = []
+    for v in variants.split(",") { others.push(v.trim().clone()) }
+    for n in names.split(",") {
+        let one = n.trim().clone()
+        let v = others.get(found.len()) ?? ""
+        if v != "" { one = "$one($v)" }
+        if valid_layout(one) { found.push(one) }
+    }
+    if found.len() > 0 { s.layouts = found }
+}
+
 /// The system's settings with the user's on top.
 pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let s = Settings {}
+    // Where Debian, localectl on Arch, and older setups keep the keyboard; later ones win.
+    for path in ["/etc/X11/xorg.conf.d/00-keyboard.conf", "/etc/vconsole.conf", "/etc/default/keyboard"] {
+        s.read_keyboard(std.sys.Fs.read_text(path) catch { _ => continue })
+    }
     let dirs = xdg.config_dirs()
     let i = dirs.len()
     while i > 0 {
@@ -163,6 +197,16 @@ test "settings read, clamp and refuse nonsense" {
     assert s.layouts.len() == 2 && s.layouts[1] == "ara(qwerty)" && s.layout_options == ""
     assert s.lock_after == 10 && s.screen_off_after == 0
     assert color_text(0x00ab09) == "#00ab09"
+}
+
+test "the system's keyboard is the starting point" {
+    let s = Settings {}
+    s.read_keyboard("# KEYBOARD\nXKBMODEL=\"pc105\"\nXKBLAYOUT=\"de,us\"\nXKBVARIANT=\"nodeadkeys,\"\nXKBOPTIONS=\"\"\n")
+    assert s.layouts.len() == 2 && s.layouts[0] == "de(nodeadkeys)" && s.layouts[1] == "us"
+    s.read_keyboard("Section \"InputClass\"\n Option \"XkbLayout\" \"fr\"\nEndSection\n")
+    assert s.layouts.len() == 1 && s.layouts[0] == "fr"
+    s.read_keyboard("KEYMAP=us\n")
+    assert s.layouts[0] == "fr"
 }
 
 test "saving keeps comments and survives a read back" {

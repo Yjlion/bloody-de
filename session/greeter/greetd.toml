@@ -1,0 +1,7 @@
+# greetd's configuration for the bloody-de login screen, put in place by bloody-greeter-setup.
+[terminal]
+vt = @VT@
+
+[default_session]
+command = "systemd-cat --identifier=bloody-greeter bloody-greeter"
+user = "@USER@"

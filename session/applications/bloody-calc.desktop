@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Name[es]=Calculadora
+Name[fr]=Calculatrice
+Name[de]=Rechner
+Name[pt_BR]=Calculadora
+Name[ru]=Калькулятор
+Name[ar]=الآلة الحاسبة
+Name[he]=מחשבון
+Name[zh_CN]=计算器
+Name[ja]=電卓
+Exec=bloody-calc
+Icon=accessories-calculator
+Categories=Utility;Calculator;
+Keywords=math;sum;

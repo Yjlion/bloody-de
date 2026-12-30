@@ -1,0 +1,217 @@
+/// `bloody-calc`: type or press a calculation; finished ones stay above, ready to use again.
+namespace calc
+
+enum Msg {
+    Settings
+    Shown(bool)
+    Text(str)
+    /// Adds text at the end.
+    Put(str)
+    Back
+    Clear
+    Equals
+    Mode(u64)
+    Degrees(u64)
+    Again(u64)
+    ClearHistory
+    /// Goes through earlier calculations with the arrow keys.
+    Older(i64)
+}
+
+struct Entry { text: str, result: str }
+
+struct State {
+    ctx: shell.Context
+    text: str = ""
+    history: Vec<Entry> = []
+    /// Which entry the arrow keys are at, counted from the newest; 0 is the new calculation.
+    back: u64 = 0
+    last: Num
+    /// The text came from Equals, so a digit starts afresh and an operator goes on.
+    finished: bool = false
+    wrong: str = ""
+    science: bool = false
+    degrees: bool = true
+    fresh: bool = true
+}
+
+const HISTORY: u64 = 100
+
+/// The message shown under the calculation: the result so far, or what is wrong.
+fn State.note(s: State) -> str {
+    if s.wrong != "" { return s.ctx.t(s.wrong) }
+    if s.finished || s.text.trim() == "" { return "" }
+    // While someone is typing, an unfinished calculation is not a mistake.
+    let x = eval(s.text, s.ctx.tr.decimal_mark(), s.degrees, s.last) catch { _ => return "" }
+    let shown = s.show(x)
+    if shown == s.text.trim() { "" } else { "= $shown" }
+}
+
+fn State.show(s: State, x: Num) -> str {
+    let p = x.plain()
+    let e = p.find("e") catch { _ => return s.ctx.tr.decimal(p) }
+    "${s.ctx.tr.decimal(p[0..e])} × 10^${p[e + 1..p.len()]}"
+}
+
+/// A result as the start of the next calculation: the local decimal mark, no grouping.
+fn State.reuse(s: State, x: Num) -> str {
+    let p = x.plain()
+    p.replace(".", s.ctx.tr.decimal_mark())
+}
+
+fn State.equals(mut s: State) {
+    if s.text.trim() == "" || s.finished { return }
+    try {
+        let x = eval(s.text, s.ctx.tr.decimal_mark(), s.degrees, s.last)?
+        s.history.push(Entry { text: s.text.trim().clone(), result: s.reuse(x) })
+        if s.history.len() > HISTORY { let _ = s.history.remove(0) catch { _ => return } }
+        s.last = x
+        s.text = s.reuse(x)
+        s.finished = true
+        s.wrong = ""
+        s.back = 0
+    } catch { Wrong { key } => s.wrong = key }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match m {
+        .Settings => { let _ = s.ctx.refresh() }
+        .Shown(focused) => { if focused && s.fresh { s.fresh = false; cmds.focus(field_id()) }; return }
+        .Text(t) => {
+            // A digit typed after a result replaces it.
+            if s.finished && t.len() == s.text.len() + 1 && t.starts_with(s.text) && starts_number(t[s.text.len()..t.len()]) { s.text = t[s.text.len()..t.len()].clone() } else { s.text = t }
+            s.finished = false
+            s.wrong = ""
+            s.back = 0
+        }
+        .Put(add) => {
+            let t = add.clone()
+            if t == "( )" { t = if opens(s.text) { "(" } else { ")" } }
+            if s.finished && (starts_number(t) || t.ends_with("(") || t == "π") { s.text = "" }
+            s.text = "${s.text}$t"
+            s.finished = false
+            s.wrong = ""
+        }
+        .Back => { s.text = shortened(s.text); s.finished = false; s.wrong = "" }
+        .Clear => { s.text = ""; s.finished = false; s.wrong = ""; s.back = 0 }
+        .Equals => s.equals()
+        .Mode(i) => { s.science = i == 1; let _ = shell.save_bool("calculator.scientific", s.science) }
+        .Degrees(i) => s.degrees = i == 0
+        .Again(i) => { if i < s.history.len() { s.text = s.history[i].text.clone(); s.finished = false; s.wrong = "" } }
+        .ClearHistory => { s.history.clear(); s.back = 0 }
+        .Older(by) => {
+            let at = std.num.clamp<i64>(s.back.to_i64() + by, 0, s.history.len().to_i64()).to_u64()
+            if at != s.back { s.back = at; s.text = if at == 0 { "" } else { s.history[s.history.len() - at].text.clone() }; s.finished = false; s.wrong = "" }
+        }
+    }
+    cmds.focus(field_id())
+}
+
+/// The text without its last character.
+fn shortened(t: str) -> str {
+    let out = ""
+    let held: u32 = 0
+    for c in t.chars() { let u: u32 = c; if held != 0 { std.text.push_scalar(mut out, held) }; held = u }
+    out
+}
+
+/// Whether the bracket key should open one: nothing is open, or an operator comes just before.
+fn opens(t: str) -> bool {
+    let depth: i64 = 0
+    let last: u32 = 0
+    for c in t.chars() { let u: u32 = c; if u == '(' { depth += 1 } else if u == ')' { depth -= 1 }; if u != 32 { last = u } }
+    depth <= 0 || !(digit(last) || letter(last) || last == ')' || last == '!' || last == '%' || last == 'π' || last == '²')
+}
+
+fn starts_number(t: str) -> bool { for c in t.chars() { let u: u32 = c; return digit(u) || u == '.' || u == ',' }; false }
+
+fn field_id() -> ui.Id { ui.Id.root().child("root").child("work").child("text") }
+
+const PLAIN: [[str; 4]; 5] = [["C", "( )", "%", "÷"], ["7", "8", "9", "×"], ["4", "5", "6", "−"], ["1", "2", "3", "+"], ["0", ".", "⌫", "="]]
+const SCIENCE: [[str; 3]; 5] = [["sin(", "cos(", "tan("], ["asin(", "acos(", "atan("], ["ln(", "log(", "exp("], ["√(", "²", "^"], ["π", "e", "!"]]
+
+/// What a screen reader says for a key whose face is a sign.
+fn spoken(s: State, key: str) -> str {
+    let name = match key { "÷" => "divide", "×" => "times", "−" => "minus", "+" => "plus", "=" => "equals", "%" => "percent", "." => "point", "( )" => "brackets", "⌫" => "erase", "√(" => "root", "²" => "square", "^" => "power", "!" => "factorial", "C" => "clear", _ => "" }
+    if name == "" { "" } else { s.ctx.t("calc.key.$name") }
+}
+
+fn key(mut v: ui.View<Msg>, s: State, k: str, at: u64, h: f32) {
+    let face = if k == "." { s.ctx.tr.decimal_mark() } else if k.ends_with("(") && k.len() > 1 { k[0..k.len() - 1].clone() } else { k.clone() }
+    let kind: kit.ButtonKind = if k == "=" { .Primary } else if starts_number(k) { .Secondary } else { .Ghost }
+    let msg: Msg = match k { "=" => .Equals, "C" => .Clear, "⌫" => .Back, _ => .Put(if k == "." { face.clone() } else { k.clone() }) }
+    v.col_ix(at, ui.Box {}) { mut v =>
+        kit.key_button(mut v, "k", face, kind, h, s.ctx.look, msg)
+        let say = spoken(s, k)
+        if say != "" { v.describe_label(say) }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    let t = look.colors()
+    s.ctx.root(mut v, 12.0) { mut v =>
+        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            kit.segments(mut v, "mode", [s.ctx.t("calc.basic"), s.ctx.t("calc.scientific")], if s.science { 1 } else { 0 }, 210.0, look, { i => Msg.Mode(i) })
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            if s.science { kit.segments(mut v, "angle", [s.ctx.t("calc.degrees"), s.ctx.t("calc.radians")], if s.degrees { 0 } else { 1 }, 170.0, look, { i => Msg.Degrees(i) }) }
+            if s.history.len() > 0 { kit.icon_button(mut v, "forget", s.ctx.t("calc.clear_history"), "trash", .Md, .Ghost, look, .ClearHistory) }
+        }
+        // Calculations run from left to right in every language.
+        let ltr = v.style(ui.Style { direction: .LeftToRight })
+        v.col("work", ui.Box { style: ltr, h: .Fill, gap: 8.0 }) { mut v =>
+            // The newest comes first, where it stays in view.
+            v.scroll("history", ui.Box { h: .Fill }) { mut v =>
+                for n in 0..s.history.len() {
+                    let i = s.history.len() - 1 - n
+                    let e = s.history[i]
+                    let line = v.style(ui.Style { color: .Some(t.muted), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.07)), bg: .Some(t.bg), radius: 6.0, font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Right), pad: ui.Insets.xy(8.0, 5.0), focus_for: v.scope_id().index(i).child("again") })
+                    v.row_ix(i, ui.Box {}) { mut v => v.button_box("again", "${e.text} = ${e.result}", .Fill, .Fixed { pt: 30.0 }, line, .Again(i)) }
+                }
+            }
+            kit.input_sized(mut v, "text", s.ctx.t("calc.expression"), s.text, 24.0, look, { move x => Msg.Text(move x) })
+            v.on_key(.Enter, ui.Mods {}, .Equals)
+            v.key(.Escape, ui.Mods {}, .Clear)
+            v.key(.Up, ui.Mods {}, .Older(1))
+            v.key(.Down, ui.Mods {}, .Older(-1))
+            let note = v.style(ui.Style { color: .Some(if s.wrong != "" { look.danger() } else { t.muted }), font: ui.Font.aligned(18.0, ui.FACE_REGULAR, .Right), pad: ui.Insets.xy(8.0, 2.0) })
+            v.text_box("note", s.note(), .Fill, .Fixed { pt: 28.0 }, note)
+            v.describe_live_polite()
+            let h: f32 = std.num.clamp<f32>(v.height() * 0.1, 36.0, 70.0)
+            v.row("pad", ui.Box { gap: 6.0, h: .Hug }) { mut v =>
+                if s.science {
+                    v.col("science", ui.Box { gap: 6.0 }) { mut v =>
+                        for r in 0..SCIENCE.len() { v.row_ix(r, ui.Box { gap: 6.0 }) { mut v => for i in 0..SCIENCE[r].len() { key(mut v, s, SCIENCE[r][i], i, h) } } }
+                    }
+                }
+                v.col("plain", ui.Box { gap: 6.0 }) { mut v =>
+                    for r in 0..PLAIN.len() { v.row_ix(r, ui.Box { gap: 6.0 }) { mut v => for i in 0..PLAIN[r].len() { key(mut v, s, PLAIN[r][i], i, h) } } }
+                }
+            }
+        }
+    }
+}
+
+fn run() needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open(), last: exact(0) }
+    s.science = s.ctx.settings.calc_scientific
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Calculator", s.ctx.window(if s.science { 620.0 } else { 360.0 }, 540.0, 320.0, 420.0))
+            sh.on_change { info => Msg.Shown(info.focused) }
+            sh.fd(s.ctx.fd(), .Settings)
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let title = s.ctx.t("calc.title")
+        let _ = r.with_window(ui.app.MAIN, { mut w => s.ctx.dress(mut w, title) })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run() }; 0 }
+
+test "the bracket key opens and closes" {
+    assert opens("") && opens("2 ×") && !opens("(2+3") && opens("(2+3)") && opens("(2+(") && shortened("2π") == "2"
+}
