@@ -13,7 +13,7 @@ def start(app):
     window = Gtk.ApplicationWindow(application=app, title="GTK program", default_width=400, default_height=200)
     window.set_child(Gtk.Label(label="A program that is not ours")); window.present()
     s = Gtk.Settings.get_default()
-    tell = lambda *_: say("dark", s.get_property("gtk-application-prefer-dark-theme"), s.get_property("gtk-interface-color-scheme").value_nick if s.find_property("gtk-interface-color-scheme") else "")
+    tell = lambda *_: say("theme", s.get_property("gtk-theme-name"))
     s.connect("notify", tell); tell()
     dialog = Gtk.FileDialog(title="Pick something"); GLib.timeout_add(500, lambda: dialog.open(window, None, chosen))
 app = Gtk.Application(application_id="org.example.Gtk"); app.connect("activate", start); app.run()

@@ -12,6 +12,8 @@ There are signed package repositories for Debian 13 and Arch Linux (x86_64). The
 
 The login screen is a separate package, `bloody-de-greeter`. It only takes over after `sudo bloody-greeter-setup`, and `sudo bloody-greeter-setup --undo` brings the old one back.
 
+Arch Linux does not start services by itself. The network and printer pages need `sudo systemctl enable --now NetworkManager cups`; first turn off any other network service you use.
+
 ## Shortcuts
 
 | Keys | Action |
@@ -41,6 +43,7 @@ The login screen is a separate package, `bloody-de-greeter`. It only takes over 
 
 **Accessibility and typing**
 - Orca speaks our programs, but its own shortcuts work only while one of them is focused, and they need Xwayland.
+- Volume sliders are announced as buttons, and other assistive programs cannot edit text fields directly.
 - The on-screen keyboard opens by itself only in our programs, and not while fcitx5 is running.
 
 **Programs**
