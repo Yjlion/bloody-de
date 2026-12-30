@@ -1,0 +1,42 @@
+# Builds everything and runs every check on both distributions.
+name: Checks
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  wgpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/wgpu
+  checks:
+    needs: wgpu
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, arch]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/builder
+        with:
+          distro: ${{ matrix.distro }}
+      - run: tests/run.sh ${{ matrix.distro }}
+      - name: Unit tests
+        if: matrix.distro == 'debian'
+        run: build/dev.sh blood test
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: logs-${{ matrix.distro }}
+          path: |
+            out/${{ matrix.distro }}/*.log
+            out/${{ matrix.distro }}/*.png
+            out/${{ matrix.distro }}/*.txt

@@ -1,0 +1,64 @@
+:root {
+  --page: #f7f0e6; --ink: #1d1a33; --soft: #5b556b; --line: #dccfbe; --link: #a5341f; --code: #1b1f3b; --code-ink: #f3e9dc;
+  font: 1.0625rem/1.6 "Noto Sans", "Noto Sans Arabic", "Noto Sans Hebrew", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+:lang(ja) { font-family: "Noto Sans", "Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) {
+  :root { --page: #15111f; --ink: #f3e9dc; --soft: #b9adbd; --line: #3a3048; --link: #ffab8f; --code: #0c0a14; }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--page); color: var(--ink); overflow-wrap: break-word; }
+.wide { width: min(70rem, 100% - 2.5rem); margin-inline: auto; }
+a { color: var(--link); text-underline-offset: .18em; }
+:focus-visible { outline: 3px solid #e66100; outline-offset: 3px; border-radius: 4px; }
+h1, h2, h3, h4, dt, summary { text-wrap: balance; line-height: 1.2; }
+h2 { font-size: 1.8rem; margin: 0 0 1.2rem; }
+h3 { font-size: 1.15rem; margin: 2rem 0 .6rem; }
+h4 { font-size: 1rem; margin: 1.2rem 0 .4rem; }
+img { display: block; width: 100%; height: auto; }
+
+.hero { color: #fff; background: #341430 url(hills.svg) center top / cover no-repeat; padding-bottom: 4rem; }
+.hero a:not(.button) { color: #fff; }
+.bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding-block: 1.1rem; }
+.name { font-weight: 700; font-size: 1.15rem; text-decoration: none; }
+.langs { position: relative; }
+.langs summary { cursor: pointer; padding: .45rem .8rem; border-radius: .5rem; background: #0c0a14b3; }
+.langs ul { position: absolute; inset-inline-end: 0; z-index: 2; margin: .4rem 0 0; padding: .4rem; min-width: 13rem; list-style: none; background: #15111f; border-radius: .6rem; box-shadow: 0 .6rem 2rem #0008; }
+.langs li a { display: block; padding: .4rem .7rem; border-radius: .35rem; text-decoration: none; }
+.langs li a:hover, .langs [aria-current] { background: #ffffff24; }
+.intro { padding-block: 3.5rem 2.5rem; }
+.intro h1 { font-size: clamp(2.2rem, 6vw, 4rem); line-height: 1.08; margin: 0 0 1.2rem; max-width: 16ch; }
+:is(:lang(ja), :lang(zh-CN)) .intro h1 { max-width: none; }
+.intro p { max-width: 40rem; font-size: 1.15rem; margin: 0 0 1.6rem; text-shadow: 0 1px 8px #1b1f3b99; }
+.intro .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem 1.6rem; text-shadow: none; }
+.button { display: inline-block; padding: .7rem 1.4rem; border-radius: .6rem; background: #ffd9a0; color: #2d1230; font-weight: 700; text-decoration: none; }
+.button:hover { background: #ffe6bf; }
+.main-shot img { border-radius: .7rem; box-shadow: 0 1.4rem 4rem #0009, 0 0 0 1px #ffffff2e; }
+
+.early { margin-block: 2.5rem 0; padding-block: 1rem; border-block: 1px solid var(--line); font-weight: 600; }
+section { padding-block: 4rem 0; }
+.parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: 2rem 3rem; margin: 0; }
+.parts dt { font-weight: 700; margin-bottom: .3rem; }
+.parts dd { margin: 0; color: var(--soft); }
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
+.shots figure { margin: 0; }
+.shots figure:last-child { grid-column: 1 / -1; }
+.shots img { border-radius: .5rem; box-shadow: 0 .5rem 1.6rem #0004; }
+figcaption { margin-top: .7rem; color: var(--soft); font-size: .95rem; }
+.distros { display: grid; gap: 0 2rem; }
+.distros > div, .columns > div { min-width: 0; }
+.code { position: relative; }
+.code pre { margin: 0; padding: 1rem 1.2rem; overflow-x: auto; background: var(--code); color: var(--code-ink); border-radius: .6rem; font: .9rem/1.6 "Noto Sans Mono", ui-monospace, monospace; }
+.copy { position: absolute; right: .5rem; top: .5rem; padding: .25rem .7rem; font: inherit; font-size: .85rem; color: #fff; background: #4b3a63; border: 0; border-radius: .4rem; cursor: pointer; }
+.copy:hover { background: #654e85; }
+.print { font: 600 1.05rem/1.6 "Noto Sans Mono", ui-monospace, monospace; }
+:dir(rtl) > .print { text-align: right; }
+.more { margin-top: 1rem; padding-block: .8rem; border-top: 1px solid var(--line); }
+.more summary { cursor: pointer; font-weight: 700; }
+.columns { display: grid; grid-template-columns: 2fr 1fr; gap: 2rem 4rem; }
+.columns ul { margin: 0; padding-inline-start: 1.2rem; }
+.columns li { margin-bottom: .5rem; }
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 2rem; margin-top: 4rem; padding-block: 1.2rem 2rem; border-top: 1px solid var(--line); color: var(--soft); }
+@media (max-width: 46rem) { .shots, .columns { grid-template-columns: 1fr; } .intro { padding-block: 2rem; } .langs summary span { display: none; } .js .code pre { padding-top: 3rem; } }

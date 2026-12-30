@@ -546,7 +546,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proce
     defer r.close()
     while r.next(mut s,
         { s, mut sh =>
-            sh.window_with(ui.app.MAIN, "Files", if s.only_with { s.ctx.window(460.0, with_h, 380.0, 280.0) } else { s.ctx.window(940.0, 640.0, 420.0, 320.0) })
+            sh.window_with(ui.app.MAIN, "Bloody Files", if s.only_with { s.ctx.window(460.0, with_h, 380.0, 280.0) } else { s.ctx.window(940.0, 640.0, 420.0, 320.0) })
             sh.on_change { info => Msg.Window(info) }
             sh.fd(s.ctx.fd(), .Settings)
             if s.watch.fd >= 0 { sh.fd(s.watch.fd, .Stir) }

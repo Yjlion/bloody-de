@@ -21,8 +21,8 @@ arch = ["vulkan-icd-loader", "vulkan-swrast"]
 about = "Translations and wallpapers of the bloody-de desktop"
 any = true
 files = ["usr/share/bloody-de/version", "usr/share/bloody-de/locale", "usr/share/bloody-de/wallpapers"]
-debian = ["fonts-noto-core", "xkb-data"]
-arch = ["noto-fonts", "xkeyboard-config"]
+debian = ["fonts-noto-core", "xkb-data", "hicolor-icon-theme"]
+arch = ["noto-fonts", "xkeyboard-config", "hicolor-icon-theme"]
 debian_opt = ["fonts-noto-cjk", "fonts-noto-color-emoji", "adwaita-icon-theme"]
 arch_opt = ["noto-fonts-cjk: Chinese and Japanese text", "noto-fonts-emoji: emoji", "adwaita-icon-theme: icons"]
 
@@ -61,36 +61,36 @@ arch = ["polkit"]
 
 [bloody-de-keyboard]
 about = "On-screen keyboard for bloody-de and other wlroots desktops"
-files = ["usr/bin/bloody-keyboard", "usr/share/applications/bloody-keyboard.desktop"]
+files = ["usr/bin/bloody-keyboard", "usr/share/applications/bloody-keyboard.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-keyboard.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 
 [bloody-de-calc]
 about = "Calculator with exact arithmetic for bloody-de"
-files = ["usr/bin/bloody-calc", "usr/share/applications/bloody-calc.desktop"]
+files = ["usr/bin/bloody-calc", "usr/share/applications/bloody-calc.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-calc.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 
 [bloody-de-view]
 about = "Image viewer for bloody-de"
-files = ["usr/bin/bloody-view", "usr/share/applications/bloody-view.desktop"]
+files = ["usr/bin/bloody-view", "usr/share/applications/bloody-view.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-view.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 debian_opt = ["cups-client"]
 arch_opt = ["cups: printing"]
 
 [bloody-de-edit]
 about = "Text editor for bloody-de"
-files = ["usr/bin/bloody-edit", "usr/share/applications/bloody-edit.desktop"]
+files = ["usr/bin/bloody-edit", "usr/share/applications/bloody-edit.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-edit.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 debian_opt = ["cups-client"]
 arch_opt = ["cups: printing"]
 
 [bloody-de-files]
 about = "File manager for bloody-de"
-files = ["usr/bin/bloody-files", "usr/share/applications/bloody-files.desktop"]
+files = ["usr/bin/bloody-files", "usr/share/applications/bloody-files.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-files.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 
 [bloody-de-settings]
 about = "Settings of the bloody-de desktop, with network, Bluetooth and printers"
-files = ["usr/bin/bloody-settings", "usr/share/applications/bloody-settings.desktop"]
+files = ["usr/bin/bloody-settings", "usr/share/applications/bloody-settings.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-settings.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 debian = ["network-manager", "wlr-randr", "pipewire-bin", "wireplumber", "xkb-data", "tzdata"]
 arch = ["networkmanager", "wlr-randr", "pipewire", "wireplumber", "xkeyboard-config", "tzdata"]

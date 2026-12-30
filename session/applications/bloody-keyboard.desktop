@@ -11,5 +11,5 @@ Name[he]=מקלדת על המסך
 Name[zh_CN]=屏幕键盘
 Name[ja]=スクリーンキーボード
 Exec=bloody-keyboard
-Icon=input-keyboard
+Icon=bloody-keyboard
 Categories=Utility;Accessibility;

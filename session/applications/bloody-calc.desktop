@@ -11,6 +11,6 @@ Name[he]=מחשבון
 Name[zh_CN]=计算器
 Name[ja]=電卓
 Exec=bloody-calc
-Icon=accessories-calculator
+Icon=bloody-calc
 Categories=Utility;Calculator;
 Keywords=math;sum;

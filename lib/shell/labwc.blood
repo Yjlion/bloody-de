@@ -51,7 +51,7 @@ fn themerc(s: Settings) -> str {
     let accent = color_text(s.accent)
     let ink = hex(look.on_accent())
     let border = hex(ui.Color.over_srgb(t.bg, t.text, 0.16))
-    "border.width: 1\nwindow.titlebar.padding.height: 4\nwindow.titlebar.padding.width: 6\nwindow.label.text.justify: center\nwindow.active.border.color: $border\nwindow.inactive.border.color: $border\nwindow.active.title.bg.color: $bg\nwindow.inactive.title.bg.color: $quiet\nwindow.active.label.text.color: $text\nwindow.inactive.label.text.color: $muted\nwindow.active.button.unpressed.image.color: $text\nwindow.inactive.button.unpressed.image.color: $muted\nmenu.border.color: $border\nmenu.items.bg.color: $bg\nmenu.items.text.color: $text\nmenu.items.active.bg.color: $accent\nmenu.items.active.text.color: $ink\nosd.bg.color: $bg\nosd.border.color: $border\nosd.label.text.color: $text\nsnapping.overlay.edge.bg.color: $accent 40\n"
+    "border.width: 1\nwindow.titlebar.padding.height: 4\nwindow.titlebar.padding.width: 6\nwindow.label.text.justify: center\nwindow.active.border.color: $border\nwindow.inactive.border.color: $border\nwindow.active.title.bg.color: $bg\nwindow.inactive.title.bg.color: $quiet\nwindow.active.label.text.color: $text\nwindow.inactive.label.text.color: $muted\nwindow.active.button.unpressed.image.color: $text\nwindow.inactive.button.unpressed.image.color: $muted\nmenu.border.color: $border\nmenu.items.bg.color: $bg\nmenu.items.text.color: $text\nmenu.items.active.bg.color: $accent\nmenu.items.active.text.color: $ink\nosd.bg.color: $bg\nosd.border.color: $border\nosd.label.text.color: $text\nsnapping.overlay.edge.bg.color: ${accent}40\n"
 }
 
 fn part(x: f32) -> u32 { (std.num.clamp<f32>(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }

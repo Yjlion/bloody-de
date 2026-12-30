@@ -1,0 +1,11 @@
+name: GPU library
+description: Builds the pinned wgpu-native image, or takes it from the cache
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      with:
+        path: wgpu.tar
+        key: wgpu-${{ hashFiles('build/wgpu.Dockerfile', 'build/versions.env') }}
+    - shell: bash
+      run: if [ -e wgpu.tar ]; then docker load -i wgpu.tar; else build/images.sh wgpu && docker save bloody-de/wgpu -o wgpu.tar; fi

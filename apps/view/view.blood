@@ -391,7 +391,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
     defer r.close()
     while r.next(mut s,
         { s, mut sh =>
-            sh.window_with(ui.app.MAIN, "Image Viewer", s.ctx.window(960.0, 680.0, 420.0, 320.0))
+            sh.window_with(ui.app.MAIN, "Bloody View", s.ctx.window(960.0, 680.0, 420.0, 320.0))
             sh.on_change { info => Msg.Window(info) }
             sh.fd(s.ctx.fd(), .Settings)
             if s.job.fd >= 0 { sh.fd(s.job.fd, .Printed) }

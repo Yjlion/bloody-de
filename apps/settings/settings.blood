@@ -840,7 +840,7 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
     defer r.close()
     while r.next(mut s,
         { s, mut sh =>
-            sh.window_with(ui.app.MAIN, "Settings", s.ctx.window(920.0, 660.0, 640.0, 400.0))
+            sh.window_with(ui.app.MAIN, "Bloody Settings", s.ctx.window(920.0, 660.0, 640.0, 400.0))
             sh.on_change { info => Msg.Window(info) }
             sh.on_close(.Quit)
             sh.fd(s.ctx.fd(), .Settings)

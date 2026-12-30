@@ -13,7 +13,9 @@ for p in greeter keyboard lock; do cp $out/bin/bloody-\$p $out/\$p; done" || exi
 # What the packages install under /usr/share/bloody-de.
 rm -rf "$out/data"; mkdir -p "$out/data"; cp -r locale session/wallpapers "$out/data/"
 # Test accounts and the lock screen's PAM rules, for tests/signin.sh only.
-accounts="-v $root/tests/data/passwd:/etc/passwd:ro -v $root/tests/data/shadow:/etc/shadow:ro -v $root/session/pam/bloody-lock.$d:/etc/pam.d/bloody-lock:ro"
+# The tests sign in as whoever runs them.
+sed "s/^ana:x:1000:1000/ana:x:$(id -u):$(id -g)/; s/^boris:x:1001:1001/boris:x:2001:2001/" tests/data/passwd > "$out/passwd"
+accounts="-v $root/$out/passwd:/etc/passwd:ro -v $root/tests/data/shadow:/etc/shadow:ro -v $root/session/pam/bloody-lock.$d:/etc/pam.d/bloody-lock:ro"
 check() { # name, command...
     n=$1; shift
     build/dev.sh env BLOODY_DATA="/src/$out/data" BIN="/src/$out/bin" GREETER="$out/greeter" LOCK="$out/lock" PROBE="$out/probe" SMOKE="$out/smoke" KEYBOARD="$out/keyboard" ORCA_LOG="$out/orca-debug.txt" SHOT="$out/ime.png" SHOT_OSK="$out/osk.png" SHOT_OSK2="$out/osk2.png" SHOT_OSK3="$out/osk3.png" LOGS="$out" timeout -k 2 150 "$@" > "$out/$n.log" 2>&1

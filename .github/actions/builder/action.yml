@@ -1,0 +1,15 @@
+name: Builder image
+description: Builds the builder image of one distribution
+inputs:
+  distro:
+    description: debian or arch
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/wgpu
+    - shell: bash
+      run: |
+        rm wgpu.tar
+        build/images.sh ${{ inputs.distro }}
+        docker run --rm -v bloody-de-cache:/cache bloody-de/${{ inputs.distro }} chown "$(id -u):$(id -g)" /cache

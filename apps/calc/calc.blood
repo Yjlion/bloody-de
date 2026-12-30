@@ -199,7 +199,7 @@ fn run() needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost
     defer r.close()
     while r.next(mut s,
         { s, mut sh =>
-            sh.window_with(ui.app.MAIN, "Calculator", s.ctx.window(if s.science { 620.0 } else { 360.0 }, 540.0, 320.0, 420.0))
+            sh.window_with(ui.app.MAIN, "Bloody Calc", s.ctx.window(if s.science { 620.0 } else { 360.0 }, 540.0, 320.0, 420.0))
             sh.on_change { info => Msg.Shown(info.focused) }
             sh.fd(s.ctx.fd(), .Settings)
         },

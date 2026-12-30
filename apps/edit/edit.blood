@@ -575,7 +575,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
     defer r.close()
     while r.next(mut s,
         { s, mut sh =>
-            sh.window_with(ui.app.MAIN, "Text Editor", s.ctx.window(900.0, 660.0, 420.0, 320.0))
+            sh.window_with(ui.app.MAIN, "Bloody Edit", s.ctx.window(900.0, 660.0, 420.0, 320.0))
             sh.on_change { info => Msg.Window(info) }
             sh.on_close(.Quit)
             sh.fd(s.ctx.fd(), .Settings)

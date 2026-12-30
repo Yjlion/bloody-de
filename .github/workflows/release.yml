@@ -1,0 +1,61 @@
+# A tag like v0.1.0 builds the packages, publishes the signed repositories with the web site on
+# GitHub Pages, and attaches the packages to a pre-release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+  packages:
+    needs: checks
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        distro: [debian, arch]
+    steps:
+      - uses: actions/checkout@v7
+      - run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - uses: ./.github/actions/builder
+        with:
+          distro: ${{ matrix.distro }}
+      - run: packaging/build.sh ${{ matrix.distro }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.distro }}
+          path: out/${{ matrix.distro }}/packages
+          if-no-files-found: error
+  publish:
+    needs: packages
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+      - run: packaging/site.sh packages/packages-debian packages/packages-arch site-out
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site-out
+      - id: pages
+        uses: actions/deploy-pages@v5
+      - name: Pre-release with the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp site-out/debian/pool/main/*.deb site-out/arch/x86_64/*.pkg.tar.zst site-out/arch/x86_64/*.pkg.tar.zst.sig packages/
+          (cd packages && sha256sum *.deb *.pkg.tar.zst > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --prerelease --title "bloody-de ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md packages/*.deb packages/*.pkg.tar.zst packages/*.sig packages/SHA256SUMS
