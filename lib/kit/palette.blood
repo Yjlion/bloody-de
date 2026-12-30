@@ -37,6 +37,9 @@ pub fn Palette.accent_text(p: Palette) -> ui.Color {
     t.text
 }
 
+/// Text that reports a problem.
+pub fn Palette.danger(p: Palette) -> ui.Color { kit_status_color(p, .Danger) }
+
 pub fn accent(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
 /// Accent presets, by stable name.

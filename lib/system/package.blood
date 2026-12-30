@@ -1,0 +1,9 @@
+/// `system`: clients for the system services the desktop controls, all over D-Bus.
+Package {
+    name: "system"
+    deps: [
+        Dep { name: "dbus" }
+        Dep { name: "xdg" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

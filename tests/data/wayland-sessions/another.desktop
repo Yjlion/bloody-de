@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=Another
+Exec=another --flag "two words"

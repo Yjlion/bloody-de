@@ -235,6 +235,32 @@ pub fn Board.on(mut b: Board, e: Event) -> Vec<Out> needs { Xkb } {
     out
 }
 
+/// What a keyboard built into a password screen does, where nothing may leave the program.
+@derive(Eq)
+pub enum Typed { Text(str), Back, Enter, Hide }
+
+/// Like `on`, but turns the keys into text. Shortcuts and arrows do nothing.
+pub fn Board.type_text(mut b: Board, e: Event) -> Vec<Typed> needs { Xkb } {
+    let label = match e {
+        .Release { row, col } | .Tap { row, col } => if row < b.rows.len() && col < b.rows[row].len() { b.label(row, col) } else { "" }
+        _ => ""
+    }
+    let chord = b.ctrl.on() || b.alt.on() || b.sup.on()
+    let out: Vec<Typed> = []
+    for o in b.on(e) {
+        match o {
+            .Down(14) => out.push(.Back)
+            .Down(28) => out.push(.Enter)
+            .Down(57) => out.push(.Text(" "))
+            .Down(code) => if !chord && label != "" && code < 57 && code != 1 && code != 15 { out.push(.Text(label.clone())) }
+            .Text(t) => out.push(.Text(t.clone()))
+            .Hide => out.push(.Hide)
+            _ => {}
+        }
+    }
+    out
+}
+
 pub const HOLD_MS: i64 = 450
 
 /// Accented and related characters offered when a key is held.
@@ -312,5 +338,15 @@ test "every supported language has a layout with letters" {
             if l.code == "ru" { assert b.label(1, 1) == "й" }
             if l.code == "fr" { assert b.label(1, 1) == "a" }
         }
+    }
+}
+
+test "a built-in keyboard yields text" {
+    provide { Xkb } {
+        let b = Board.new(["us"])
+        assert b.type_text(at(1, 1)) == [Typed.Text("q")]
+        let _ = b.type_text(at(3, 0))
+        assert b.type_text(at(1, 1)) == [Typed.Text("Q")]
+        assert b.type_text(at(0, 13)) == [Typed.Back] && b.type_text(at(1, 0)).len() == 0
     }
 }

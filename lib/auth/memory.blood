@@ -1,0 +1,21 @@
+/// What the login screen remembers between sign-ins: who came last, and how they like it.
+namespace auth
+
+pub fn Login.recall(mut l: Login) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(l.memory) catch { _ => return }
+    let doc = toml.parse(text) catch { _ => return }
+    if doc.get_str("language") is .Some(code) && i18n.match_lang(code) is .Some(known) { l.ctx.speak(known) }
+    if doc.get_bool("screen_reader") is .Some(on) { l.reader = on }
+    if doc.get_str("session") is .Some(id) { for i in 0..l.sessions.len() { if l.sessions[i].id == id { l.session = i } } }
+    if doc.get_str("user") is .Some(name) {
+        for u in l.users { if u.name == name { l.user = User { name: u.name.clone(), full: u.full.clone() } } }
+    }
+}
+
+pub fn Login.remember(l: Login) needs { std.sys.Fs } {
+    if l.memory == "" { return }
+    let session = if l.session < l.sessions.len() { l.sessions[l.session].id.clone() } else { "" }
+    let text = "user = ${shell.quoted(l.user.name)}\nsession = ${shell.quoted(session)}\nlanguage = ${shell.quoted(l.ctx.tr.lang)}\nscreen_reader = ${l.reader}\n"
+    // Nowhere to write is no reason to stop anyone from signing in.
+    xdg.write_text(l.memory, text) catch { _ => {} }
+}

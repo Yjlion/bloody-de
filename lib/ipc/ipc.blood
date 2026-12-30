@@ -8,6 +8,7 @@ pub extern service Sock {
     fn memfd(data: [u8]) -> i32 = "bloody_ipc_memfd"
     fn close(fd: i32) = "bloody_ipc_close"
     fn uid() -> u32 = "bloody_ipc_uid"
+    priv fn spawn(argv: [u8]) -> i32 = "bloody_ipc_spawn"
     priv fn watch_open() -> i32 = "bloody_ipc_watch_open"
     priv fn watch_add(fd: i32, path: [u8]) -> i32 = "bloody_ipc_watch_add"
     priv fn watch_remove(fd: i32, wd: i32) = "bloody_ipc_watch_remove"
@@ -31,6 +32,16 @@ pub struct Conn {
 pub fn Conn.open(path: str) -> Conn needs { Sock } fails { Error } {
     let fd = Sock.connect(std.bytes.of_str(path))
     if fd < 0 { fail Error { what: "cannot connect to $path (error ${0 - fd})" } }
+    Conn { fd, rx: std.bytes.Bytes.new() }
+}
+
+/// Starts a program and connects to its standard input and output. It runs on its own: closing the
+/// connection is how to tell it to stop.
+pub fn Conn.spawn(argv: [str]) -> Conn needs { Sock } fails { Error } {
+    let b = std.bytes.Bytes.new()
+    for a in argv { b.push_str(a); b.push_byte(0) }
+    let fd = Sock.spawn(b.view_of())
+    if fd < 0 { fail Error { what: "cannot start ${if argv.len() > 0 { argv[0].clone() } else { "nothing" }} (error ${0 - fd})" } }
     Conn { fd, rx: std.bytes.Bytes.new() }
 }
 

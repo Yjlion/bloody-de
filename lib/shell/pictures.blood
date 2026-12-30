@@ -28,6 +28,8 @@ struct Slot { id: ui.ImageId, w: u32 = 0, h: u32 = 0 }
 /// The pictures one window shows, by name. `add` prepares them; `flush` hands them to the window.
 pub struct Pictures { priv slots: Map<str, Slot> = Map.new(), priv ready: Vec<(str, image.Image)> = [] }
 
+pub fn Pictures.new() -> Pictures { Pictures {} }
+
 pub fn Pictures.add(mut p: Pictures, name: str, move img: image.Image) { p.ready.push((name.clone(), move img)) }
 
 pub fn Pictures.waiting(p: Pictures) -> bool { p.ready.len() > 0 }
@@ -71,4 +73,73 @@ pub fn Pictures.draw<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, name: str,
         v.decorative()
     }
     true
+}
+
+/// Draws `src` over `dst` with its top left corner at `x`, `y`, clipped.
+fn blit(mut dst: image.Image, src: image.Image, x: i64, y: i64) {
+    for sy in 0u64..src.h.to_u64() {
+        let dy = y + sy.to_i64()
+        if dy < 0 || dy >= dst.h.to_i64() { continue }
+        for sx in 0u64..src.w.to_u64() {
+            let dx = x + sx.to_i64()
+            if dx < 0 || dx >= dst.w.to_i64() { continue }
+            let s = (sy * src.w.to_u64() + sx) * 4
+            let d = (dy.to_u64() * dst.w.to_u64() + dx.to_u64()) * 4
+            let a = src.pixels[s + 3].to_u32()
+            for c in 0u64..3u64 {
+                dst.pixels[d + c] = ((src.pixels[s + c].to_u32() * a + dst.pixels[d + c].to_u32() * (255 - a)) / 255).to_u8()
+            }
+        }
+    }
+}
+
+/// The wallpaper for a screen of `w` by `h` pixels, exactly that size and opaque.
+pub fn wallpaper(s: Settings, w: u32, h: u32) -> image.Image needs { std.sys.Env, std.sys.Fs } {
+    let out = image.Image { w, h, pixels: Vec.with_capacity(w.to_u64() * h.to_u64() * 4) }
+    for _ in 0u64..w.to_u64() * h.to_u64() {
+        out.pixels.push((s.wallpaper_color >> 16 & 255).to_u8()); out.pixels.push((s.wallpaper_color >> 8 & 255).to_u8())
+        out.pixels.push((s.wallpaper_color & 255).to_u8()); out.pixels.push(255)
+    }
+    if s.wallpaper == "none" { return out }
+    let path = if s.wallpaper == "" { "${xdg.app_dir()}/wallpapers/default.svg" } else { s.wallpaper.clone() }
+    let bytes = std.sys.Fs.read(path) catch { _ => return out }
+    let vector = path.lower().ends_with(".svg")
+    // Large photos are first reduced to twice the screen, which every mode can work from.
+    let big: u32 = if vector { 1 } else { 2 }
+    let Some(src) = decode_picture(bytes, vector, w * big, h * big) else { return out }
+    let kx = w.to_f64() / src.w.to_f64()
+    let ky = h.to_f64() / src.h.to_f64()
+    let (tw, th) = match s.wallpaper_fit {
+        .Stretch => (w, h)
+        .Center | .Tile => (src.w, src.h)
+        .Fill | .Contain => {
+            let k = if s.wallpaper_fit is .Fill { std.num.max<f64>(kx, ky) } else { std.num.min<f64>(kx, ky) }
+            (std.num.max<u32>((src.w.to_f64() * k + 0.5).to_u32(), 1), std.num.max<u32>((src.h.to_f64() * k + 0.5).to_u32(), 1))
+        }
+    }
+    let fit = if tw == src.w && th == src.h { src } else { image.resample(src, tw, th, .Bilinear) catch { _ => return out } }
+    if s.wallpaper_fit is .Tile {
+        let y: i64 = 0
+        while y < h.to_i64() {
+            let x: i64 = 0
+            while x < w.to_i64() { blit(mut out, fit, x, y); x += fit.w.to_i64() }
+            y += fit.h.to_i64()
+        }
+    } else { blit(mut out, fit, (w.to_i64() - tw.to_i64()) / 2, (h.to_i64() - th.to_i64()) / 2) }
+    out
+}
+
+fn red(i: image.Image, x: u64) -> bool { i.pixels[(5 * 40 + x) * 4] == 255 && i.pixels[(5 * 40 + x) * 4 + 3] == 255 }
+
+test "wallpapers cover the screen in every mode" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        xdg.write_text("/w.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#ff0000\"/></svg>")?
+        let s = Settings { wallpaper: "/w.svg", wallpaper_color: 0x0000ff }
+        let a = wallpaper(s, 40, 10)
+        assert a.pixels.len() == 1600 && red(a, 0) && red(a, 39)
+        s.wallpaper_fit = .Contain
+        let b = wallpaper(s, 40, 10)
+        assert !red(b, 0) && red(b, 20) && b.pixels[2] == 255
+    }
 }

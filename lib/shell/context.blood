@@ -35,6 +35,9 @@ pub fn Context.refresh(mut c: Context) -> bool needs { ipc.Sock, std.sys.Env, st
     true
 }
 
+/// Shows another language in this program only.
+pub fn Context.speak(mut c: Context, code: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { c.tr = i18n.load(xdg.app_dir(), code) }
+
 /// Shorthand for `c.tr.t(key)`.
 pub fn Context.t(c: Context, key: str) -> str { c.tr.t(key) }
 

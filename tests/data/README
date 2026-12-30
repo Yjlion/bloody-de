@@ -1,0 +1,2 @@
+Accounts for tests/signin.sh, mounted over /etc/passwd and /etc/shadow inside a throwaway container.
+The password of "ana" is "secret". Nothing here is used outside the tests.

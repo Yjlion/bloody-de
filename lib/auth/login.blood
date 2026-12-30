@@ -1,0 +1,288 @@
+/// The sign-in screen: what it knows and how it reacts. The greeter and the lock screen both use it.
+namespace auth
+
+@derive(Copy, Eq)
+pub enum Page { SignIn, Users, Languages, Sessions, Power }
+
+pub struct User { pub name: str, pub full: str }
+
+pub enum Event {
+    Secret(ui.FieldChange)
+    Answer(str)
+    Submit
+    Page(Page)
+    /// A user from the list, or someone who is not on it.
+    User(Option<u64>)
+    Language(str)
+    Session(u64)
+    Power(system.Power)
+    ScreenReader
+    Keyboard
+    Key(osk.Event)
+    Held(u64)
+    /// The helper or greetd has something to say.
+    Talk
+    /// A second has passed.
+    Clock
+    Settings
+}
+
+/// What the program has to do after an event.
+@derive(Copy, Eq)
+pub enum After { Nothing, Focus, Hold(u64), Unlocked, Started, Language, ScreenReader }
+
+pub struct Login {
+    pub ctx: shell.Context
+    pub greeter: bool
+    /// The helper program and its arguments, for the lock screen.
+    pub helper: Vec<str> = []
+    pub socket: str = ""
+    pub users: Vec<User> = []
+    pub sessions: Vec<xdg.App> = []
+    pub session: u64 = 0
+    pub user: User
+    pub page: Page = .SignIn
+    pub talk: Option<Talk> = .None
+    /// The last conversation, over but not closed: the next one must not get the same descriptor
+    /// number, or the event loop would mistake it for the closed one.
+    priv spent: Option<Talk> = .None
+    pub ask: str = ""
+    pub hidden: bool = true
+    /// A question is waiting for an answer.
+    pub asked: bool = false
+    /// The answer was given before the question came, or is being checked.
+    pub busy: bool = false
+    pub starting: bool = false
+    pub secret: kit.Secret
+    pub answer: str = ""
+    pub note: str = ""
+    pub bad: bool = false
+    pub board: Option<osk.Board> = .None
+    pub reader: bool = false
+    pub now: std.time.DateTime
+    pub failures: u64 = 0
+    priv ticks: u64 = 0
+    /// Where the greeter remembers the last choices, if anywhere.
+    pub memory: str = ""
+}
+
+pub fn Login.new(move ctx: shell.Context, greeter: bool, move user: User) -> Login needs { std.sys.Clock } {
+    let reader = ctx.settings.screen_reader
+    Login { ctx, greeter, user, secret: kit.Secret.new(), now: local_now(), reader }
+}
+
+pub fn local_now() -> std.time.DateTime needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    std.time.local(t) catch { _ => std.time.utc(t) }
+}
+
+/// The descriptor to wait on for `.Talk`, or -1.
+pub fn Login.fd(l: Login) -> i32 { if l.talk is .Some(t) { t.conn.fd } else { -1 } }
+
+/// Whether the user still has to be named.
+pub fn Login.naming(l: Login) -> bool { l.greeter && l.user.name == "" }
+
+fn Login.forget(mut l: Login) {
+    l.secret.wipe()
+    l.answer = ""
+    l.asked = false
+    l.busy = false
+    l.starting = false
+    l.hidden = true
+    l.ask = ""
+}
+
+/// Starts checking who the user is, from the first question.
+pub fn Login.begin(mut l: Login) needs { ipc.Sock } {
+    l.forget()
+    if l.naming() { l.hidden = false; return }
+    l.retire()
+    try {
+        let t = if l.greeter { Talk.greetd(l.socket)? } else { Talk.helper(l.helper)? }
+        if l.greeter { t.sign_in(l.user.name)? }
+        l.talk = .Some(move t)
+        if std.mem.replace(mut l.spent, .None) is .Some(old) { old.close() }
+    } catch { ipc.Error { what } => l.broken(what) }
+}
+
+/// Ends the conversation.
+fn Login.retire(mut l: Login) needs { ipc.Sock } {
+    let Some(t) = std.mem.replace(mut l.talk, .None) else { return }
+    if std.mem.replace(mut l.spent, .Some(move t)) is .Some(older) { older.close() }
+}
+
+fn Login.broken(mut l: Login, why: str) needs { ipc.Sock } {
+    l.retire()
+    l.forget()
+    l.failures += 1
+    l.bad = true
+    l.note = if why == "" { l.ctx.t("auth.wrong") } else { l.ctx.tr.f("auth.failed", [("reason", why.clone())]) }
+}
+
+fn Login.reply(mut l: Login) needs { ipc.Sock } fails { ipc.Error } {
+    let Some(t) = std.mem.replace(mut l.talk, .None) else { return }
+    let text = if l.hidden { l.secret.reveal() } else { l.answer.clone() }
+    let sent = try { t.answer(text)?; "" } catch { ipc.Error { what } => what }
+    std.text.zeroize(mut text)
+    l.talk = .Some(move t)
+    if sent != "" { fail ipc.Error { what: sent } }
+    l.secret.wipe()
+    l.answer = ""
+    l.asked = false
+}
+
+fn Login.heard(mut l: Login) -> After needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { ipc.Error } {
+    let after = After.Nothing
+    loop {
+        let Some(t) = std.mem.replace(mut l.talk, .None) else { return after }
+        let got = try { t.next()? } catch { ipc.Error { what } => { l.talk = .Some(move t); fail ipc.Error { what } } }
+        l.talk = .Some(move t)
+        let Some(step) = got else { return after }
+        match step {
+            .Ask { text, secret } => {
+                l.asked = true
+                l.ask = if secret && text.lower().starts_with("password") { "" } else { text.trim().clone() }
+                if secret != l.hidden { l.hidden = secret; l.secret.wipe(); l.answer = ""; l.busy = false }
+                // The answer may have been typed before the question came.
+                if l.busy { l.reply()? } else { after = .Focus }
+            }
+            .Info(text) => { l.note = text.clone(); l.bad = false }
+            .Problem(text) => { l.note = text.clone(); l.bad = true }
+            .Done => {
+                if !l.greeter { l.forget(); return .Unlocked }
+                if l.starting { return .Started }
+                l.starting = true
+                l.note = l.ctx.t("auth.starting")
+                l.bad = false
+                l.launch()?
+            }
+            .Refused(why) => {
+                l.broken(why)
+                if why == "" || l.greeter { l.begin() }
+                return .Focus
+            }
+        }
+    }
+}
+
+/// Tells greetd which desktop to start.
+fn Login.launch(mut l: Login) needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { ipc.Error } {
+    if l.sessions.len() == 0 { fail ipc.Error { what: "no desktop is installed" } }
+    let s = l.sessions[l.session].clone()
+    let list = s.commands([])
+    if list.len() == 0 { fail ipc.Error { what: "${s.name} has no command" } }
+    let id = if s.id.ends_with(".desktop") { s.id[0..s.id.len() - 8].clone() } else { s.id.clone() }
+    let lang = l.ctx.tr.lang.replace("-", "_")
+    let env: Vec<str> = ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_DESKTOP=$id", "BLOODY_LANGUAGE=${l.ctx.tr.lang}", "LANGUAGE=$lang"]
+    if l.reader { env.push("BLOODY_SCREEN_READER=1") }
+    let Some(t) = std.mem.replace(mut l.talk, .None) else { return }
+    let ok = try { t.start(list[0], env)?; "" } catch { ipc.Error { what } => what }
+    l.talk = .Some(move t)
+    if ok != "" { fail ipc.Error { what: ok } }
+}
+
+pub fn Login.on(mut l: Login, move e: Event) -> After needs { osk.Xkb, ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match e {
+        .Secret(c) => { if !l.busy { l.secret.edit(move c); l.quiet() }; .Nothing }
+        .Answer(x) => { if !l.busy { l.answer = x; l.quiet() }; .Nothing }
+        .Submit => { l.submit(); .Nothing }
+        .Page(p) => { l.page = if l.page == p { .SignIn } else { p }; if l.page is .SignIn { .Focus } else { .Nothing } }
+        .User(which) => {
+            l.user = User { name: "", full: "" }
+            if which is .Some(i) && i < l.users.len() { l.user = User { name: l.users[i].name.clone(), full: l.users[i].full.clone() } }
+            l.page = .SignIn
+            l.note = ""
+            l.begin()
+            .Focus
+        }
+        .Language(code) => { l.page = .SignIn; l.ctx.speak(code); l.note = ""; .Language }
+        .Session(i) => { l.session = i; l.page = .SignIn; .Focus }
+        .Power(p) => {
+            l.page = .SignIn
+            if !system.power(p, false) { l.note = l.ctx.t("power.failed"); l.bad = true }
+            .Focus
+        }
+        .ScreenReader => { l.reader = !l.reader; .ScreenReader }
+        .Keyboard => {
+            l.board = if l.board is .Some(_) { .None } else {
+                let b = osk.Board.new(l.ctx.settings.layouts)
+                b.discreet = true
+                .Some(move b)
+            }
+            .Focus
+        }
+        .Key(k) => l.key(k)
+        .Held(n) => { if std.mem.replace(mut l.board, .None) is .Some(b) { let _ = b.on(.Held { n }); l.board = .Some(move b) }; .Nothing }
+        .Talk => l.heard() catch { ipc.Error { what } => { l.broken(what); .Focus } }
+        .Clock => {
+            l.now = local_now()
+            l.ticks += 1
+            // Without a helper there is no way in, so keep trying to get one.
+            if l.talk is .None && !l.naming() { let note = l.note.clone(); l.begin(); if l.note == "" { l.note = note } }
+            if l.ticks == 1 && l.page is .SignIn { .Focus } else { .Nothing }
+        }
+        .Settings => { let _ = l.ctx.refresh(); .Nothing }
+    }
+}
+
+/// Typing again takes an old complaint off the screen.
+fn Login.quiet(mut l: Login) { if l.bad { l.bad = false; l.note = "" } }
+
+fn Login.submit(mut l: Login) needs { ipc.Sock } {
+    if l.busy { return }
+    if l.naming() {
+        let name = l.answer.trim().clone()
+        if name == "" { return }
+        l.user = User { name, full: "" }
+        l.begin()
+        return
+    }
+    l.busy = true
+    l.note = ""
+    if l.asked { l.reply() catch { ipc.Error { what } => l.broken(what) } }
+}
+
+fn Login.key(mut l: Login, k: osk.Event) -> After needs { osk.Xkb, ipc.Sock } {
+    let typed: Vec<osk.Typed> = []
+    let presses: u64 = 0
+    if std.mem.replace(mut l.board, .None) is .Some(b) { typed = b.type_text(k); presses = b.presses; l.board = .Some(move b) }
+    for t in typed {
+        if l.busy && !(t is .Hide) { continue }
+        l.quiet()
+        match t {
+            .Text(x) => if l.hidden { l.secret.insert(x) } else { l.answer.push(x) }
+            .Back => if l.hidden { l.secret.backspace() } else { l.answer = chop(l.answer) }
+            .Enter => l.submit()
+            .Hide => l.board = .None
+        }
+    }
+    if k is .Press { .. } { .Hold(presses) } else { .Focus }
+}
+
+/// `s` without its last character.
+fn chop(s: str) -> str {
+    let end = s.len()
+    while end > 0 { end -= 1; if s.byte(end) & 0xc0 != 0x80 { break } }
+    s[0..end].clone()
+}
+
+/// The people who can sign in, from `/etc/passwd`.
+pub fn parse_users(passwd: str) -> Vec<User> {
+    let out: Vec<User> = []
+    for line in passwd.split("\n") {
+        let f: Vec<str> = []
+        for x in line.split(":") { f.push(x.clone()) }
+        if f.len() < 7 { continue }
+        let uid = std.num.parse_u64(f[2]) ?? 0
+        if uid < 1000 || uid >= 60000 || f[6].ends_with("/nologin") || f[6].ends_with("/false") { continue }
+        let cut = f[4].find(",") catch { _ => f[4].len() }
+        out.push(User { name: f[0].clone(), full: f[4][0..cut].clone() })
+    }
+    out
+}
+
+test "people are told apart from services" {
+    let u = parse_users("root:x:0:0:root:/root:/bin/bash\nana:x:1000:1000:Ana Díaz,,,:/home/ana:/bin/bash\nbob:x:1001:1001::/home/bob:/usr/bin/zsh\nx:x:1002:1002::/:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/:/bin/sh\n")
+    assert u.len() == 2 && u[0].full == "Ana Díaz" && u[1].name == "bob"
+    assert chop("aé") == "a" && chop("") == ""
+}

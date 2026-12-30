@@ -1,0 +1,2 @@
+# PAM rules for unlocking the screen.
+auth include system-auth

@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // A path starting with '@' names an abstract socket. Returns the descriptor or -errno.
@@ -95,6 +97,38 @@ int32_t bloody_ipc_memfd(const uint8_t *data, size_t len) {
     if (write(fd, "", 1) != 1) { close(fd); return -EIO; }
     fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
     return fd;
+}
+
+// Starts a program with both ends of its standard input and output on one socket. `argv` is a list of
+// NUL-terminated words. Returns our end or -errno. The program is nobody's child, so it leaves no zombie.
+int32_t bloody_ipc_spawn(const uint8_t *argv, size_t len) {
+    char *words[32];
+    int n = 0, sv[2];
+    if (len == 0 || argv[len - 1] != 0) return -EINVAL;
+    for (size_t at = 0; at < len; at += strlen((const char *)argv + at) + 1) {
+        if (n == 31) return -E2BIG;
+        words[n++] = (char *)(uintptr_t)(argv + at);
+    }
+    words[n] = NULL;
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0) return -errno;
+    pid_t p = fork();
+    if (p == 0) {
+        // Only async-signal-safe calls from here on: other threads may hold locks.
+        if (fork() != 0) _exit(0);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        signal(SIGPIPE, SIG_DFL);
+        dup2(sv[1], 0);
+        dup2(sv[1], 1);
+        execvp(words[0], words);
+        _exit(127);
+    }
+    int e = errno;
+    close(sv[1]);
+    if (p < 0) { close(sv[0]); return -e; }
+    while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
+    return sv[0];
 }
 
 void bloody_ipc_close(int32_t fd) { if (fd >= 0) close(fd); }

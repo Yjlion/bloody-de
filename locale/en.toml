@@ -67,6 +67,33 @@ month_year = "{month_alone} {y}"
 11 = "November"
 12 = "December"
 
+[auth]
+password = "Password"
+username = "User name"
+answer = "Answer"
+sign_in = "Sign in"
+unlock = "Unlock"
+checking = "Checking…"
+wrong = "That did not work. Try again."
+starting = "Starting your desktop…"
+failed = "Signing in is not possible: {reason}"
+other_user = "Someone else"
+switch_user = "Choose who signs in"
+language = "Language"
+session = "Desktop: {name}"
+choose_session = "Desktop"
+keyboard = "On-screen keyboard"
+screen_reader = "Screen reader"
+power = "Power"
+
+[power]
+off = "Shut down"
+restart = "Restart"
+sleep = "Sleep"
+log_out = "Log out"
+lock = "Lock"
+failed = "That is not possible right now."
+
 [osk]
 escape = "Escape"
 delete = "Delete"

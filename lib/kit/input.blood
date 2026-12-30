@@ -39,6 +39,17 @@ pub fn Secret.wipe(mut s: Secret) {
     s.mask = ui.TextField {}
 }
 
+/// Types `text` where the caret is, for on-screen keyboards.
+pub fn Secret.insert(mut s: Secret, text: str) {
+    let at = s.mask.selection
+    s.edit(ui.FieldChange { operation: .Type, selection: at, text: text.clone() })
+}
+
+pub fn Secret.backspace(mut s: Secret) {
+    let at = s.mask.selection
+    s.edit(ui.FieldChange { operation: .Backspace, selection: at })
+}
+
 /// Applies one edit from `secret_input`.
 pub fn Secret.edit(mut s: Secret, move change: ui.FieldChange) {
     // The history would only hold bullets, so there is nothing to undo to.
@@ -82,6 +93,9 @@ test "a password keeps its text while the field holds bullets" {
     assert s.reveal() == "é"
     s.edit(ui.FieldChange { operation: .Undo, selection: dots(0, 0) })
     assert s.reveal() == "é"
+    s.insert("Aß")
+    s.backspace()
+    assert s.reveal().len() == 3 && s.reveal().contains("A")
     s.wipe()
     assert s.is_empty() && s.mask.value == ""
 }

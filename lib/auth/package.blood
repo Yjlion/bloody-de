@@ -1,0 +1,25 @@
+/// `auth`: the sign-in screen shared by the greeter and the lock screen, and the conversations with
+/// greetd, PAM and polkit behind it.
+Package {
+    name: "auth"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloody_auth_*"]
+        linux: Link { c_sources: ["pam.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"], libs: ["pam"] }
+    }
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "shell" }
+        Dep { name: "xdg" }
+        Dep { name: "osk", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "dbus" }
+        Dep { name: "system" }
+        Dep { name: "image", source: .Blood }
+    ]
+}

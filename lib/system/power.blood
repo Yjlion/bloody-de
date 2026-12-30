@@ -1,0 +1,26 @@
+/// Shutting down, restarting and sleeping through logind.
+namespace system
+
+@derive(Copy, Eq, Show)
+pub enum Power { Off, Restart, Sleep }
+
+const LOGIN: str = "org.freedesktop.login1"
+const LOGIN_PATH: str = "/org/freedesktop/login1"
+const LOGIN_MANAGER: str = "org.freedesktop.login1.Manager"
+
+fn Power.method(p: Power) -> str { match p { .Off => "PowerOff", .Restart => "Reboot", .Sleep => "Suspend" } }
+
+/// Whether the system offers `p`, possibly after asking for a password.
+pub fn can(mut b: dbus.Bus, p: Power) -> bool needs { ipc.Sock } {
+    let r = b.call(LOGIN, LOGIN_PATH, LOGIN_MANAGER, "Can${p.method()}", [], 3000) catch { _ => return false }
+    let answer = if r.len() > 0 { r[0].text() } else { "" }
+    answer == "yes" || answer == "challenge"
+}
+
+/// Asks logind for `p`. `interactive` lets polkit ask for a password.
+pub fn power(p: Power, interactive: bool) -> bool needs { ipc.Sock, std.sys.Env } {
+    let b = dbus.Bus.system() catch { _ => return false }
+    defer b.close()
+    let _ = b.call(LOGIN, LOGIN_PATH, LOGIN_MANAGER, p.method(), [dbus.Value.Bool(interactive)]) catch { _ => return false }
+    true
+}

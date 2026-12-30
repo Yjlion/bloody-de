@@ -1,0 +1,130 @@
+/// How the sign-in screen looks.
+namespace auth
+
+const CARD: f32 = 380.0
+
+/// The name to show for a user.
+fn User.shown(u: User) -> str { if u.full != "" { u.full.clone() } else { u.name.clone() } }
+
+/// Draws the whole screen. `back` holds the wallpaper as "wallpaper"; `field` is the id to focus.
+pub fn view<Msg>(mut v: ui.View<Msg>, l: Login, back: shell.Pictures, send: |move Event| -> Msg) {
+    let w = v.width()
+    let h = v.height()
+    let look = l.ctx.look
+    let t = look.colors()
+    let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    let keys: f32 = if l.board is .Some(_) { osk.height(w, l.ctx.settings.osk_size.to_f32()) } else { 0.0 }
+    let base = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(l.ctx.settings.wallpaper_color, 1.0)), color: .Some(t.text), direction: l.ctx.tr.direction() })
+    v.stack("signin", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: base }) { mut v =>
+        let _ = back.draw(mut v, "back", "wallpaper", w, h)
+        let shade = v.style(ui.Style { bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.28 }) })
+        v.col("shade", ui.Box { style: shade, h: .Fill }) { mut v => v.decorative() }
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            let bar = v.style(ui.Style { pad: ui.Insets.all(14.0) })
+            v.row("tools", ui.Box { style: bar, gap: 8.0, justify: .End }) { mut v => tools(mut v, l, send) }
+            v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                // The clock makes room when the keyboard needs the space.
+                if h - keys > 470.0 {
+                    let big = v.style(ui.Style { color: .Some(white), font: ui.Font.aligned(68.0, ui.FACE_MEDIUM, .Center) })
+                    v.text_box("clock", l.ctx.tr.time(l.now), .Fixed { pt: 600.0 }, .Fixed { pt: 86.0 }, big)
+                    let mid = v.style(ui.Style { color: .Some(white), font: ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center) })
+                    v.text_box("date", l.ctx.tr.date(l.now.date, "date.full"), .Fixed { pt: 600.0 }, .Fixed { pt: 44.0 }, mid)
+                }
+                let card = v.style(ui.Style { bg: .Some(t.surface.with_alpha(0.96)), radius: 14.0, border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(20.0) })
+                v.col("card", ui.Box { style: card, w: .Fixed { pt: std.num.min<f32>(CARD, w - 24.0) }, gap: 12.0 }) { mut v =>
+                    match l.page {
+                        .SignIn => sign_in(mut v, l, send)
+                        .Users => users(mut v, l, send)
+                        .Languages => {
+                            title(mut v, l.ctx.t("auth.language"), t)
+                            for i in 0..i18n.LANGS.len() {
+                                let x = i18n.LANGS[i]
+                                choice(mut v, "lang$i", "", x.name, x.code == l.ctx.tr.lang, look, send(.Language(x.code.clone())))
+                            }
+                        }
+                        .Sessions => {
+                            title(mut v, l.ctx.t("auth.choose_session"), t)
+                            for i in 0..l.sessions.len() { choice(mut v, "session$i", "desktop", l.sessions[i].name, i == l.session, look, send(.Session(i))) }
+                        }
+                        .Power => {
+                            title(mut v, l.ctx.t("auth.power"), t)
+                            choice(mut v, "sleep", "sleep", l.ctx.t("power.sleep"), false, look, send(.Power(.Sleep)))
+                            choice(mut v, "restart", "restart", l.ctx.t("power.restart"), false, look, send(.Power(.Restart)))
+                            choice(mut v, "off", "power", l.ctx.t("power.off"), false, look, send(.Power(.Off)))
+                        }
+                    }
+                    if !(l.page is .SignIn) {
+                        kit.button(mut v, "back", l.ctx.t("common.back"), kit.ButtonStyle { kind: .Secondary, fill: true }, look, send(.Page(.SignIn)))
+                        v.key(.Escape, ui.Mods {}, send(.Page(.SignIn)))
+                    }
+                }
+            }
+            if l.board is .Some(b) { osk.view(mut v, b, w, keys, look, l.ctx.tr, { e => send(.Key(e)) }) }
+        }
+    }
+}
+
+fn title<Msg>(mut v: ui.View<Msg>, text: str, t: ui.Theme) {
+    let st = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(17.0, ui.FACE_BOLD) })
+    v.text("title", text, st)
+    v.describe_heading()
+}
+
+fn choice<Msg>(mut v: ui.View<Msg>, key: str, icon: str, label: str, on: bool, look: kit.Palette, move msg: Msg) {
+    let spec = kit.ButtonStyle { kind: if on { .Primary } else { .Ghost }, fill: true }
+    if icon == "" { kit.button(mut v, key, label, spec, look, move msg) } else { kit.labelled_icon_button(mut v, key, icon, label, spec, look, move msg) }
+}
+
+fn tools<Msg>(mut v: ui.View<Msg>, l: Login, send: |move Event| -> Msg) {
+    let look = l.ctx.look
+    kit.labelled_icon_button(mut v, "language", "globe", lang_name(l.ctx.tr.lang), kit.ButtonStyle {}, look, send(.Page(.Languages)), "${l.ctx.t("auth.language")}: ${lang_name(l.ctx.tr.lang)}")
+    if l.greeter { kit.icon_button(mut v, "reader", l.ctx.t("auth.screen_reader"), "access", .Md, if l.reader { .Primary } else { .Secondary }, look, send(.ScreenReader)) }
+    kit.icon_button(mut v, "keyboard", l.ctx.t("auth.keyboard"), "keyboard", .Md, if l.board is .Some(_) { .Primary } else { .Secondary }, look, send(.Keyboard))
+    kit.icon_button(mut v, "power", l.ctx.t("auth.power"), "power", .Md, .Secondary, look, send(.Page(.Power)))
+}
+
+fn lang_name(code: str) -> str {
+    for x in i18n.LANGS { if x.code == code { return x.name.clone() } }
+    code.clone()
+}
+
+fn users<Msg>(mut v: ui.View<Msg>, l: Login, send: |move Event| -> Msg) {
+    title(mut v, l.ctx.t("auth.switch_user"), l.ctx.look.colors())
+    for i in 0..l.users.len() { choice(mut v, "user$i", "user", l.users[i].shown(), l.users[i].name == l.user.name, l.ctx.look, send(.User(.Some(i)))) }
+    choice(mut v, "other", "plus", l.ctx.t("auth.other_user"), false, l.ctx.look, send(.User(.None)))
+}
+
+fn sign_in<Msg>(mut v: ui.View<Msg>, l: Login, send: |move Event| -> Msg) {
+    let look = l.ctx.look
+    let t = look.colors()
+    if !l.naming() {
+        v.row("who", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            let disc = v.style(ui.Style { bg: .Some(t.accent), radius: 22.0, pad: ui.Insets.all(10.0) })
+            v.col("face", ui.Box { style: disc, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 } }) { mut v => kit.icon(mut v, "icon", "user", 24.0, look.on_accent()) }
+            v.decorative()
+            let st = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(19.0, ui.FACE_BOLD) })
+            v.text_box("name", l.user.shown(), .Fill, .Hug, st)
+            v.describe_heading()
+            if l.greeter { kit.icon_button(mut v, "switch", l.ctx.t("auth.switch_user"), "more", .Md, .Ghost, look, send(.Page(.Users))) }
+        }
+    }
+    let label = if l.naming() { l.ctx.t("auth.username") } else if l.ask != "" { l.ask.clone() } else if l.hidden { l.ctx.t("auth.password") } else { l.ctx.t("auth.answer") }
+    v.col("entry", ui.Box {}) { mut v =>
+        if l.hidden { kit.secret_input(mut v, "field", label, l.secret, look, { move c => send(.Secret(move c)) }) }
+        else { kit.input(mut v, "field", label, l.answer, look, { move x => send(.Answer(move x)) }) }
+        v.on_key(.Enter, ui.Mods {}, send(.Submit))
+    }
+    let text = if l.busy && !l.starting { l.ctx.t("auth.checking") } else { l.note.clone() }
+    let note = v.style(ui.Style { color: .Some(if l.bad { look.danger() } else { t.muted }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.text_box("note", text, .Fill, .Hug, note)
+    v.describe_live_polite()
+    let go = if l.greeter { l.ctx.t("auth.sign_in") } else { l.ctx.t("auth.unlock") }
+    kit.button(mut v, "go", go, kit.ButtonStyle { kind: .Primary, size: .Lg, fill: true, disabled: l.busy }, look, send(.Submit))
+    if l.greeter && l.naming() && l.users.len() > 0 { kit.button(mut v, "list", l.ctx.t("auth.switch_user"), kit.ButtonStyle { kind: .Ghost, fill: true }, look, send(.Page(.Users))) }
+    if l.greeter && l.sessions.len() > 1 {
+        kit.button(mut v, "session", l.ctx.tr.f("auth.session", [("name", l.sessions[l.session].name.clone())]), kit.ButtonStyle { kind: .Ghost, fill: true }, look, send(.Page(.Sessions)))
+    }
+}
+
+/// The input to focus after `After.Focus`.
+pub fn field_id() -> ui.Id { ui.Id.root().child("signin").child("page").child("middle").child("card").child("entry").child("field") }

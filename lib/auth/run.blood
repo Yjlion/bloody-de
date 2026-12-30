@@ -1,0 +1,71 @@
+/// The window and event loop around the sign-in screen.
+namespace auth
+
+enum Msg { On(Event) }
+
+struct State { l: Login, back: shell.Pictures, end: After = .Nothing }
+
+fn spec(l: Login) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.Size { w: 800.0, h: 600.0 } }, theme: l.ctx.theme()
+        wayland: .Some(if l.greeter {
+            ui.WaylandOptions { layer: .Some(.Top), top: .Some(0), bottom: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: -1, keyboard: .Exclusive }
+        } else { ui.WaylandOptions { layer: .Some(.SessionLock) } })
+    }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { osk.Xkb, ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let Msg.On(e) = move m
+    let after = s.l.on(move e)
+    match after {
+        .Focus => cmds.focus(field_id())
+        .Hold(n) => { cmds.after(std.time.millis(osk.HOLD_MS), .On(.Held(n))); cmds.focus(field_id()) }
+        .Language => { s.l.remember(); cmds.focus(field_id()) }
+        .ScreenReader => {
+            if !system.screen_reader(s.l.reader) { s.l.reader = false }
+            s.l.remember()
+            cmds.focus(field_id())
+        }
+        .Unlocked | .Started => { s.l.remember(); s.end = after; cmds.quit() }
+        .Nothing => {}
+    }
+}
+
+/// Shows the screen until the user is in. Returns false if it was closed in any other way.
+pub fn run(move l: Login) -> bool
+    needs { osk.Xkb, ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    l.begin()
+    let s = State { l: move l, back: shell.Pictures.new() }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let painted: (u32, u32, bool) = (0, 0, true)
+    let scale: u64 = 0
+    // Others can tell from this name that the screen really is locked.
+    let sign: Option<dbus.Remote> = .None
+    let first = true
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, if s.l.greeter { "Sign in" } else { "Lock screen" }, spec(s.l))
+            sh.every("clock", std.time.millis(1000), .On(.Clock))
+            sh.fd(s.l.ctx.fd(), .On(.Settings))
+            if s.l.fd() >= 0 { sh.fd(s.l.fd(), .On(.Talk)) }
+        },
+        { _id, s, mut v => view(mut v, s.l, s.back, { move e => Msg.On(move e) }) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let want = (s.l.ctx.settings.scale * 1000.0).to_u64()
+        if want != scale && r.with_window(ui.app.MAIN, { mut w => let _ = w.set_ui_scale(want) }) { scale = want }
+        if r.window(ui.app.MAIN) is .Some(i) && i.w > 0.0 {
+            let size = ((i.w * i.scale + 0.5).to_u32(), (i.h * i.scale + 0.5).to_u32(), s.l.ctx.look.dark)
+            if size != painted {
+                painted = size
+                s.back.add("wallpaper", shell.wallpaper(s.l.ctx.settings, size.0, size.1))
+            }
+        }
+        if s.back.waiting() && r.with_window(ui.app.MAIN, { mut w => s.back.flush(mut w) }) { r.invalidate(ui.app.MAIN) }
+        if first && r.is_open(ui.app.MAIN) { first = false; if s.l.reader && s.l.greeter { let _ = system.screen_reader(true) } }
+        if sign is .None && !s.l.greeter && ui.session_locked(r.window_handle(ui.app.MAIN)) { sign = dbus.Remote.open("org.bloody.Lock") catch { _ => .None } }
+    }
+    if s.end is .Unlocked { return ui.session_unlock(r.window_handle(ui.app.MAIN)) }
+    s.end is .Started
+}

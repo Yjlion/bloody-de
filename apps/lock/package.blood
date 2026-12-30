@@ -1,0 +1,13 @@
+/// `bloody-lock`: the lock screen, a twin of the login screen.
+Package {
+    name: "lock"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "auth", allow_ffi: true }
+        Dep { name: "shell" }
+        Dep { name: "xdg" }
+        Dep { name: "dbus" }
+        Dep { name: "osk", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

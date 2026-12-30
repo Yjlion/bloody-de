@@ -1,0 +1,43 @@
+/// `bloody-greeter`: signs people in through greetd, then starts the desktop they chose.
+namespace greeter
+
+/// The Wayland desktops that are installed, ours first.
+fn sessions(lang: str) -> Vec<xdg.App> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<xdg.App> = []
+    for dir in xdg.data_dirs() {
+        let names = std.sys.Fs.list("$dir/wayland-sessions") catch { _ => continue }
+        for e in names {
+            let n = e.name.clone()
+            if !n.ends_with(".desktop") { continue }
+            let known = false
+            for a in out { if a.id == n { known = true } }
+            if known { continue }
+            let path = "$dir/wayland-sessions/$n"
+            let text = std.sys.Fs.read_text(path) catch { _ => continue }
+            if xdg.parse_app(n, path, text, lang) is .Some(a) && !a.hidden && !a.no_display { out.push(a) }
+        }
+    }
+    out.sort_by(|a: xdg.App, b: xdg.App| -> std.Ordering { rank(a).cmp(rank(b)) })
+    out
+}
+
+fn rank(a: xdg.App) -> str { if a.id == "bloody.desktop" { "" } else { a.name.lower() } }
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, osk.Xkb, auth.Pam } {
+        auth.guard()
+        let Some(socket) = std.sys.Env.var_non_empty("GREETD_SOCK") else {
+            std.sys.Stdio.eprintln("bloody-greeter: greetd starts this program; GREETD_SOCK is not set")
+            return 1
+        }
+        let l = auth.Login.new(shell.Context.open(), true, auth.User { name: "", full: "" })
+        l.socket = socket
+        l.memory = "${std.sys.Env.var_non_empty("BLOODY_GREETER_STATE") ?? "/var/lib/bloody-greeter"}/state.toml"
+        l.users = auth.parse_users(std.sys.Fs.read_text("/etc/passwd") catch { _ => "" })
+        l.sessions = sessions(l.ctx.tr.lang)
+        if l.users.len() == 1 { l.user = auth.User { name: l.users[0].name.clone(), full: l.users[0].full.clone() } }
+        l.recall()
+        if l.naming() && l.users.len() > 0 { l.page = .Users }
+        if auth.run(move l) { 0 } else { 1 }
+    }
+}

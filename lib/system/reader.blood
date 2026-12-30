@@ -1,0 +1,20 @@
+/// Switching the Orca screen reader on and off.
+namespace system
+
+/// Tells programs that a screen reader is (not) in use, so that they offer their contents to it.
+fn announce(on: bool) needs { ipc.Sock, std.sys.Env } {
+    let b = dbus.Bus.session() catch { _ => return }
+    defer b.close()
+    for prop in ["IsEnabled", "ScreenReaderEnabled"] {
+        b.set("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", prop, dbus.Value.Bool(on)) catch { _ => {} }
+    }
+}
+
+/// Starts or stops Orca. Returns false if it is not installed.
+pub fn screen_reader(on: bool) -> bool needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if on && std.sys.which("orca", .BinaryOnly) is .None { return false }
+    announce(on)
+    let cmd: Vec<str> = if on { ["orca", "--replace"] } else { ["pkill", "-u", "${ipc.Sock.uid()}", "-x", "orca"] }
+    xdg.spawn(cmd, "") catch { _ => return false }
+    true
+}

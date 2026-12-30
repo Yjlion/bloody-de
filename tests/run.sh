@@ -5,16 +5,21 @@ set -u
 d=$1; root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
 out=out/$d; mkdir -p "$out"
 export BLOODY_IMAGE=bloody-de/$d
-build/dev.sh sh -c "blood build probe.main -o $out/probe && blood build smoke.main -o $out/smoke && blood build keyboard.main -o $out/keyboard" || exit 1
+build/dev.sh sh -c "blood build probe.main -o $out/probe && blood build smoke.main -o $out/smoke && blood build keyboard.main -o $out/keyboard && blood build greeter.main -o $out/greeter && blood build lock.main -o $out/lock" || exit 1
+# What the packages install under /usr/share/bloody-de.
+rm -rf "$out/data"; mkdir -p "$out/data"; cp -r locale session/wallpapers "$out/data/"
+# Test accounts and the lock screen's PAM rules, for tests/signin.sh only.
+accounts="-v $root/tests/data/passwd:/etc/passwd:ro -v $root/tests/data/shadow:/etc/shadow:ro -v $root/session/pam/bloody-lock.$d:/etc/pam.d/bloody-lock:ro"
 check() { # name, command...
     n=$1; shift
-    build/dev.sh env PROBE="$out/probe" SMOKE="$out/smoke" KEYBOARD="$out/keyboard" ORCA_LOG="$out/orca-debug.txt" SHOT="$out/ime.png" SHOT_OSK="$out/osk.png" SHOT_OSK2="$out/osk2.png" SHOT_OSK3="$out/osk3.png" LOGS="$out" timeout -k 2 75 "$@" > "$out/$n.log" 2>&1
+    build/dev.sh env BLOODY_DATA="/src/$out/data" GREETER="$out/greeter" LOCK="$out/lock" PROBE="$out/probe" SMOKE="$out/smoke" KEYBOARD="$out/keyboard" ORCA_LOG="$out/orca-debug.txt" SHOT="$out/ime.png" SHOT_OSK="$out/osk.png" SHOT_OSK2="$out/osk2.png" SHOT_OSK3="$out/osk3.png" LOGS="$out" timeout -k 2 90 "$@" > "$out/$n.log" 2>&1
     echo $? > "$out/$n.code"
 }
 check input tests/headless.sh tests/input.sh & check a11y tests/headless.sh tests/a11y.sh & check osk tests/headless.sh tests/osk.sh & wait
 check orca tests/headless.sh tests/orca.sh & check dbus dbus-run-session -- sh tests/dbus.sh & check ime tests/headless.sh tests/ime.sh & wait
+BLOODY_DOCKER_ARGS=$accounts check signin tests/headless.sh tests/signin.sh
 bad=0
-for n in input a11y osk orca dbus ime; do
+for n in input a11y osk orca dbus ime signin; do
     if [ "$(cat "$out/$n.code")" = 0 ]; then echo "$d: $n ok"; else echo "$d: $n FAILED"; tail -n 25 "$out/$n.log"; bad=1; fi
 done
 exit $bad

@@ -1,0 +1,186 @@
+/// Conversations that end in a yes or a no: with greetd, or with a PAM helper program.
+namespace auth
+
+pub extern service Pam {
+    priv fn check(service: [u8]) -> i32 = "bloody_auth_check"
+    priv fn guard() = "bloody_auth_guard"
+}
+
+/// What the other side says next.
+@derive(Eq, Show)
+pub enum Step {
+    /// A question; send the answer with `Talk.answer`.
+    Ask { text: str, secret: bool }
+    Info(str)
+    Problem(str)
+    /// The user is who they say, or the session has started.
+    Done
+    /// Wrong password (empty), or a technical problem.
+    Refused(str)
+}
+
+/// One attempt. greetd forgets an unfinished one when its connection closes.
+pub struct Talk { pub conn: ipc.Conn, priv greetd: bool, priv skip: bool = false }
+
+/// Runs the PAM check of this program's helper mode. `main` calls it for `--check`.
+pub fn run_check(service: str) -> u8 needs { Pam } { Pam.check(std.bytes.of_str(service)).to_u8() }
+
+/// Keeps passwords out of core dumps and other programs. Call it first thing in `main`.
+pub fn guard() needs { Pam } { Pam.guard() }
+
+/// Starts a helper that asks its questions on standard output.
+pub fn Talk.helper(argv: [str]) -> Talk needs { ipc.Sock } fails { ipc.Error } { Talk { conn: ipc.Conn.spawn(argv)?, greetd: false } }
+
+pub fn Talk.greetd(path: str) -> Talk needs { ipc.Sock } fails { ipc.Error } { Talk { conn: ipc.Conn.open(path)?, greetd: true, skip: true } }
+
+pub fn Talk.close(mut t: Talk) needs { ipc.Sock } { t.conn.close() }
+
+fn Talk.request(t: Talk, json: str) needs { ipc.Sock } fails { ipc.Error } {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(json.len().to_u32())
+    b.push_str(json)
+    t.conn.send(b.view_of())?
+    b.zeroize()
+}
+
+/// Asks greetd to sign `user` in.
+pub fn Talk.sign_in(t: Talk, user: str) needs { ipc.Sock } fails { ipc.Error } {
+    // A greeter that died may have left an attempt behind.
+    t.request("{\"type\":\"cancel_session\"}")?
+    t.request("{\"type\":\"create_session\",\"username\":${std.json.encode<str>(user)}}")?
+}
+
+/// Starts the user's session after `Done`. greetd waits for this program to exit before it runs it.
+pub fn Talk.start(mut t: Talk, cmd: [str], env: [str]) needs { ipc.Sock } fails { ipc.Error } {
+    t.request("{\"type\":\"start_session\",\"cmd\":${json_list(cmd)},\"env\":${json_list(env)}}")?
+}
+
+fn json_list(xs: [str]) -> str {
+    let out = "["
+    for i in 0..xs.len() { if i > 0 { out.push(",") }; out.push(std.json.encode<str>(xs[i])) }
+    out.push("]")
+    out
+}
+
+/// Answers the last question. Copies made here are overwritten.
+pub fn Talk.answer(mut t: Talk, text: str) needs { ipc.Sock } fails { ipc.Error } {
+    if t.greetd {
+        let quoted = std.json.encode<str>(text)
+        let msg = "{\"type\":\"post_auth_message_response\",\"response\":$quoted}"
+        t.request(msg)?
+        std.text.zeroize(mut quoted)
+        std.text.zeroize(mut msg)
+        return
+    }
+    let line = "$text\n"
+    t.conn.send(std.bytes.of_str(line))?
+    std.text.zeroize(mut line)
+}
+
+/// The next step if one has arrived. Call it until it returns nothing whenever `conn.fd` is readable.
+pub fn Talk.next(mut t: Talk, timeout_ms: i32 = 0) -> Option<Step> needs { ipc.Sock } fails { ipc.Error } {
+    loop {
+        let step = if t.greetd { t.take_json()? } else { t.take_line() }
+        if step is .Some(s) { return .Some(s.clone()) }
+        if !t.conn.fill(timeout_ms)? { return .None }
+    }
+}
+
+fn Talk.take_json(mut t: Talk) -> Option<Step> needs { ipc.Sock } fails { ipc.Error } {
+    while t.conn.rx.len() >= 4 {
+        let size: u64 = 0
+        for i in 0u64..4u64 { size = size | t.conn.rx.byte(i).to_u64() << (8 * i) }
+        if size > 65536 { fail ipc.Error { what: "greetd sent too much" } }
+        if t.conn.rx.len() < 4 + size { return .None }
+        let body = t.conn.rx.view_range(4, 4 + size).to_vec()
+        t.conn.rx.consume(4 + size)
+        // The answer to `cancel_session` is of no interest.
+        if t.skip { t.skip = false; continue }
+        let s = parse_reply(body) catch { _ => fail ipc.Error { what: "greetd sent something unreadable" } }
+        // Messages without a question still want an empty answer.
+        if s is .Info(_) || s is .Problem(_) { t.request("{\"type\":\"post_auth_message_response\"}")? }
+        return .Some(s)
+    }
+    .None
+}
+
+fn parse_reply(body: [u8]) -> Step fails { std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    match c.str_or("type", "")? {
+        "success" => .Done
+        "auth_message" => {
+            let text = c.str_or("auth_message", "")?
+            match c.str_or("auth_message_type", "")? {
+                "visible" => .Ask { text, secret: false }
+                "secret" => .Ask { text, secret: true }
+                "error" => .Problem(text)
+                _ => .Info(text)
+            }
+        }
+        _ => .Refused(if c.str_or("error_type", "")? == "auth_error" { "" } else { c.str_or("description", "greetd: unknown error")? })
+    }
+}
+
+fn Talk.take_line(mut t: Talk) -> Option<Step> {
+    loop {
+        let end: u64 = 0
+        while end < t.conn.rx.len() && t.conn.rx.byte(end) != '\n' { end += 1 }
+        if end == t.conn.rx.len() { return .None }
+        let line = std.text.from_utf8_lossy(unescape(t.conn.rx.view_range(0, end)))
+        t.conn.rx.consume(end + 1)
+        let cut = line.find(" ") catch { _ => line.len() }
+        let rest = if cut < line.len() { line[cut + 1..line.len()].clone() } else { "" }
+        match line[0..cut] {
+            "PAM_PROMPT_ECHO_OFF" => return .Some(.Ask { text: rest, secret: true })
+            "PAM_PROMPT_ECHO_ON" => return .Some(.Ask { text: rest, secret: false })
+            "PAM_ERROR_MSG" => return .Some(.Problem(rest))
+            "PAM_TEXT_INFO" => return .Some(.Info(rest))
+            "SUCCESS" => return .Some(.Done)
+            "FAILURE" => return .Some(.Refused(""))
+            _ => {}
+        }
+    }
+}
+
+/// Undoes the escapes of C strings: `\n`, `\"`, `\\` and octal bytes.
+fn unescape(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] != '\\' || i + 1 >= s.len() { out.push(s[i]); i += 1; continue }
+        let c = s[i + 1]
+        if c >= '0' && c <= '3' && i + 3 < s.len() {
+            out.push((c - '0') * 64 + (s[i + 2] & 7) * 8 + (s[i + 3] & 7))
+            i += 4
+            continue
+        }
+        out.push(if c == 'n' { '\n' } else if c == 't' { '\t' } else { c })
+        i += 2
+    }
+    out
+}
+
+fn p(s: str) -> Step { parse_reply(std.bytes.of_str(s)) catch { _ => Step.Refused("?") } }
+
+test "greetd replies are understood" {
+    assert p("{\"type\":\"success\"}") == .Done
+    assert p("{\"type\":\"error\",\"error_type\":\"auth_error\",\"description\":\"x\"}") == .Refused("")
+    assert p("{\"type\":\"error\",\"error_type\":\"error\",\"description\":\"x\"}") == .Refused("x")
+    assert p("{\"type\":\"auth_message\",\"auth_message_type\":\"secret\",\"auth_message\":\"Password: \"}") == .Ask { text: "Password: ", secret: true }
+    assert p("[") == .Refused("?")
+}
+
+test "helper lines unescape" {
+    assert std.text.from_utf8_lossy(unescape(std.bytes.of_str("a\\nb\\\\c \\303\\251\\\""))) == "a\nb\\c é\""
+}
+
+test "a helper is asked and answered" {
+    provide { ipc.Sock } {
+        let t = Talk.helper(["sh", "-c", "echo 'PAM_TEXT_INFO hi'; echo 'PAM_PROMPT_ECHO_OFF Password: '; read x; [ \"$$x\" = 'pä ss' ] && echo SUCCESS || echo FAILURE"])?
+        assert (t.next(3000)? ?? Step.Done) == .Info("hi")
+        assert (t.next(3000)? ?? Step.Done) == .Ask { text: "Password: ", secret: true }
+        t.answer("pä ss")?
+        assert (t.next(3000)? ?? Step.Refused("")) == .Done
+        t.close()
+    }
+}

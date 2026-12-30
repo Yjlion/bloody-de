@@ -211,8 +211,8 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, 
     }
 }
 
-/// A button with an icon in front of its label.
-pub fn labelled_icon_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, spec: ButtonStyle, theme: Palette, move msg: Msg) {
+/// A button with an icon in front of its label. `spoken` replaces the label for screen readers.
+pub fn labelled_icon_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, spec: ButtonStyle, theme: Palette, move msg: Msg, spoken: str = "") {
     let (bg, fg, border, border_w) = button_colors(theme, spec.kind)
     let (hover_bg, pressed_bg) = kit_button_fill_states(bg, fg)
     let m = spec.size.metrics()
@@ -225,6 +225,7 @@ pub fn labelled_icon_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, lab
             focus_for: v.scope_id().child("action")
         })
         v.button_box("action", label, if spec.fill { .Fill } else { .Hug }, .Fill, st, move msg)
+        if spoken != "" { v.describe_label(spoken) }
         if spec.disabled { v.describe(ui.DISABLED, "") }
         let over = v.style(ui.Style { pad: ui.Insets { left: m.pad.left, top: (m.h - m.icon_box) * 0.5, right: 0.0, bottom: 0.0 }, opacity: if spec.disabled { DISABLED_OPACITY } else { 1.0 } })
         v.col("overlay", ui.Box { style: over, w: .Hug, h: .Fill }) { mut v =>
