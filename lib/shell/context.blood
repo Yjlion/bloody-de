@@ -1,0 +1,56 @@
+/// What every window needs: settings, colours and texts, kept current while the program runs.
+namespace shell
+
+pub struct Context {
+    pub settings: Settings
+    pub look: kit.Palette
+    pub tr: i18n.Catalog
+    priv watch: ipc.Watch
+}
+
+pub fn Context.open() -> Context needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let settings = load_settings()
+    let dir = "${xdg.config_home()}/bloody-de"
+    std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+    let watch = ipc.Watch.open()
+    let _ = watch.add(dir)
+    Context { look: settings.palette(), tr: load_texts(settings), settings, watch }
+}
+
+fn load_texts(s: Settings) -> i18n.Catalog needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    i18n.load(xdg.app_dir(), if s.language == "" { i18n.env_lang() } else { s.language.clone() })
+}
+
+/// Wait for this descriptor with `sh.fd`, then call `refresh`.
+pub fn Context.fd(c: Context) -> i32 { c.watch.fd }
+
+/// Reads the settings again after a change. Returns whether anything is different.
+pub fn Context.refresh(mut c: Context) -> bool needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !c.watch.changed() { return false }
+    let next = load_settings()
+    if next == c.settings { return false }
+    if next.language != c.settings.language { c.tr = load_texts(next) }
+    c.look = next.palette()
+    c.settings = move next
+    true
+}
+
+/// Shorthand for `c.tr.t(key)`.
+pub fn Context.t(c: Context, key: str) -> str { c.tr.t(key) }
+
+/// Fills a window with the background, text colour and reading direction. Use it for the outermost box.
+pub fn Context.root<Msg>(c: Context, mut v: ui.View<Msg>, pad: f32, body: |mut ui.View<Msg>| -> ()) {
+    let t = c.look.colors()
+    let st = v.style(ui.Style { bg: .Some(t.bg), color: .Some(t.text), pad: ui.Insets.all(pad), direction: c.tr.direction() })
+    v.col("root", ui.Box { h: .Fill, style: st }) { mut v => body(mut v) }
+}
+
+/// An ordinary application window. The palette decides which of the toolkit's own themes fills the gaps.
+pub fn Context.window(c: Context, w: f32, h: f32, min_w: f32, min_h: f32) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w, h }, min: .Some(ui.Size { w: min_w, h: min_h }) }
+        theme: c.theme()
+    }
+}
+
+pub fn Context.theme(c: Context) -> ui.tokens.Theme { if c.look.dark { .Dark } else { .Light } }

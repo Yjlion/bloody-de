@@ -52,14 +52,7 @@ pub fn select<Msg>(
             v.row("ornament", ui.Box { h: .Fill, align: .Center, style: ornament_st }, |mut v| {
                 v.decorative()
                 v.spacer("lead", .Fill, .Fill)
-                v.system_symbol(
-                    "chev",
-                    if open && options.len() > 0u64 { "chevron.up" } else { "chevron.down" },
-                    14.0,
-                    11.0,
-                    1u8,
-                    .Color { color: quiet },
-                )
+                icon(mut v, "chev", if open && options.len() > 0u64 { "chevron-up" } else { "chevron-down" }, 14.0, quiet)
             })
         })
         if open {

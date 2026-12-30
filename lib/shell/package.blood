@@ -1,0 +1,14 @@
+/// `shell`: settings, themes, texts and icons shared by every bloody-de program.
+Package {
+    name: "shell"
+    deps: [
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app" }
+        Dep { name: "ui.tokens" }
+    ]
+}

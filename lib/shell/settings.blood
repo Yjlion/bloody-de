@@ -1,0 +1,173 @@
+/// The user's settings, one commented TOML file that people can also edit by hand.
+namespace shell
+
+@derive(Copy, Eq)
+pub enum Fit { Fill, Contain, Center, Tile, Stretch }
+
+@derive(Eq)
+pub struct Settings {
+    /// A catalog code, or empty to follow the system.
+    pub language: str = ""
+    pub dark: bool = true
+    pub accent: u32 = 0x3584e4
+    /// Size of text and controls, 1.0 to 2.0.
+    pub scale: f64 = 1.0
+    pub wallpaper: str = ""
+    pub wallpaper_fit: Fit = .Fill
+    pub wallpaper_color: u32 = 0x243b55
+    /// XKB layouts such as `us` or `de(neo)`, in switching order.
+    pub layouts: Vec<str> = ["us"]
+    pub layout_options: str = "grp:alt_shift_toggle"
+    /// Open the on-screen keyboard when a text field is focused.
+    pub osk_auto: bool = false
+    pub osk_size: f64 = 1.0
+    /// Minutes without input, 0 for never.
+    pub lock_after: u64 = 10
+    pub screen_off_after: u64 = 15
+    pub lock_on_sleep: bool = true
+    pub screen_reader: bool = false
+    pub show_hidden: bool = false
+}
+
+pub fn user_file() -> str needs { std.sys.Env } { "${xdg.config_home()}/bloody-de/settings.toml" }
+
+pub fn parse_color(s: str) -> Option<u32> {
+    if s.len() != 7 || !s.starts_with("#") { return .None }
+    let n: u32 = 0
+    for i in 1u64..7u64 {
+        let b = s.byte(i)
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
+            else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { return .None }
+        n = n * 16 + d
+    }
+    .Some(n)
+}
+
+pub fn color_text(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for i in 0u64..6u64 {
+        let d = ((rgb >> (20 - 4 * i).to_u32()) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+fn table(doc: toml.Value, name: str) -> toml.Value { doc.get_table(name) ?? toml.Value.Table { entries: [] } }
+
+fn number(t: toml.Value, key: str) -> Option<f64> {
+    if t.get_float(key) is .Some(f) { return .Some(f) }
+    if t.get_int(key) is .Some(i) { return .Some(i.to_f64()) }
+    .None
+}
+
+fn minutes(t: toml.Value, key: str, old: u64) -> u64 {
+    if t.get_int(key) is .Some(n) && n >= 0 && n <= 1440 { n.to_u64() } else { old }
+}
+
+/// Applies a settings file. Missing or nonsensical values leave the old ones in place.
+pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
+    let doc = toml.parse(text)?
+    let t = table(doc, "region")
+    if t.get_str("language") is .Some(v) { s.language = if v == "" { v } else { i18n.match_lang(v) ?? "" } }
+    t = table(doc, "appearance")
+    if t.get_str("mode") is .Some(v) { s.dark = v != "light" }
+    if t.get_str("accent") is .Some(v) && parse_color(v) is .Some(c) { s.accent = c }
+    if number(t, "scale") is .Some(v) { s.scale = std.num.clamp(v, 1.0, 2.0) }
+    if t.get_str("wallpaper") is .Some(v) { s.wallpaper = v }
+    if t.get_str("wallpaper_color") is .Some(v) && parse_color(v) is .Some(c) { s.wallpaper_color = c }
+    if t.get_str("wallpaper_fit") is .Some(v) {
+        s.wallpaper_fit = match v { "contain" => .Contain, "center" => .Center, "tile" => .Tile, "stretch" => .Stretch, _ => .Fill }
+    }
+    t = table(doc, "keyboard")
+    if t.get_array("layouts") is .Some(list) {
+        let found: Vec<str> = []
+        for item in list { if item is .Str { v } && valid_layout(v) { found.push(v.clone()) } }
+        if found.len() > 0 { s.layouts = found }
+    }
+    if t.get_str("options") is .Some(v) && plain(v) { s.layout_options = v }
+    t = table(doc, "on_screen_keyboard")
+    if t.get_bool("automatic") is .Some(v) { s.osk_auto = v }
+    if number(t, "size") is .Some(v) { s.osk_size = std.num.clamp(v, 0.6, 1.6) }
+    t = table(doc, "lock")
+    s.lock_after = minutes(t, "after_minutes", s.lock_after)
+    s.screen_off_after = minutes(t, "screen_off_minutes", s.screen_off_after)
+    if t.get_bool("on_sleep") is .Some(v) { s.lock_on_sleep = v }
+    t = table(doc, "accessibility")
+    if t.get_bool("screen_reader") is .Some(v) { s.screen_reader = v }
+    t = table(doc, "files")
+    if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
+}
+
+/// Only characters XKB names use, so that a value can go into a configuration file unquoted.
+fn plain(s: str) -> bool {
+    for c in s.chars() {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ':' || c == ',' || c == '(' || c == ')') { return false }
+    }
+    true
+}
+
+fn valid_layout(s: str) -> bool { s != "" && s.len() < 40 && plain(s) && !s.contains(",") }
+
+/// The system's settings with the user's on top.
+pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let s = Settings {}
+    let dirs = xdg.config_dirs()
+    let i = dirs.len()
+    while i > 0 {
+        i -= 1
+        let path = "${dirs[i]}/bloody-de/settings.toml"
+        let text = std.sys.Fs.read_text(path) catch { _ => continue }
+        s.read(text) catch { toml.Error { line, msg, .. } => std.sys.Stdio.eprintln("$path:$line: $msg") }
+    }
+    s
+}
+
+/// `text` as a quoted TOML string.
+pub fn quoted(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        if c == '"' { out.push("\\\"") } else if c == '\\' { out.push("\\\\") } else if c == '\n' { out.push("\\n") }
+        else if c < 32 || c == 127 { continue } else { out.push_char(c) }
+    }
+    out.push("\"")
+    out
+}
+
+/// Changes one value in the user's file, keeping comments and everything else. `raw` is TOML.
+pub fn save_value(path: str, raw: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let file = user_file()
+    let old = std.sys.Fs.read_text(file) catch { _ => "# bloody-de settings. Changes apply as soon as the file is saved.\n" }
+    let next = toml.set_value(old, path, raw) catch { _ => return false }
+    xdg.write_text(file, next) catch { _ => return false }
+    true
+}
+
+pub fn save_text(path: str, value: str) -> bool needs { std.sys.Env, std.sys.Fs } { save_value(path, quoted(value)) }
+pub fn save_bool(path: str, value: bool) -> bool needs { std.sys.Env, std.sys.Fs } { save_value(path, if value { "true" } else { "false" }) }
+
+pub fn Settings.palette(s: Settings) -> kit.Palette { kit.Palette { dark: s.dark, accent: kit.accent(s.accent) } }
+
+test "settings read, clamp and refuse nonsense" {
+    let s = Settings {}
+    s.read("[region]\nlanguage = \"pt_BR.UTF-8\"\n[appearance]\nmode = \"light\"\naccent = \"#ED5b00\"\nscale = 9\nwallpaper_color = \"red\"\nwallpaper_fit = \"tile\"\n[keyboard]\nlayouts = [\"de\", \"x y\", \"ara(qwerty)\", 3]\noptions = \"grp:x; rm\"\n[lock]\nafter_minutes = -1\nscreen_off_minutes = 0\n")?
+    assert s.language == "pt-BR" && !s.dark && s.accent == 0xed5b00 && s.scale == 2.0
+    assert s.wallpaper_color == 0x243b55 && s.wallpaper_fit is .Tile
+    assert s.layouts.len() == 2 && s.layouts[1] == "ara(qwerty)" && s.layout_options == "grp:alt_shift_toggle"
+    assert s.lock_after == 10 && s.screen_off_after == 0
+    assert color_text(0x00ab09) == "#00ab09"
+}
+
+test "saving keeps comments and survives a read back" {
+    let env = std.sys.EnvMap.from([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        xdg.write_text("/etc/xdg/bloody-de/settings.toml", "[lock]\nafter_minutes = 3\n[appearance]\nmode = \"light\"\n")?
+        xdg.write_text(user_file(), "# mine\n[appearance]\naccent = \"#111111\" # dark\n")?
+        assert save_text("appearance.mode", "dark") && save_text("appearance.wallpaper", "/a \"b\"\\c.png")
+        assert save_value("files.show_hidden", "true")
+        let text = std.sys.Fs.read_text(user_file())?
+        assert text.starts_with("# mine") && text.contains("# dark")
+        let s = provide { std.sys.Stdio.Capture } { load_settings() }
+        assert s.dark && s.lock_after == 3 && s.wallpaper == "/a \"b\"\\c.png" && s.show_hidden && s.accent == 0x111111
+    }
+}

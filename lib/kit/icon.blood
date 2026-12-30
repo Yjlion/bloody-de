@@ -1,0 +1,186 @@
+/// Line icons, drawn as strokes on a 24 by 24 grid so they stay sharp at any size and colour.
+///
+/// Path commands: `M x y` move, `L x y` line, `Q cx cy x y` and `C ax ay bx by x y` curves, `Z` close,
+/// `A cx cy r from to` arc in degrees (clockwise from the right), `O cx cy r` circle, `D x y` dot.
+namespace kit
+
+fn icon_path(name: str) -> str {
+    match name {
+        "apps" => "O 6 6 1.5 O 12 6 1.5 O 18 6 1.5 O 6 12 1.5 O 12 12 1.5 O 18 12 1.5 O 6 18 1.5 O 12 18 1.5 O 18 18 1.5"
+        "search" => "O 11 11 6.5 M 16 16 L 20.5 20.5"
+        "close" => "M 6 6 L 18 18 M 18 6 L 6 18"
+        "minimize" => "M 6 17 L 18 17"
+        "maximize" => "M 5 5 L 19 5 L 19 19 L 5 19 Z"
+        "back" => "M 20 12 L 4 12 M 10 6 L 4 12 L 10 18"
+        "forward" => "M 4 12 L 20 12 M 14 6 L 20 12 L 14 18"
+        "up" => "M 12 20 L 12 4 M 6 10 L 12 4 L 18 10"
+        "chevron-up" => "M 6 15 L 12 9 L 18 15"
+        "chevron-down" => "M 6 9 L 12 15 L 18 9"
+        "chevron-left" => "M 15 6 L 9 12 L 15 18"
+        "chevron-right" => "M 9 6 L 15 12 L 9 18"
+        "left" => "M 20 12 L 4 12 M 10 6 L 4 12 L 10 18"
+        "right" => "M 4 12 L 20 12 M 14 6 L 20 12 L 14 18"
+        "down" => "M 12 4 L 12 20 M 6 14 L 12 20 L 18 14"
+        "plus" => "M 12 5 L 12 19 M 5 12 L 19 12"
+        "minus" => "M 5 12 L 19 12"
+        "check" => "M 5 12.5 L 10 17.5 L 19 7"
+        "menu" => "M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 20 17"
+        "more" => "D 6 12 D 12 12 D 18 12"
+        "refresh" => "A 12 12 7.5 -60 230 M 16 5.5 L 20 5 M 15.8 5.5 L 15.8 1.8"
+        "undo" => "M 4 9 L 15 9 A 15 14 5 -90 90 L 8 19 M 8 5 L 4 9 L 8 13"
+        "redo" => "M 20 9 L 9 9 M 9 19 A 9 14 5 90 270 M 9 19 L 16 19 M 16 5 L 20 9 L 16 13"
+        "cut" => "O 7 18 2.5 O 17 18 2.5 M 8.5 16 L 17 4 M 15.5 16 L 7 4"
+        "copy" => "M 9 9 L 20 9 L 20 20 L 9 20 Z M 6 15 L 4 15 L 4 4 L 15 4 L 15 6"
+        "paste" => "M 9 5 L 5 5 L 5 20 L 19 20 L 19 5 L 15 5 M 9 3.5 L 15 3.5 L 15 7 L 9 7 Z"
+        "trash" => "M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7 M 10 11 L 10 16 M 14 11 L 14 16"
+        "edit" => "M 4 20 L 5 16 L 16 5 L 19 8 L 8 19 Z M 13.5 7.5 L 16.5 10.5"
+        "save" => "M 5 4 L 16 4 L 20 8 L 20 20 L 5 20 Z M 8 4 L 8 9 L 15 9 L 15 4 M 8 20 L 8 14 L 17 14 L 17 20"
+        "folder" => "M 3 6 L 9 6 L 11 8.5 L 21 8.5 L 21 19 L 3 19 Z"
+        "folder-plus" => "M 3 6 L 9 6 L 11 8.5 L 21 8.5 L 21 19 L 3 19 Z M 12 11 L 12 16.5 M 9.2 13.7 L 14.8 13.7"
+        "file" => "M 6 3 L 14 3 L 19 8 L 19 21 L 6 21 Z M 14 3 L 14 8 L 19 8"
+        "file-text" => "M 6 3 L 14 3 L 19 8 L 19 21 L 6 21 Z M 14 3 L 14 8 L 19 8 M 9 12 L 16 12 M 9 16 L 16 16"
+        "home" => "M 4 11 L 12 4 L 20 11 M 6 9.5 L 6 20 L 18 20 L 18 9.5 M 10 20 L 10 14 L 14 14 L 14 20"
+        "desktop" => "M 3 5 L 21 5 L 21 16 L 3 16 Z M 12 16 L 12 20 M 8 20 L 16 20"
+        "download" => "M 12 4 L 12 15 M 7 10.5 L 12 15.5 L 17 10.5 M 5 20 L 19 20"
+        "music" => "O 7 17.5 2.5 O 17 15.5 2.5 M 9.5 17.5 L 9.5 6 L 19.5 4 L 19.5 15.5"
+        "picture" => "M 3 5 L 21 5 L 21 19 L 3 19 Z O 8 10 1.5 M 3 17 L 9 13 L 13 16 L 17 11.5 L 21 15"
+        "video" => "M 3 6 L 15 6 L 15 18 L 3 18 Z M 15 10.5 L 21 7 L 21 17 L 15 13.5"
+        "settings" => "O 12 12 3 O 12 12 7 M 12 5 L 12 2.5 M 12 19 L 12 21.5 M 5 12 L 2.5 12 M 19 12 L 21.5 12 M 7 7 L 5.3 5.3 M 17 7 L 18.7 5.3 M 7 17 L 5.3 18.7 M 17 17 L 18.7 18.7"
+        "sun" => "O 12 12 4 M 12 2.5 L 12 5 M 12 19 L 12 21.5 M 2.5 12 L 5 12 M 19 12 L 21.5 12 M 5.3 5.3 L 7 7 M 17 17 L 18.7 18.7 M 5.3 18.7 L 7 17 M 17 7 L 18.7 5.3"
+        "moon" => "M 14 4 C 8 4.5 6 9 7 13 C 8 17 13 19.5 19 16.5 C 17 20 13 21.5 9.5 20.5 C 4.5 19 2.5 14 4 9.5 C 5.5 5.5 9.5 3 14 4 Z"
+        "volume-mute" => "M 4 9.5 L 7.5 9.5 L 12 5.5 L 12 18.5 L 7.5 14.5 L 4 14.5 Z M 16 9.5 L 21 14.5 M 21 9.5 L 16 14.5"
+        "volume-0" => "M 4 9.5 L 7.5 9.5 L 12 5.5 L 12 18.5 L 7.5 14.5 L 4 14.5 Z"
+        "volume-1" => "M 4 9.5 L 7.5 9.5 L 12 5.5 L 12 18.5 L 7.5 14.5 L 4 14.5 Z A 12 12 4 -45 45"
+        "volume-2" => "M 4 9.5 L 7.5 9.5 L 12 5.5 L 12 18.5 L 7.5 14.5 L 4 14.5 Z A 12 12 4 -45 45 A 12 12 7.5 -45 45"
+        "mic" => "M 9 6.5 A 12 6.5 3 180 360 L 15 11 A 12 11 3 0 180 Z A 12 11 6 0 180 M 12 17 L 12 20.5 M 9 20.5 L 15 20.5"
+        "mic-mute" => "M 9 6.5 A 12 6.5 3 180 360 L 15 11 A 12 11 3 0 180 Z A 12 11 6 0 180 M 12 17 L 12 20.5 M 9 20.5 L 15 20.5 M 4 4 L 20 20"
+        "wifi-0" => "D 12 18"
+        "wifi-1" => "D 12 18 A 12 18 4.5 225 315"
+        "wifi-2" => "D 12 18 A 12 18 4.5 225 315 A 12 18 8.5 225 315"
+        "wifi-3" => "D 12 18 A 12 18 4.5 225 315 A 12 18 8.5 225 315 A 12 18 12.5 225 315"
+        "wifi-off" => "D 12 18 A 12 18 4.5 225 315 A 12 18 8.5 225 315 A 12 18 12.5 225 315 M 4 21 L 20 5"
+        "wired" => "M 9 3.5 L 15 3.5 L 15 8.5 L 9 8.5 Z M 3 15.5 L 9 15.5 L 9 20.5 L 3 20.5 Z M 15 15.5 L 21 15.5 L 21 20.5 L 15 20.5 Z M 12 8.5 L 12 12 M 6 15.5 L 6 12 L 18 12 L 18 15.5"
+        "offline" => "O 12 12 8.5 M 6 6 L 18 18"
+        "vpn" => "M 12 3 L 19.5 6 L 19.5 11.5 C 19.5 16 16 19.5 12 21 C 8 19.5 4.5 16 4.5 11.5 L 4.5 6 Z M 9 12 L 11.2 14.2 L 15.2 9.8"
+        "airplane" => "M 12 3 L 12 21 M 12 9 L 21 14 M 12 9 L 3 14 M 12 18 L 8.5 20.5 M 12 18 L 15.5 20.5"
+        "bluetooth" => "M 7 7.5 L 17 16.5 L 12 21 L 12 3 L 17 7.5 L 7 16.5"
+        "battery" => "M 2.5 7.5 L 19 7.5 L 19 16.5 L 2.5 16.5 Z M 21.5 10.5 L 21.5 13.5"
+        "bolt" => "M 13 3 L 6 13.5 L 12 13.5 L 11 21 L 18 10.5 L 12 10.5 Z"
+        "printer" => "M 7 8.5 L 7 3.5 L 17 3.5 L 17 8.5 M 7 17 L 3.5 17 L 3.5 8.5 L 20.5 8.5 L 20.5 17 L 17 17 M 7 13.5 L 17 13.5 L 17 20.5 L 7 20.5 Z"
+        "keyboard" => "M 2.5 6 L 21.5 6 L 21.5 18 L 2.5 18 Z D 6 9.7 D 9 9.7 D 12 9.7 D 15 9.7 D 18 9.7 M 7.5 14.3 L 16.5 14.3"
+        "power" => "M 12 3 L 12 11 A 12 13 7.5 -55 235"
+        "restart" => "A 12 12.5 7.5 -60 210 M 15.8 6 L 15.8 1.8 M 15.8 6 L 20 6"
+        "sleep" => "M 5 6 L 12 6 L 5 14 L 12 14 M 15 12 L 20 12 L 15 18 L 20 18"
+        "logout" => "M 13 4 L 5 4 L 5 20 L 13 20 M 10 12 L 21 12 M 17 8 L 21 12 L 17 16"
+        "lock" => "M 5.5 11 L 18.5 11 L 18.5 20.5 L 5.5 20.5 Z M 8 11 L 8 7.5 A 12 7.5 4 180 360 L 16 11 M 12 14.5 L 12 17"
+        "user" => "O 12 8 4 M 4.5 20.5 C 5 12.5 19 12.5 19.5 20.5"
+        "globe" => "O 12 12 8.5 M 3.5 12 L 20.5 12 M 12 3.5 C 7 8 7 16 12 20.5 M 12 3.5 C 17 8 17 16 12 20.5"
+        "clock" => "O 12 12 8.5 M 12 7 L 12 12 L 15.5 14"
+        "calendar" => "M 4 5.5 L 20 5.5 L 20 20 L 4 20 Z M 4 10 L 20 10 M 8 3 L 8 7 M 16 3 L 16 7"
+        "info" => "O 12 12 8.5 M 12 11 L 12 16.5 D 12 7.7"
+        "warning" => "M 12 4 L 21 20 L 3 20 Z M 12 10 L 12 14.5 D 12 17.3"
+        "eye" => "M 2.5 12 C 6.5 5 17.5 5 21.5 12 C 17.5 19 6.5 19 2.5 12 Z O 12 12 2.8"
+        "eye-off" => "M 2.5 12 C 6.5 5 17.5 5 21.5 12 C 17.5 19 6.5 19 2.5 12 Z O 12 12 2.8 M 4 20 L 20 4"
+        "terminal" => "M 3 5 L 21 5 L 21 19 L 3 19 Z M 7 9.5 L 10 12 L 7 14.5 M 12 15 L 17 15"
+        "calculator" => "M 5 3 L 19 3 L 19 21 L 5 21 Z M 8.5 7 L 15.5 7 D 8.7 11.5 D 12 11.5 D 15.3 11.5 D 8.7 14.7 D 12 14.7 D 15.3 14.7 D 8.7 17.8 D 12 17.8 D 15.3 17.8"
+        "grid" => "M 4 4 L 10 4 L 10 10 L 4 10 Z M 14 4 L 20 4 L 20 10 L 14 10 Z M 4 14 L 10 14 L 10 20 L 4 20 Z M 14 14 L 20 14 L 20 20 L 14 20 Z"
+        "list" => "D 5 7 D 5 12 D 5 17 M 9 7 L 20 7 M 9 12 L 20 12 M 9 17 L 20 17"
+        "zoom-in" => "O 11 11 6.5 M 16 16 L 20.5 20.5 M 11 8 L 11 14 M 8 11 L 14 11"
+        "zoom-out" => "O 11 11 6.5 M 16 16 L 20.5 20.5 M 8 11 L 14 11"
+        "zoom-fit" => "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15"
+        "rotate-left" => "A 12 13 7 -120 170 M 8.5 7 L 4.5 6.5 M 8.5 7 L 8.5 2.8"
+        "rotate-right" => "A 12 13 7 10 300 M 15.5 7 L 19.5 6.5 M 15.5 7 L 15.5 2.8"
+        "play" => "M 7 4.5 L 19 12 L 7 19.5 Z"
+        "pause" => "M 8 5 L 8 19 M 16 5 L 16 19"
+        "open" => "M 10 5 L 4 5 L 4 20 L 19 20 L 19 14 M 13.5 4 L 20 4 L 20 10.5 M 20 4 L 11 13"
+        "bell" => "M 5 17 L 19 17 L 17 14.5 L 17 10 A 12 10 5 0 -180 L 7 14.5 Z A 12 18.5 2 0 180"
+        "backspace" => "M 8.5 5.5 L 21 5.5 L 21 18.5 L 8.5 18.5 L 3 12 Z M 12 9.5 L 17 14.5 M 17 9.5 L 12 14.5"
+        "shift" => "M 12 4 L 20 12.5 L 15.5 12.5 L 15.5 19.5 L 8.5 19.5 L 8.5 12.5 L 4 12.5 Z"
+        "enter" => "M 20 5 L 20 13 L 5 13 M 9.5 8.5 L 5 13 L 9.5 17.5"
+        "tab" => "M 3 12 L 16 12 M 11.5 7.5 L 16 12 L 11.5 16.5 M 20 6 L 20 18"
+        "access" => "O 12 5 2 M 4 9 L 12 10 L 20 9 M 12 10 L 12 14.5 M 12 14.5 L 8.5 21 M 12 14.5 L 15.5 21"
+        "palette" => "A 12 12 8.5 60 360 M 20.5 12 C 20.5 15.5 17 14.5 15 14.5 C 12.5 14.5 13.5 17 14.5 18 C 15.5 19 16 19 16.2 19.4 D 7.8 12.5 D 10 8 D 14.8 8"
+        "drive" => "M 3 14 L 6 5 L 18 5 L 21 14 L 21 19 L 3 19 Z M 3 14 L 21 14 M 16 16.6 L 18 16.6"
+        "app" => "M 4 4 L 20 4 L 20 20 L 4 20 Z M 4 8.5 L 20 8.5 D 6.5 6.3"
+        "speaker" => "M 6 3 L 18 3 L 18 21 L 6 21 Z O 12 15 3 D 12 7.5"
+        "star" => "M 12 3.5 L 14.6 9 L 20.5 9.7 L 16.1 13.8 L 17.3 19.7 L 12 16.8 L 6.7 19.7 L 7.9 13.8 L 3.5 9.7 L 9.4 9 Z"
+        "replace" => "M 4 8 L 17 8 M 13.5 4.5 L 17 8 L 13.5 11.5 M 20 16 L 7 16 M 10.5 12.5 L 7 16 L 10.5 19.5"
+        _ => ""
+    }
+}
+
+pub fn has_icon(name: str) -> bool { icon_path(name) != "" }
+
+/// Whether the icon points along the reading direction and must be mirrored in right-to-left layouts.
+fn mirrored(name: str) -> bool {
+    match name {
+        "back" | "forward" | "chevron-left" | "chevron-right" | "undo" | "redo" | "logout" | "list" | "backspace" | "enter" | "tab" | "open" => true
+        _ => false
+    }
+}
+
+fn pt(n: [f32], i: u64, k: f32, size: f32, flip: bool) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(if flip { size - n[i] * k } else { n[i] * k }, n[i + 1] * k)
+}
+
+struct Pen { at: ui.canvas.Pt, start: ui.canvas.Pt }
+
+fn draw_icon(mut c: ui.canvas.Ctx, path: str, size: f32, flip: bool, ink: ui.Color) {
+    let k = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: std.num.max<f32>(1.75 * k, 1.2), ink, caps: ui.CAP_ROUND }
+    let n: Vec<f32> = []
+    let cmd = ""
+    let pen = Pen { at: ui.canvas.Pt.new(0.0, 0.0), start: ui.canvas.Pt.new(0.0, 0.0) }
+    for word in path.split(" ") {
+        let b = word.byte(0)
+        if b >= 'A' && b <= 'Z' {
+            cmd = word.clone()
+            n.clear()
+            if cmd != "Z" { continue }
+        } else { n.push(std.num.parse_f32(word) ?? 0.0) }
+        let need: u64 = match cmd { "M" | "L" | "D" => 2, "Q" => 4, "C" => 6, "A" => 5, "O" => 3, _ => 0 }
+        if n.len() < need { continue }
+        match cmd {
+            "M" => pen = Pen { at: pt(n, 0, k, size, flip), start: pt(n, 0, k, size, flip) }
+            "L" => { c.line(pen.at, pt(n, 0, k, size, flip), st); pen.at = pt(n, 0, k, size, flip) }
+            "Q" => { c.quad_bezier(pen.at, pt(n, 0, k, size, flip), pt(n, 2, k, size, flip), st); pen.at = pt(n, 2, k, size, flip) }
+            "C" => { c.cubic_bezier(pen.at, pt(n, 0, k, size, flip), pt(n, 2, k, size, flip), pt(n, 4, k, size, flip), st); pen.at = pt(n, 4, k, size, flip) }
+            "Z" => { c.line(pen.at, pen.start, st); pen.at = pen.start }
+            "O" => c.arc(pt(n, 0, k, size, flip), n[2] * k, 0.0, TAU, st)
+            "D" => c.line(pt(n, 0, k, size, flip), ui.canvas.Pt.translate(pt(n, 0, k, size, flip), 0.01, 0.0), ui.canvas.StrokeStyle { width: 2.6 * k, ..st })
+            "A" => {
+                let a = n[3] * TAU / 360.0
+                let b = n[4] * TAU / 360.0
+                if flip { a = TAU * 0.5 - a; b = TAU * 0.5 - b }
+                c.arc(pt(n, 0, k, size, flip), n[2] * k, a, b, st)
+                pen.at = ui.canvas.Pt.new(pt(n, 0, k, size, flip).x + n[2] * k * std.f32.cos(b), pt(n, 0, k, size, flip).y + n[2] * k * std.f32.sin(b))
+            }
+            _ => {}
+        }
+        n.clear()
+    }
+}
+
+const TAU: f32 = 6.2831855
+
+/// Draws an icon. It is decoration: give the control around it a name.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, name: str, size: f32, ink: ui.Color) {
+    let flip = mirrored(name) && v.rtl()
+    let path = icon_path(name)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => draw_icon(mut c, path, size, flip, ink) }
+    v.decorative()
+}
+
+/// A battery with its charge level, 0 to 1.
+pub fn battery_icon<Msg>(mut v: ui.View<Msg>, key: str, level: f32, size: f32, ink: ui.Color) {
+    let k = size / 24.0
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        draw_icon(mut c, icon_path("battery"), size, false, ink)
+        let w = std.num.clamp(level, 0.0, 1.0) * 10.5
+        if w > 0.5 {
+            let y = 12.0 * k
+            c.line(ui.canvas.Pt.new(5.5 * k, y), ui.canvas.Pt.new((5.5 + w) * k, y), ui.canvas.StrokeStyle { width: 4.6 * k, ink })
+        }
+    }
+    v.decorative()
+}

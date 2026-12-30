@@ -1,0 +1,6 @@
+/// `xdg`: freedesktop.org base directories, user directories, application entries, autostart,
+/// trash and default applications.
+Package {
+    name: "xdg"
+    deps: [Dep { name: "i18n" }]
+}

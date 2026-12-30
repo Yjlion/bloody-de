@@ -43,7 +43,7 @@ pub fn checkbox<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: CheckStat
             })
             v.stack("box", ui.Box { style: box_st, w: .Fixed { pt: CHECKBOX_SIZE }, h: .Fixed { pt: CHECKBOX_SIZE } }, |mut v| {
                 let mark_st = v.style(ui.Style { opacity: if checked { 1.0 } else { 0.0 } })
-                v.system_symbol_styled("mark", "checkmark", CHECKBOX_SIZE, 11.0, 2, .Color { color: mark }, mark_st)
+                v.col("mark", ui.Box { style: mark_st, h: .Fill }) { mut v => icon(mut v, "tick", "check", CHECKBOX_SIZE, mark) }
                 let dash_row_st = v.style(ui.Style {
                     pad: ui.Insets.xy(3.0, 0.0)
                     opacity: if mixed { 1.0 } else { 0.0 }

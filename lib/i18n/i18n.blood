@@ -1,0 +1,222 @@
+/// Message catalogs live in `locale/<code>.toml`, installed under the data directory. Tables
+/// become dotted keys: `[panel] apps = "Applications"` is `tr.t("panel.apps")`.
+namespace i18n
+
+/// A supported language: its catalog code, its own name, and its writing direction.
+pub struct Lang { pub code: str, pub name: str, pub rtl: bool = false }
+
+pub const LANGS: [Lang; 10] = [
+    Lang { code: "en", name: "English" }, Lang { code: "es", name: "Español" }
+    Lang { code: "fr", name: "Français" }, Lang { code: "de", name: "Deutsch" }
+    Lang { code: "pt-BR", name: "Português (Brasil)" }, Lang { code: "ru", name: "Русский" }
+    Lang { code: "ar", name: "العربية", rtl: true }, Lang { code: "he", name: "עברית", rtl: true }
+    Lang { code: "zh-CN", name: "简体中文" }, Lang { code: "ja", name: "日本語" }
+]
+
+/// The messages of one language, with English behind them.
+pub struct Catalog { pub lang: str = "en", pub rtl: bool = false, priv texts: Map<str, str> = Map.new() }
+
+/// The supported language for a POSIX locale or language tag, such as `pt_PT.UTF-8`.
+pub fn match_lang(locale: str) -> Option<str> {
+    let end: u64 = 0
+    while end < locale.len() && locale.byte(end) != '.' && locale.byte(end) != '@' { end += 1 }
+    let tag = locale[0..end].clone().replace("_", "-")
+    for l in LANGS { if l.code == tag { return .Some(l.code.clone()) } }
+    if tag == "C" || tag == "POSIX" { return .Some("en") }
+    let cut: u64 = 0
+    while cut < tag.len() && tag.byte(cut) != '-' { cut += 1 }
+    let base = tag[0..cut].clone()
+    // Old Java-style codes are still seen in the wild.
+    if base == "iw" { return .Some("he") }
+    for l in LANGS { if l.code == base || l.code.starts_with("$base-") { return .Some(l.code.clone()) } }
+    .None
+}
+
+/// The language the environment asks for, following gettext's order of variables.
+pub fn env_lang() -> str needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var_non_empty(name) is .Some(v) {
+            if v != "C" && v != "C.UTF-8" && v != "POSIX" && std.sys.Env.var_non_empty("LANGUAGE") is .Some(list) {
+                for want in list.split(":") { if match_lang(want) is .Some(code) { return code } }
+            }
+            return match_lang(v) ?? "en"
+        }
+    }
+    "en"
+}
+
+fn is_rtl(code: str) -> bool {
+    for l in LANGS { if l.code == code { return l.rtl } }
+    false
+}
+
+fn flatten(v: toml.Value, prefix: str, mut out: Map<str, str>) {
+    match v {
+        .Table { entries } => for e in entries {
+            let key = if prefix == "" { e.key.clone() } else { "$prefix.${e.key}" }
+            flatten(e.value, key, mut out)
+        }
+        .Str { v: s } => { let _ = out.put(prefix.clone(), s.clone()) }
+        _ => {}
+    }
+}
+
+/// Adds the messages of a catalog file; later calls win.
+pub fn Catalog.add(mut c: Catalog, text: str) fails { toml.Error } {
+    let doc = toml.parse(text)?
+    flatten(doc, "", mut c.texts)
+}
+
+/// Loads `code` from `dir/locale`, over English. A missing or broken file leaves the fallback in place.
+pub fn load(dir: str, code: str) -> Catalog needs { std.sys.Fs, std.sys.Stdio } {
+    let c = Catalog { lang: code.clone(), rtl: is_rtl(code) }
+    for name in ["en", code.clone()] {
+        let path = "$dir/locale/$name.toml"
+        try { c.add(std.sys.Fs.read_text(path)?)? } catch {
+            toml.Error { line, msg, .. } => std.sys.Stdio.eprintln("$path:$line: $msg")
+            _ => std.sys.Stdio.eprintln("$path: cannot read")
+        }
+        if code == "en" { break }
+    }
+    c
+}
+
+/// The message for `key`, or the key itself so that a gap is visible.
+pub fn Catalog.t(c: Catalog, key: str) -> str { c.texts.lookup_str(key) ?? key.clone() }
+
+pub fn Catalog.has(c: Catalog, key: str) -> bool { c.texts.lookup_str(key) is .Some(_) }
+
+/// Replaces `{name}` in `text`. In right-to-left languages values are isolated, so that a Latin
+/// file name cannot reorder the sentence around it.
+fn fill(text: str, rtl: bool, args: [(str, str)]) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let open = text.find_from("{", at) catch { _ => break }
+        let close = text.find_from("}", open) catch { _ => break }
+        out.push(text[at..open])
+        let name = text[open + 1..close]
+        let found = false
+        for (k, v) in args {
+            if k == name {
+                if rtl { out.push("\u{2068}") }
+                out.push(v)
+                if rtl { out.push("\u{2069}") }
+                found = true
+            }
+        }
+        if !found { out.push(text[open..close + 1]) }
+        at = close + 1
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+/// The message for `key` with `{name}` placeholders replaced.
+pub fn Catalog.f(c: Catalog, key: str, args: [(str, str)]) -> str { fill(c.t(key), c.rtl, args) }
+
+/// The CLDR cardinal plural category of a whole number.
+pub fn plural(lang: str, n: u64) -> str {
+    let d = n % 10
+    let h = n % 100
+    match lang {
+        "ja" | "zh-CN" => "other"
+        "fr" | "pt-BR" => if n < 2 { "one" } else if n > 0 && n % 1000000 == 0 { "many" } else { "other" }
+        "es" => if n == 1 { "one" } else if n > 0 && n % 1000000 == 0 { "many" } else { "other" }
+        "ru" => if d == 1 && h != 11 { "one" } else if d >= 2 && d <= 4 && !(h >= 12 && h <= 14) { "few" } else { "many" }
+        "he" => if n == 1 { "one" } else if n == 2 { "two" } else { "other" }
+        "ar" => if n == 0 { "zero" } else if n == 1 { "one" } else if n == 2 { "two" }
+            else if h >= 3 && h <= 10 { "few" } else if h >= 11 { "many" } else { "other" }
+        _ => if n == 1 { "one" } else { "other" }
+    }
+}
+
+/// The plural form of `key` for `n`; `{n}` is the formatted number.
+pub fn Catalog.n(c: Catalog, key: str, n: u64, args: [(str, str)]) -> str {
+    let form = "$key.${plural(c.lang, n)}"
+    let text = if c.has(form) { c.t(form) } else { c.t("$key.other") }
+    let all: Vec<(str, str)> = [("n", c.number(n))]
+    for (k, v) in args { all.push((k.clone(), v.clone())) }
+    // Numbers need no isolation, and text read by a screen reader is cleaner without it.
+    fill(text, c.rtl && args.len() > 0, all)
+}
+
+/// What separates the whole part from the fraction.
+pub fn Catalog.decimal_mark(c: Catalog) -> str {
+    match c.lang { "es" | "fr" | "de" | "pt-BR" | "ru" => ",", _ => "." }
+}
+
+/// What groups thousands.
+pub fn Catalog.group_mark(c: Catalog) -> str {
+    match c.lang { "es" | "de" | "pt-BR" => ".", "fr" => "\u{202f}", "ru" => "\u{a0}", _ => "," }
+}
+
+/// Groups the digits of a plain decimal such as `-1234567.25` and localizes its separators.
+pub fn Catalog.decimal(c: Catalog, plain: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    if plain.starts_with("-") { out.push("-"); at = 1 }
+    let dot = at
+    while dot < plain.len() && plain.byte(dot) >= '0' && plain.byte(dot) <= '9' { dot += 1 }
+    // Spanish leaves four-digit numbers ungrouped.
+    let group = dot - at > (if c.lang == "es" { 4u64 } else { 3u64 })
+    for i in at..dot {
+        if group && i > at && (dot - i) % 3 == 0 { out.push(c.group_mark()) }
+        out.push(plain[i..i + 1])
+    }
+    if dot < plain.len() && plain.byte(dot) == '.' { out.push(c.decimal_mark()); dot += 1 }
+    out.push(plain[dot..plain.len()])
+    out
+}
+
+pub fn Catalog.number(c: Catalog, n: u64) -> str { c.decimal("$n") }
+
+/// `0.425` as `43%`, spaced the way the language wants.
+pub fn Catalog.percent(c: Catalog, share: f64) -> str {
+    let n = (std.num.clamp(share, 0.0, 10.0) * 100.0 + 0.5).to_u64()
+    match c.lang { "fr" => "$n\u{202f}%", "es" | "de" | "ru" => "$n\u{a0}%", _ => "$n%" }
+}
+
+/// A file size with one decimal below ten, in powers of 1000.
+pub fn Catalog.size(c: Catalog, bytes: u64) -> str {
+    if bytes < 1000 { return c.n("size.bytes", bytes, []) }
+    let unit: u64 = 0
+    let tenths = (bytes + 50) / 100
+    while tenths >= 9995 && unit < 3 { tenths = (tenths + 500) / 1000; unit += 1 }
+    let n = if tenths < 100 { c.decimal("${tenths / 10}.${tenths % 10}") } else { c.number((tenths + 5) / 10) }
+    let key = match unit { 0 => "size.kb", 1 => "size.mb", 2 => "size.gb", _ => "size.tb" }
+    c.t(key).replace("{n}", n)
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Hours and minutes in the language's own clock.
+pub fn Catalog.time(c: Catalog, t: std.time.DateTime) -> str {
+    let h = t.time.hour.to_u64()
+    c.t("date.time").replace("{h12}", "${if h % 12 == 0 { 12u64 } else { h % 12 }}").replace("{hh}", two(h)).replace("{h}", "$h")
+        .replace("{mm}", two(t.time.minute.to_u64())).replace("{ampm}", c.t(if h < 12 { "date.am" } else { "date.pm" }))
+}
+
+/// A date with a pattern key from the catalog: `date.full`, `date.long`, `date.short` or `date.month_year`.
+pub fn Catalog.date(c: Catalog, d: std.time.Date, pattern: str) -> str {
+    let m = d.month.to_u64()
+    // Sunday first, as the catalogs list them.
+    let w = weekday_index(d)
+    c.t(pattern).replace("{weekday}", c.t("date.weekday.$w")).replace("{wday}", c.t("date.wday.$w"))
+        .replace("{month}", c.t("date.month.$m")).replace("{month_alone}", c.t(if c.has("date.month_alone.$m") { "date.month_alone.$m" } else { "date.month.$m" }))
+        .replace("{mm}", two(m)).replace("{m}", "$m").replace("{dd}", two(d.day.to_u64())).replace("{d}", "${d.day.to_u64()}").replace("{y}", "${d.year}")
+}
+
+/// 0 for Sunday to 6 for Saturday. 1970-01-01 was a Thursday.
+pub fn weekday_index(d: std.time.Date) -> u64 {
+    let n = (std.time.days_from_civil(d) + 4) % 7
+    (if n < 0 { n + 7 } else { n }).to_u64()
+}
+
+/// The first weekday of a calendar row, 0 for Sunday.
+pub fn Catalog.first_weekday(c: Catalog) -> u64 {
+    match c.lang { "en" | "pt-BR" | "he" | "ja" => 0, "ar" => 6, _ => 1 }
+}
+
+/// Layout direction for the root of every window.
+pub fn Catalog.direction(c: Catalog) -> ui.Direction { if c.rtl { .RightToLeft } else { .LeftToRight } }

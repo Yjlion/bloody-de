@@ -94,14 +94,7 @@ pub fn accordion<Msg>(
             v.row("ornament", ui.Box { h: .Fill, align: .Center, style: ornament_st }, |mut v| {
                 v.decorative()
                 v.spacer("lead", .Fill, .Fill)
-                v.system_symbol(
-                    "chev",
-                    if expanded { "chevron.down" } else { "chevron.right" },
-                    14.0,
-                    11.0,
-                    1u8,
-                    .Color { color: quiet },
-                )
+                icon(mut v, "chev", if expanded { "chevron-down" } else { "chevron-right" }, 14.0, quiet)
             })
         })
         if expanded {

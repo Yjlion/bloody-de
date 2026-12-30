@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -98,3 +99,28 @@ int32_t bloody_ipc_memfd(const uint8_t *data, size_t len) {
 
 void bloody_ipc_close(int32_t fd) { if (fd >= 0) close(fd); }
 uint32_t bloody_ipc_uid(void) { return getuid(); }
+
+// Watches directories for files that change, appear or go away. Returns the descriptor or -errno.
+int32_t bloody_ipc_watch_open(void) {
+    int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    return fd < 0 ? -errno : fd;
+}
+
+int32_t bloody_ipc_watch_add(int32_t fd, const uint8_t *path, size_t len) {
+    char p[4096];
+    if (len >= sizeof p) return -ENAMETOOLONG;
+    memcpy(p, path, len);
+    p[len] = 0;
+    int wd = inotify_add_watch(fd, p, IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_ONLYDIR);
+    return wd < 0 ? -errno : wd;
+}
+
+void bloody_ipc_watch_remove(int32_t fd, int32_t wd) { inotify_rm_watch(fd, wd); }
+
+// Discards queued events. Returns how many bytes of events there were.
+int64_t bloody_ipc_watch_drain(int32_t fd) {
+    _Alignas(struct inotify_event) char buf[4096];
+    int64_t all = 0;
+    for (ssize_t n; (n = read(fd, buf, sizeof buf)) > 0;) all += n;
+    return all;
+}

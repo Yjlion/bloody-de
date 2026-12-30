@@ -1,0 +1,307 @@
+/// Desktop entries: launchers, application lists and autostart.
+namespace xdg
+
+/// One `[group]` of an INI-style file, in file order.
+pub struct Group { pub name: str, pub keys: Vec<(str, str)> = [] }
+
+pub fn parse_groups(text: str) -> Vec<Group> {
+    let out: Vec<Group> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            out.push(Group { name: line[1..line.len() - 1].clone() })
+            continue
+        }
+        if out.len() == 0 { continue }
+        let eq = line.find("=") catch { _ => continue }
+        out[out.len() - 1].keys.push((line[0..eq].trim(), line[eq + 1..line.len()].trim()))
+    }
+    out
+}
+
+/// The first value of `key`, unescaped.
+pub fn Group.get(g: Group, key: str) -> Option<str> {
+    for (k, v) in g.keys { if k == key { return .Some(unescape(v)) } }
+    .None
+}
+
+pub fn Group.is_true(g: Group, key: str) -> bool { (g.get(key) ?? "") == "true" }
+
+/// A `;` separated list.
+pub fn Group.list(g: Group, key: str) -> Vec<str> {
+    let raw = ""
+    for (k, v) in g.keys { if k == key { raw = v.clone(); break } }
+    let out: Vec<str> = []
+    let item = ""
+    let esc = false
+    for c in raw.chars() {
+        if esc { if c != ';' { item.push("\\") }; item.push_char(c); esc = false; continue }
+        if c == '\\' { esc = true; continue }
+        if c == ';' { if item != "" { out.push(unescape(item)) }; item = ""; continue }
+        item.push_char(c)
+    }
+    if item != "" { out.push(unescape(item)) }
+    out
+}
+
+/// The value of `key` in the wanted language. Catalog codes such as `pt-BR` match `Name[pt_BR]` and `Name[pt]`.
+pub fn Group.local(g: Group, key: str, lang: str) -> Option<str> {
+    let full = lang.replace("-", "_")
+    if g.get("$key[$full]") is .Some(v) { return .Some(v) }
+    let cut = full.find("_") catch { _ => return g.get(key) }
+    if g.get("$key[${full[0..cut]}]") is .Some(v) { return .Some(v) }
+    g.get(key)
+}
+
+fn unescape(s: str) -> str {
+    let out = ""
+    let esc = false
+    for c in s.chars() {
+        if esc {
+            esc = false
+            if c == 's' { out.push(" ") } else if c == 'n' { out.push("\n") } else if c == 't' { out.push("\t") }
+            else if c == 'r' { out.push("\r") } else if c == '\\' { out.push("\\") } else { out.push("\\"); out.push_char(c) }
+            continue
+        }
+        if c == '\\' { esc = true; continue }
+        out.push_char(c)
+    }
+    if esc { out.push("\\") }
+    out
+}
+
+/// An application or autostart program.
+pub struct App {
+    /// The file name relative to its directory, such as `org.example.App.desktop`.
+    pub id: str
+    pub path: str
+    pub name: str
+    pub generic: str = ""
+    pub comment: str = ""
+    pub icon: str = ""
+    pub exec: str = ""
+    pub try_exec: str = ""
+    pub dir: str = ""
+    pub wm_class: str = ""
+    pub terminal: bool = false
+    pub dbus: bool = false
+    pub hidden: bool = false
+    pub no_display: bool = false
+    pub enabled: bool = true
+    pub categories: Vec<str> = []
+    pub keywords: Vec<str> = []
+    pub mimes: Vec<str> = []
+    pub only_in: Vec<str> = []
+    pub not_in: Vec<str> = []
+}
+
+/// Reads a `Type=Application` entry.
+pub fn parse_app(id: str, path: str, text: str, lang: str) -> Option<App> {
+    for g in parse_groups(text) {
+        if g.name != "Desktop Entry" { continue }
+        if (g.get("Type") ?? "") != "Application" && !g.is_true("Hidden") { return .None }
+        let words: Vec<str> = []
+        for w in (g.local("Keywords", lang) ?? "").split(";") { if w.trim() != "" { words.push(w.trim()) } }
+        return .Some(App {
+            id: id.clone(), path: path.clone(), name: g.local("Name", lang) ?? id.clone()
+            generic: g.local("GenericName", lang) ?? "", comment: g.local("Comment", lang) ?? ""
+            icon: g.local("Icon", lang) ?? "", exec: g.get("Exec") ?? "", try_exec: g.get("TryExec") ?? ""
+            dir: g.get("Path") ?? "", wm_class: g.get("StartupWMClass") ?? "", terminal: g.is_true("Terminal")
+            dbus: g.is_true("DBusActivatable"), hidden: g.is_true("Hidden"), no_display: g.is_true("NoDisplay")
+            enabled: (g.get("X-GNOME-Autostart-enabled") ?? "true") != "false"
+            categories: g.list("Categories"), keywords: words, mimes: g.list("MimeType")
+            only_in: g.list("OnlyShowIn"), not_in: g.list("NotShowIn")
+        })
+    }
+    .None
+}
+
+/// Whether the entry is meant for one of the desktops in `XDG_CURRENT_DESKTOP`.
+pub fn App.shown_in(a: App, desktops: [str]) -> bool {
+    for d in desktops { if a.not_in.contains(d) { return false } }
+    if a.only_in.len() == 0 { return true }
+    for d in desktops { if a.only_in.contains(d) { return true } }
+    false
+}
+
+fn installed(a: App) -> bool needs { std.sys.Env, std.sys.Fs } {
+    a.try_exec == "" || std.sys.which(a.try_exec, .BinaryOnly) is .Some(_)
+}
+
+pub fn current_desktops() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for d in (std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "Bloody").split(":") { out.push(d.clone()) }
+    out
+}
+
+fn collect(root: str, sub: str, lang: str, deep: bool, mut seen: Map<str, bool>, mut out: Vec<App>) needs { std.sys.Fs } {
+    let dir = if sub == "" { root.clone() } else { "$root/$sub" }
+    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    for e in entries {
+        let rel = if sub == "" { e.name.clone() } else { "$sub/${e.name}" }
+        let path = "$root/$rel"
+        if e.kind is .Dir { if deep { collect(root, rel, lang, deep, mut seen, mut out) }; continue }
+        if !e.name.ends_with(".desktop") { continue }
+        let id = rel.replace("/", "-")
+        // An entry in a more important directory replaces the ones behind it, even to hide them.
+        if seen.lookup_str(id) is .Some(_) { continue }
+        let _ = seen.put(id.clone(), true)
+        let text = std.sys.Fs.read_text(path) catch { _ => continue }
+        if parse_app(id, path, text, lang) is .Some(a) { out.push(a) }
+    }
+}
+
+/// Every installed application, including those hidden from menus.
+pub fn all_apps(lang: str) -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<App> = []
+    let seen: Map<str, bool> = Map.new()
+    for d in data_dirs() { collect("$d/applications", "", lang, true, mut seen, mut out) }
+    out.retain(|a: App| -> bool { !a.hidden })
+    out
+}
+
+/// The applications to show in menus, sorted by name.
+pub fn menu_apps(lang: str) -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
+    let here = current_desktops()
+    let out: Vec<App> = []
+    for a in all_apps(lang) { if !a.no_display && a.shown_in(here) && installed(a) { out.push(a.clone()) } }
+    out.sort_by(|a: App, b: App| -> std.Ordering { a.name.lower().cmp(b.name.lower()) })
+    out
+}
+
+/// Every autostart entry, the user's replacing the system's. Includes those that will not run.
+pub fn autostart_entries(lang: str) -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<App> = []
+    let seen: Map<str, bool> = Map.new()
+    for d in config_dirs() { collect("$d/autostart", "", lang, false, mut seen, mut out) }
+    out
+}
+
+/// Whether an autostart entry runs in this desktop.
+pub fn App.autostarts(a: App) -> bool needs { std.sys.Env, std.sys.Fs } {
+    !a.hidden && a.enabled && a.exec != "" && a.shown_in(current_desktops()) && installed(a)
+}
+
+/// Splits an `Exec` line and fills in its field codes. `%f` and `%u` take one target each, so
+/// programs that only accept those get one command per target.
+pub fn App.commands(a: App, targets: [str]) -> Vec<Vec<str>> {
+    let words = split_exec(a.exec)
+    let single = false
+    for w in words { if w == "%f" || w == "%u" { single = true } }
+    let out: Vec<Vec<str>> = []
+    if single && targets.len() > 1 {
+        for t in targets { out.push(expand(a, words, [t.clone()])) }
+    } else { out.push(expand(a, words, targets)) }
+    out
+}
+
+fn expand(a: App, words: [str], targets: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words {
+        match w {
+            "%f" | "%F" => for t in targets { out.push(to_path(t)) }
+            "%u" | "%U" => for t in targets { out.push(t.clone()) }
+            "%i" => if a.icon != "" { out.push("--icon"); out.push(a.icon.clone()) }
+            _ => {
+                let text = ""
+                let code = false
+                for c in w.chars() {
+                    if code {
+                        code = false
+                        if c == '%' { text.push("%") } else if c == 'c' { text.push(a.name) } else if c == 'k' { text.push(a.path) }
+                        else if (c == 'f' || c == 'u') && targets.len() > 0 { text.push(if c == 'f' { to_path(targets[0]) } else { targets[0].clone() }) }
+                        continue
+                    }
+                    if c == '%' { code = true } else { text.push_char(c) }
+                }
+                if text != "" || !w.starts_with("%") { out.push(text) }
+            }
+        }
+    }
+    out
+}
+
+/// Words of an `Exec` value, honouring double quotes and backslashes.
+pub fn split_exec(exec: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let open = false
+    let quoted = false
+    let esc = false
+    for c in exec.chars() {
+        if esc { word.push_char(c); esc = false; continue }
+        if c == '\\' { esc = true; open = true; continue }
+        if c == '"' { quoted = !quoted; open = true; continue }
+        if !quoted && (c == ' ' || c == '\t' || c == '\n') { if open { out.push(word); word = ""; open = false }; continue }
+        word.push_char(c)
+        open = true
+    }
+    if open { out.push(word) }
+    out
+}
+
+/// The path of a `file://` URI; other text is returned as it is.
+pub fn to_path(uri: str) -> str {
+    let Some(rest) = after(uri, "file://") else { return uri.clone() }
+    let slash = rest.find("/") catch { _ => return rest }
+    let bytes = std.bytes.Bytes.new()
+    let i = slash
+    while i < rest.len() {
+        if rest.byte(i) == '%' && i + 2 < rest.len() {
+            let hi = hex(rest.byte(i + 1))
+            let lo = hex(rest.byte(i + 2))
+            if hi < 16 && lo < 16 { bytes.push_byte((hi * 16 + lo).to_u8()); i += 3; continue }
+        }
+        bytes.push_byte(rest.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+fn hex(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
+    else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { 99 }
+}
+
+/// Percent-encodes everything except unreserved characters and slashes.
+pub fn encode_path(path: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    let bytes: [u8] = path
+    for b in bytes {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b)
+        } else {
+            let n = b.to_u64()
+            out.push("%"); out.push(digits[n / 16..n / 16 + 1]); out.push(digits[n % 16..n % 16 + 1])
+        }
+    }
+    out
+}
+
+pub fn to_uri(path: str) -> str { "file://${encode_path(path)}" }
+
+/// Starts the application on `targets` (paths or URIs) without waiting for it.
+pub fn App.launch(a: App, targets: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for words in a.commands(targets) {
+        let argv = words.clone()
+        if a.terminal {
+            argv = [std.sys.Env.var_non_empty("TERMINAL") ?? "x-terminal-emulator", "-e"]
+            for w in words { argv.push(w.clone()) }
+        }
+        spawn(argv, a.dir)?
+    }
+}
+
+/// Runs a program in its own session, without waiting for it. `setsid` forks once more, so the
+/// program is never our child and leaves no zombie behind.
+pub fn spawn(argv: [str], dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if argv.len() == 0 { return }
+    if std.sys.which(argv[0], .BinaryOnly) is .None { fail std.sys.io(.NotFound, argv[0]) }
+    let args: Vec<str> = ["--fork"]
+    for w in argv { args.push(w.clone()) }
+    let _ = std.sys.Process.run_status(std.sys.Command {
+        program: "setsid", args, cwd: dir.clone(), stdout: .Null, stderr: .Inherit, timeout_ns: 5_000_000_000
+    })?
+}

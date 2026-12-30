@@ -8,6 +8,10 @@ pub extern service Sock {
     fn memfd(data: [u8]) -> i32 = "bloody_ipc_memfd"
     fn close(fd: i32) = "bloody_ipc_close"
     fn uid() -> u32 = "bloody_ipc_uid"
+    priv fn watch_open() -> i32 = "bloody_ipc_watch_open"
+    priv fn watch_add(fd: i32, path: [u8]) -> i32 = "bloody_ipc_watch_add"
+    priv fn watch_remove(fd: i32, wd: i32) = "bloody_ipc_watch_remove"
+    priv fn watch_drain(fd: i32) -> i64 = "bloody_ipc_watch_drain"
 }
 
 /// The peer went away, refused the connection, or broke the protocol.
@@ -55,3 +59,26 @@ pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { Sock } fails { Er
     c.rx.push_bytes(buf.view_of()[0..n.to_u64()])
     true
 }
+
+/// Notices changes in directories. Wait for `fd` to become readable, then call `changed`.
+pub struct Watch { pub fd: i32 = -1, priv wds: Vec<i32> = [] }
+
+pub fn Watch.open() -> Watch needs { Sock } { Watch { fd: Sock.watch_open() } }
+
+/// Watches one more directory. Returns false if it cannot be watched, for example because it does not exist.
+pub fn Watch.add(mut w: Watch, dir: str) -> bool needs { Sock } {
+    if w.fd < 0 { return false }
+    let wd = Sock.watch_add(w.fd, std.bytes.of_str(dir))
+    if wd >= 0 { w.wds.push(wd) }
+    wd >= 0
+}
+
+/// Stops watching every directory.
+pub fn Watch.clear(mut w: Watch) needs { Sock } {
+    for wd in w.wds { Sock.watch_remove(w.fd, wd) }
+    w.wds.clear()
+    let _ = Sock.watch_drain(w.fd)
+}
+
+/// Whether anything changed since the last call.
+pub fn Watch.changed(w: Watch) -> bool needs { Sock } { w.fd >= 0 && Sock.watch_drain(w.fd) > 0 }

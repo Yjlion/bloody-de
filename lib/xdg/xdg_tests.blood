@@ -1,0 +1,104 @@
+namespace xdg
+
+fn test_env() -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([
+        ("HOME", "/home/u"), ("XDG_DATA_DIRS", "/usr/share/:relative:/opt/share"), ("PATH", "/usr/bin")
+        ("XDG_CURRENT_DESKTOP", "Bloody:wlroots")
+    ])?
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { write_text(path, text)? }
+
+test "directories follow the environment" {
+    provide { std.sys.Env.Fixed(test_env()?) } {
+        assert config_home() == "/home/u/.config"
+        let d = data_dirs()
+        assert d.len() == 3 && d[0] == "/home/u/.local/share" && d[1] == "/usr/share" && d[2] == "/opt/share"
+    }
+}
+
+test "user folders are read whatever they are called" {
+    let text = "# comment\nXDG_DESKTOP_DIR=\"$$HOME/Escritorio\"\nXDG_MUSIC_DIR=\"$$HOME/\"\nXDG_VIDEOS_DIR=\"/mnt/v\\\"x\"\nXDG_DOWNLOAD_DIR=oops\n"
+    let d = parse_user_dirs(text, "/home/u")
+    assert d.len() == 2
+    assert d[0].0 is .Desktop && d[0].1 == "/home/u/Escritorio"
+    assert d[1].0 is .Videos && d[1].1 == "/mnt/v\"x"
+}
+
+test "entries are localized and lists unescaped" {
+    let text = "[Desktop Entry]\nType=Application\nName=Files\nName[pt]=Ficheiros\nName[pt_BR]=Arquivos\nKeywords=a;b;\nMimeType=text/plain;x\\;y;\nExec=run \"a b\" %U\n[Desktop Action x]\nName=Other\n"
+    let Some(a) = parse_app("f.desktop", "/f.desktop", text, "pt-BR") else { assert false; return }
+    assert a.name == "Arquivos" && a.keywords.len() == 2 && a.mimes.len() == 2 && a.mimes[1] == "x;y"
+    let Some(b) = parse_app("f.desktop", "/f.desktop", text, "de") else { assert false; return }
+    assert b.name == "Files"
+}
+
+test "exec lines expand field codes" {
+    let a = App { id: "a", path: "/a.desktop", name: "My App", icon: "ico", exec: "prog \"two words\" --t=%c %i 100%% %F" }
+    let c = a.commands(["file:///tmp/a%20b", "/x"])
+    assert c.len() == 1 && c[0].len() == 8
+    assert c[0][1] == "two words" && c[0][2] == "--t=My App" && c[0][4] == "ico" && c[0][5] == "100%" && c[0][6] == "/tmp/a b" && c[0][7] == "/x"
+    let one = App { exec: "prog %u", ..a }
+    assert one.commands(["/x", "/y"]).len() == 2
+    assert one.commands([])[0].len() == 1
+}
+
+test "paths survive a round trip through URIs" {
+    for p in ["/a b/ü%.txt", "/日本", "/plain", "/100%"] { assert to_path(to_uri(p)) == p }
+    assert to_path("file:///bad%zz%4") == "/bad%zz%4"
+}
+
+test "autostart honours overrides, desktops and TryExec" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(test_env()?) } {
+        let e = "[Desktop Entry]\nType=Application\nName=N\nExec=x\n"
+        put("/etc/xdg/autostart/a.desktop", e)?
+        put("/etc/xdg/autostart/b.desktop", e)?
+        put("/etc/xdg/autostart/gnome.desktop", "${e}OnlyShowIn=GNOME;\n")?
+        put("/etc/xdg/autostart/notus.desktop", "${e}NotShowIn=Bloody;\n")?
+        put("/etc/xdg/autostart/ours.desktop", "${e}OnlyShowIn=KDE;Bloody;\n")?
+        put("/etc/xdg/autostart/off.desktop", "${e}X-GNOME-Autostart-enabled=false\n")?
+        put("/etc/xdg/autostart/gone.desktop", "${e}TryExec=/no/such\n")?
+        put("/home/u/.config/autostart/b.desktop", "[Desktop Entry]\nHidden=true\n")?
+        let ran: Vec<str> = []
+        for a in autostart_entries("en") { if a.autostarts() { ran.push(a.id.clone()) } }
+        ran.sort()
+        assert ran.len() == 2 && ran[0] == "a.desktop" && ran[1] == "ours.desktop"
+    }
+}
+
+fn opens(id: str, mime: str) -> App { App { id: id.clone(), path: "", name: id.clone(), mimes: [mime.clone()] } }
+
+test "file types and default applications" {
+    let t = Types {}
+    t.add("# x\n80:application/x-tar-gz:*.tar.gz\n50:application/gzip:*.gz\n50:text/x-c:*.c\n50:text/x-makefile:Makefile\n50:text/plain:*.txt:cs\n")
+    assert t.of("a.tar.gz") == "application/x-tar-gz" && t.of("b.GZ") == "application/gzip"
+    assert t.of("Makefile") == "text/x-makefile" && t.of("noext") == "application/octet-stream"
+    let apps: Vec<App> = [opens("a", "text/plain"), opens("b", "text/x-c"), opens("c", "image/png")]
+    let d = Defaults {}
+    d.add("[Default Applications]\nimage/png=missing;c;\n[Removed Associations]\ntext/plain=a;\n")
+    let c = d.apps_for(apps, "text/x-c")
+    assert c.len() == 1 && c[0].id == "b"
+    assert d.apps_for(apps, "image/png")[0].id == "c"
+    let text = with_default("[Added Associations]\nx=y;\n[Default Applications]\na/b=old;\n", "a/b", "new.desktop")
+    assert text == "[Added Associations]\nx=y;\n[Default Applications]\na/b=new.desktop;\n"
+    assert with_default("", "a/b", "n") == "[Default Applications]\na/b=n;\n"
+}
+
+test "trash keeps clashing names apart and restores them" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(test_env()?) } {
+        put("/home/u/a b.txt", "one")?
+        let first = trash("/home/u/a b.txt", 1000, "2026-01-02T03:04:05")?
+        put("/home/u/a b.txt", "two")?
+        let second = trash("/home/u/a b.txt", 1000, "2026-01-02T03:04:06")?
+        assert first.name == "a b.txt" && second.name == "a b (2).txt"
+        let all = list_trash(home_trash())
+        assert all.len() == 2
+        for t in all { assert t.origin == "/home/u/a b.txt" }
+        restore(second)?
+        assert std.sys.Fs.read_text("/home/u/a b.txt")? == "two"
+        let clash = try { restore(first)?; false } catch { _ => true }
+        assert clash
+        erase(first)?
+        assert list_trash(home_trash()).len() == 0
+    }
+}

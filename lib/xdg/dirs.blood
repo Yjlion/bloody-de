@@ -1,0 +1,92 @@
+/// Base directories and the user's own folders.
+namespace xdg
+
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") ?? "/" }
+
+fn env_dir(name: str, fallback: str) -> str needs { std.sys.Env } {
+    // The specification says to ignore relative paths.
+    if std.sys.Env.var_non_empty(name) is .Some(v) && v.starts_with("/") { return v }
+    "${home()}/$fallback"
+}
+
+pub fn config_home() -> str needs { std.sys.Env } { env_dir("XDG_CONFIG_HOME", ".config") }
+pub fn data_home() -> str needs { std.sys.Env } { env_dir("XDG_DATA_HOME", ".local/share") }
+pub fn state_home() -> str needs { std.sys.Env } { env_dir("XDG_STATE_HOME", ".local/state") }
+pub fn cache_home() -> str needs { std.sys.Env } { env_dir("XDG_CACHE_HOME", ".cache") }
+
+fn search(first: str, name: str, fallback: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = [first.clone()]
+    for d in (std.sys.Env.var_non_empty(name) ?? fallback.clone()).split(":") {
+        let dir = if d.len() > 1 && d.ends_with("/") { d[0..d.len() - 1].clone() } else { d.clone() }
+        if dir.starts_with("/") && !out.contains(dir) { out.push(dir) }
+    }
+    out
+}
+
+/// Data directories, most important first, starting with the user's.
+pub fn data_dirs() -> Vec<str> needs { std.sys.Env } { search(data_home(), "XDG_DATA_DIRS", "/usr/local/share:/usr/share") }
+
+/// Configuration directories, most important first, starting with the user's.
+pub fn config_dirs() -> Vec<str> needs { std.sys.Env } { search(config_home(), "XDG_CONFIG_DIRS", "/etc/xdg") }
+
+/// Where bloody-de's own data files are installed.
+pub fn app_dir() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("BLOODY_DATA") ?? "/usr/share/bloody-de" }
+
+/// A well-known user folder.
+@derive(Copy, Eq)
+pub enum Folder { Desktop, Download, Templates, Public, Documents, Music, Pictures, Videos }
+
+pub const FOLDERS: [(Folder, str); 8] = [
+    (Folder.Desktop, "DESKTOP"), (Folder.Download, "DOWNLOAD"), (Folder.Templates, "TEMPLATES"), (Folder.Public, "PUBLICSHARE")
+    (Folder.Documents, "DOCUMENTS"), (Folder.Music, "MUSIC"), (Folder.Pictures, "PICTURES"), (Folder.Videos, "VIDEOS")
+]
+
+/// Reads `user-dirs.dirs`. A folder that is disabled there points at the home directory and is left out.
+pub fn parse_user_dirs(text: str, home: str) -> Vec<(Folder, str)> {
+    let out: Vec<(Folder, str)> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        for (folder, name) in FOLDERS {
+            let Some(rest) = after(line, "XDG_${name}_DIR=") else { continue }
+            if rest.len() < 2 || !rest.starts_with("\"") || !rest.ends_with("\"") { continue }
+            let value = unescape_shell(rest[1..rest.len() - 1])
+            let path = if after(value, "$$HOME") is .Some(tail) { "$home$tail" } else { value }
+            while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+            if path.starts_with("/") && path != home { out.push((folder, path)) }
+        }
+    }
+    out
+}
+
+fn unescape_shell(s: str) -> str {
+    let out = ""
+    let esc = false
+    for c in s.chars() {
+        if c == '\\' && !esc { esc = true; continue }
+        esc = false
+        out.push_char(c)
+    }
+    out
+}
+
+fn after(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) { .Some(s[prefix.len()..s.len()].clone()) } else { .None }
+}
+
+/// The user's folders that are set up.
+pub fn user_dirs() -> Vec<(Folder, str)> needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${config_home()}/user-dirs.dirs") catch { _ => return [] }
+    parse_user_dirs(text, home())
+}
+
+pub fn user_dir(want: Folder) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for (f, path) in user_dirs() { if f == want { return .Some(path.clone()) } }
+    .None
+}
+
+/// Replaces a file in one step, creating its directory when needed.
+pub fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent(path))?
+    let bytes: [u8] = text
+    std.sys.Fs.write(path, bytes.to_vec())?
+}

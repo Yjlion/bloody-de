@@ -1,0 +1,115 @@
+/// File types by name, and the applications that open them.
+namespace xdg
+
+/// File name patterns from the shared MIME database.
+pub struct Types { priv suffixes: Map<str, str> = Map.new(), priv names: Map<str, str> = Map.new() }
+
+/// Reads `globs2` lines (`weight:type:pattern`), which are sorted by falling weight.
+pub fn Types.add(mut t: Types, globs2: str) {
+    for line in globs2.split("\n") {
+        if line.starts_with("#") { continue }
+        let a = line.find(":") catch { _ => continue }
+        let b = line.find_from(":", a + 1) catch { _ => continue }
+        let kind = line[a + 1..b].clone()
+        let rest = line[b + 1..line.len()]
+        let end = rest.find(":") catch { _ => rest.len() }
+        let glob = rest[0..end].clone()
+        if glob.starts_with("*.") && !glob[2..glob.len()].contains("*") && !glob.contains("[") {
+            let ext = glob[1..glob.len()].clone()
+            if t.suffixes.lookup_str(ext) is .None { let _ = t.suffixes.put(ext, kind) }
+        } else if !glob.contains("*") && !glob.contains("[") {
+            if t.names.lookup_str(glob) is .None { let _ = t.names.put(glob, kind) }
+        }
+    }
+}
+
+/// Loads the system's database, the user's additions first.
+pub fn load_types() -> Types needs { std.sys.Env, std.sys.Fs } {
+    let t = Types {}
+    for d in data_dirs() { t.add(std.sys.Fs.read_text("$d/mime/globs2") catch { _ => continue }) }
+    t
+}
+
+/// The type of a file by its name; the longest known extension wins.
+pub fn Types.of(t: Types, name: str) -> str {
+    if t.names.lookup_str(name) is .Some(k) { return k }
+    for lower in [false, true] {
+        let n = if lower { name.lower() } else { name.clone() }
+        for i in 1u64..n.len() {
+            if n.byte(i) == '.' && t.suffixes.lookup_str(n[i..n.len()]) is .Some(k) { return k }
+        }
+    }
+    "application/octet-stream"
+}
+
+/// Default and added applications from the `mimeapps.list` files.
+pub struct Defaults { priv sets: Vec<(str, Vec<str>)> = [], priv added: Vec<(str, Vec<str>)> = [], priv removed: Vec<(str, Vec<str>)> = [] }
+
+pub fn Defaults.add(mut d: Defaults, text: str) {
+    for g in parse_groups(text) {
+        for (kind, _) in g.keys {
+            let item = (kind.clone(), g.list(kind))
+            match g.name {
+                "Default Applications" => d.sets.push(item)
+                "Added Associations" => d.added.push(item)
+                "Removed Associations" => d.removed.push(item)
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn load_defaults() -> Defaults needs { std.sys.Env, std.sys.Fs } {
+    let d = Defaults {}
+    for dir in config_dirs() { d.add(std.sys.Fs.read_text("$dir/mimeapps.list") catch { _ => continue }) }
+    for dir in data_dirs() { d.add(std.sys.Fs.read_text("$dir/applications/mimeapps.list") catch { _ => continue }) }
+    d
+}
+
+fn listed(sets: [(str, Vec<str>)], kind: str, id: str) -> bool {
+    for (k, ids) in sets { if k == kind && ids.contains(id) { return true } }
+    false
+}
+
+/// The applications that open `kind`, the default first. Every text type also opens in plain text editors.
+pub fn Defaults.apps_for(d: Defaults, apps: [App], kind: str) -> Vec<App> {
+    let kinds: Vec<str> = [kind.clone()]
+    if kind.starts_with("text/") && kind != "text/plain" { kinds.push("text/plain") }
+    let ids: Vec<str> = []
+    for k in kinds {
+        for sets in [d.sets.clone(), d.added.clone()] {
+            for (key, list) in sets { if key == k { for id in list { if !ids.contains(id) { ids.push(id.clone()) } } } }
+        }
+        for a in apps { if a.mimes.contains(k) && !listed(d.removed, k, a.id) && !ids.contains(a.id) { ids.push(a.id.clone()) } }
+    }
+    let out: Vec<App> = []
+    for id in ids { for a in apps { if a.id == id { out.push(a.clone()); break } } }
+    out
+}
+
+/// `text` of a `mimeapps.list` with `id` as the default for `kind`; everything else stays as it is.
+pub fn with_default(text: str, kind: str, id: str) -> str {
+    let lines: Vec<str> = []
+    let inside = false
+    let done = false
+    for raw in text.trim_end().split("\n") {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            if inside && !done { lines.push("$kind=$id;"); done = true }
+            inside = line == "[Default Applications]"
+        }
+        if inside && !done && line.starts_with("$kind=") { lines.push("$kind=$id;"); done = true; continue }
+        if raw != "" || lines.len() > 0 { lines.push(raw.clone()) }
+    }
+    if !done { if !inside { lines.push("[Default Applications]") }; lines.push("$kind=$id;") }
+    let out = ""
+    for l in lines { out.push(l); out.push("\n") }
+    out
+}
+
+pub fn set_default(kind: str, id: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${config_home()}/mimeapps.list"
+    let old = std.sys.Fs.read_text(path) catch { _ => "" }
+    std.sys.Fs.make_dir_all(config_home())?
+    write_text(path, with_default(old, kind, id))?
+}

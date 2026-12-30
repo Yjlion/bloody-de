@@ -1,9 +1,10 @@
 /// `smoke window|bar|wallpaper|lock|text [seconds]`: opens one surface, then exits.
+/// `smoke icons [seconds] [light|dark]`: the icon set.
 /// `smoke controls [seconds] [light|dark] [RRGGBB]`: the control kit in one mode and accent.
 namespace smoke
 
 enum Msg { Click, Tick, Name(str), Wifi, Pick(u64), Pin(ui.FieldChange) }
-@derive(Copy, Eq) enum Role { Window, Bar, Wallpaper, Lock, Text, Controls }
+@derive(Copy, Eq) enum Role { Window, Bar, Wallpaper, Lock, Text, Controls, Icons }
 struct State { role: Role, left: u64, clicks: u64 = 0, look: kit.Palette, name: str = "Ada", wifi: bool = true, row: u64 = 1, pin: kit.Secret }
 
 const LONG: str = "هذا النص العربي طويل بما يكفي ليلتف على عدة أسطر، والسطر الأول يجب أن يبدأ بكلمة هذا"
@@ -34,11 +35,32 @@ fn controls(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+const ICONS: str = "apps search close minimize maximize back forward up down chevron-up chevron-down chevron-left chevron-right plus minus check menu more refresh undo redo cut copy paste trash edit save folder folder-plus file file-text home desktop download music picture video settings sun moon volume-mute volume-0 volume-1 volume-2 mic mic-mute wifi-0 wifi-1 wifi-2 wifi-3 wifi-off wired offline vpn airplane bluetooth battery bolt printer keyboard power restart sleep logout lock user globe clock calendar info warning eye eye-off terminal calculator grid list zoom-in zoom-out zoom-fit rotate-left rotate-right play pause open bell backspace shift enter tab access palette drive app speaker star replace"
+
+fn icons(s: State, mut v: ui.View<Msg>) {
+    let t = s.look.colors()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(12.0), color: .Some(t.text) })
+    let names: Vec<str> = []
+    for n in ICONS.split(" ") { names.push(n.clone()) }
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
+        for y in 0u64..(names.len() + 13) / 14 {
+            v.row_ix(y, ui.Box { gap: 14.0 }) { mut v =>
+                for x in 0u64..14u64 { if y * 14 + x < names.len() { kit.icon(mut v, "i$x", names[y * 14 + x], 32.0, t.text) } }
+            }
+        }
+        v.row("small", ui.Box { gap: 10.0 }) { mut v =>
+            for x in 0u64..20u64 { kit.icon(mut v, "s$x", names[x * 3 + 20], 18.0, t.accent) }
+            for x in 0u64..5u64 { kit.battery_icon(mut v, "b$x", x.to_f32() * 0.25, 22.0, t.text) }
+        }
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.role is .Icons { icons(s, mut v); return }
     if s.role is .Controls { controls(s, mut v); return }
     let t = ui.Theme.dark()
     let bg = match s.role {
-        .Window | .Text | .Controls => t.bg
+        .Window | .Text | .Controls | .Icons => t.bg
         .Bar => ui.Color.from_rgb(0x20406080u32 & 0xffffff, 1.0)
         .Wallpaper => ui.Color.from_rgb(0x204030, 1.0)
         .Lock => ui.Color.from_rgb(0x401020, 1.0)
@@ -67,6 +89,7 @@ fn spec(r: Role) -> ui.app.WindowSpec {
     match r {
         .Window => ui.app.WindowSpec.standard(480.0, 240.0)
         .Controls => ui.app.WindowSpec.standard(480.0, 390.0)
+        .Icons => ui.app.WindowSpec.standard(680.0, 420.0)
         .Text => ui.app.WindowSpec.standard(620.0, 560.0)
         .Bar => ui.app.WindowSpec { kind: panel, wayland: .Some(ui.WaylandOptions {
             top: .Some(0), left: .Some(0), right: .Some(0), exclusive_zone: 32, keyboard: .None
@@ -83,7 +106,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let name = args.get(0) ?? "window"
     let role: Role = if name == "bar" { .Bar } else if name == "wallpaper" { .Wallpaper }
-        else if name == "lock" { .Lock } else if name == "text" { .Text } else if name == "controls" { .Controls } else { .Window }
+        else if name == "lock" { .Lock } else if name == "text" { .Text } else if name == "controls" { .Controls } else if name == "icons" { .Icons } else { .Window }
     let rgb: u32 = 0
     for c in (args.get(3) ?? "3584e4").chars() {
         let u: u32 = c

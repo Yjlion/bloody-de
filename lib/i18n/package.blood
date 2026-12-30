@@ -1,0 +1,9 @@
+/// `i18n`: message catalogs, plurals, dates and numbers for the ten supported languages.
+Package {
+    name: "i18n"
+    deps: [
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "ui.tokens" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}
