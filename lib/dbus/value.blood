@@ -1,0 +1,308 @@
+/// D-Bus values and their wire format.
+namespace dbus
+
+/// The peer refused a call, went away, or sent something that is not D-Bus.
+/// `name` is the D-Bus error name, or empty for a local failure.
+@derive(Eq, Show)
+pub struct Error { pub name: str, pub what: str }
+
+fn bad(what: str) -> Error { Error { name: "", what: what.clone() } }
+
+/// One value. `Variant` always holds exactly one item. Dictionary entries are `Struct`s inside an
+/// `Array` whose `elem` starts with `{`.
+@derive(Eq, Show)
+pub enum Value {
+    Byte(u8), Bool(bool), I16(i16), U16(u16), I32(i32), U32(u32), I64(i64), U64(u64), F64(f64),
+    Str(str), Path(str), Sig(str), Fd(u32),
+    Array { elem: str, items: Vec<Value> }, Struct(Vec<Value>), Variant(Vec<Value>),
+}
+
+pub fn s(x: str) -> Value { Value.Str(x.clone()) }
+
+pub fn variant(move v: Value) -> Value {
+    let one: Vec<Value> = []
+    one.push(move v)
+    Value.Variant(move one)
+}
+
+pub fn array(elem: str, move items: Vec<Value>) -> Value { Value.Array { elem: elem.clone(), items: move items } }
+
+pub fn strings(xs: [str]) -> Value {
+    let items: Vec<Value> = []
+    for x in xs { items.push(s(x)) }
+    array("s", move items)
+}
+
+/// An `a{sv}` dictionary, the usual shape of options and properties.
+pub fn dict(move entries: Vec<(str, Value)>) -> Value {
+    let items: Vec<Value> = []
+    for (k, v) in entries { items.push(Value.Struct([s(k), variant(v.clone())])) }
+    array("{sv}", move items)
+}
+
+pub fn Value.signature(v: Value) -> str {
+    match v {
+        .Byte(_) => "y", .Bool(_) => "b", .I16(_) => "n", .U16(_) => "q", .I32(_) => "i", .U32(_) => "u",
+        .I64(_) => "x", .U64(_) => "t", .F64(_) => "d", .Str(_) => "s", .Path(_) => "o", .Sig(_) => "g",
+        .Fd(_) => "h", .Variant(_) => "v",
+        .Array { elem, .. } => "a$elem",
+        .Struct(items) => "(${signature_of(items)})",
+    }
+}
+
+pub fn signature_of(items: [Value]) -> str {
+    let out = ""
+    for v in items { out.push(v.signature()) }
+    out
+}
+
+/// The value inside any number of variants.
+pub fn Value.plain(v: Value) -> Value {
+    match v { .Variant(x) => x[0].plain(), _ => v.clone() }
+}
+
+/// The text of a string, object path or signature; empty for anything else.
+pub fn Value.text(v: Value) -> str {
+    match v { .Str(x) => x.clone(), .Path(x) => x.clone(), .Sig(x) => x.clone(), .Variant(x) => x[0].text(), _ => "" }
+}
+
+/// Any whole number or boolean as `i64`; `fallback` for anything else or if it does not fit.
+pub fn Value.int(v: Value, fallback: i64 = 0) -> i64 {
+    match v {
+        .Byte(x) => x.to_i64(), .I16(x) => x.to_i64(), .U16(x) => x.to_i64(), .I32(x) => x.to_i64(),
+        .U32(x) => x.to_i64(), .I64(x) => x,
+        .U64(x) => if x > 9223372036854775807 { fallback } else { x.to_i64() },
+        .Bool(x) => if x { 1 } else { 0 },
+        .Variant(x) => x[0].int(fallback),
+        _ => fallback,
+    }
+}
+
+pub fn Value.float(v: Value) -> f64 {
+    match v { .F64(x) => x, .Variant(x) => x[0].float(), _ => v.int().to_f64() }
+}
+
+pub fn Value.truthy(v: Value) -> bool { v.int() != 0 }
+
+/// The items of an array or struct; empty for anything else.
+pub fn Value.items(v: Value) -> Vec<Value> {
+    match v { .Array { items, .. } => items.clone(), .Struct(x) => x.clone(), .Variant(x) => x[0].items(), _ => [] }
+}
+
+/// Looks up a text key in a dictionary; variants around the result are removed.
+pub fn Value.at(v: Value, key: str) -> Option<Value> {
+    match v {
+        .Variant(x) => x[0].at(key),
+        .Array { items, .. } => {
+            for e in items {
+                if e is .Struct(kv) {
+                    if kv.len() == 2 && kv[0].text() == key { return .Some(kv[1].plain()) }
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+// Two's complement of `x` in the width whose largest value is `max`, and back.
+pub fn unsigned(x: i64, max: u64) -> u64 { if x >= 0 { x.to_u64() } else { max - (0 - (x + 1)).to_u64() } }
+pub fn signed(x: u64, max: u64) -> i64 { if x <= max / 2 { x.to_i64() } else { 0 - (max - x).to_i64() - 1 } }
+
+fn alignment(c: u8) -> u64 {
+    match c {
+        'y' | 'g' | 'v' => 1,
+        'n' | 'q' => 2,
+        'x' | 't' | 'd' | '(' | '{' => 8,
+        _ => 4,
+    }
+}
+
+fn pad(mut out: std.bytes.Bytes, to: u64) { while out.len() % to != 0 { out.push_byte(0) } }
+
+fn put_text(mut out: std.bytes.Bytes, x: str) {
+    pad(mut out, 4)
+    out.push_u32_le(x.len().to_u32())
+    out.push_str(x)
+    out.push_byte(0)
+}
+
+fn put_sig(mut out: std.bytes.Bytes, x: str) {
+    out.push_byte(x.len().to_u8())
+    out.push_str(x)
+    out.push_byte(0)
+}
+
+/// Appends `v`; `out` must begin at an 8-byte boundary of the message.
+pub fn encode(mut out: std.bytes.Bytes, v: Value) {
+    match v {
+        .Byte(x) => out.push_byte(x),
+        .Bool(x) => { pad(mut out, 4); out.push_u32_le(if x { 1 } else { 0 }) },
+        .I16(x) => { pad(mut out, 2); out.push_u16_le(unsigned(x.to_i64(), 65535).to_u16()) },
+        .U16(x) => { pad(mut out, 2); out.push_u16_le(x) },
+        .I32(x) => { pad(mut out, 4); out.push_u32_le(unsigned(x.to_i64(), 4294967295).to_u32()) },
+        .U32(x) => { pad(mut out, 4); out.push_u32_le(x) },
+        .Fd(x) => { pad(mut out, 4); out.push_u32_le(x) },
+        .I64(x) => { pad(mut out, 8); out.push_u64_le(unsigned(x, std.u64.MAX)) },
+        .U64(x) => { pad(mut out, 8); out.push_u64_le(x) },
+        .F64(x) => { pad(mut out, 8); out.push_u64_le(x.to_bits()) },
+        .Str(x) => put_text(mut out, x),
+        .Path(x) => put_text(mut out, x),
+        .Sig(x) => put_sig(mut out, x),
+        .Variant(x) => { put_sig(mut out, x[0].signature()); encode(mut out, x[0]) },
+        .Struct(xs) => { pad(mut out, 8); for x in xs { encode(mut out, x) } },
+        .Array { elem, items } => {
+            pad(mut out, 4)
+            let size_at = out.len()
+            out.push_u32_le(0)
+            pad(mut out, alignment(elem.byte(0)))
+            let from = out.len()
+            for x in items { encode(mut out, x) }
+            out.put_u32_le(size_at, (out.len() - from).to_u32())
+        },
+    }
+}
+
+priv const MAX_ARRAY: u64 = 67108864
+priv const MAX_DEPTH: u32 = 64
+
+/// Reads values out of an untrusted message; every step is bounds-checked.
+struct Reader { data: Vec<u8>, at: u64 = 0, big: bool = false }
+
+fn Reader.align(mut r: Reader, to: u64) { while r.at % to != 0 { r.at = r.at + 1 } }
+
+fn Reader.need(r: Reader, n: u64) fails { Error } {
+    if r.at > r.data.len() || r.data.len() - r.at < n { fail bad("message ends too early") }
+}
+
+fn Reader.uint(mut r: Reader, size: u64) -> u64 fails { Error } {
+    r.align(size)
+    r.need(size)?
+    let out: u64 = 0
+    for i in 0..size {
+        let b = r.data[r.at + (if r.big { i } else { size - 1 - i })]
+        out = (out << 8) | b.to_u64()
+    }
+    r.at = r.at + size
+    out
+}
+
+fn Reader.chars(mut r: Reader, n: u64) -> str fails { Error } {
+    r.need(n)?
+    r.need(n + 1)?
+    let x = std.text.from_utf8_slice(r.data.view_of()[r.at..r.at + n]) catch { _ => fail bad("text is not UTF-8") }
+    if r.data[r.at + n] != 0 { fail bad("text is not terminated") }
+    r.at = r.at + n + 1
+    x
+}
+
+fn Reader.sig(mut r: Reader) -> str fails { Error } {
+    let n = r.uint(1)?
+    r.chars(n)?
+}
+
+/// End of the single complete type that starts at `from`.
+fn type_end(sig: str, from: u64, depth: u32 = 0) -> u64 fails { Error } {
+    if from >= sig.len() || depth > MAX_DEPTH { fail bad("bad signature") }
+    match sig.byte(from) {
+        'a' => type_end(sig, from + 1, depth + 1)?,
+        '(' | '{' => {
+            let close = if sig.byte(from) == '(' { ')' } else { '}' }
+            let at = from + 1
+            while at < sig.len() && sig.byte(at) != close { at = type_end(sig, at, depth + 1)? }
+            if at >= sig.len() || at == from + 1 { fail bad("bad signature") }
+            at + 1
+        },
+        'y' | 'b' | 'n' | 'q' | 'i' | 'u' | 'x' | 't' | 'd' | 's' | 'o' | 'g' | 'h' | 'v' => from + 1,
+        _ => fail bad("bad signature"),
+    }
+}
+
+fn Reader.value(mut r: Reader, sig: str, depth: u32 = 0) -> Value fails { Error } {
+    if depth > MAX_DEPTH { fail bad("values nested too deeply") }
+    match sig.byte(0) {
+        'y' => Value.Byte(r.uint(1)?.to_u8()),
+        'b' => Value.Bool(r.uint(4)? != 0),
+        'n' => Value.I16(signed(r.uint(2)?, 65535).to_i16()),
+        'q' => Value.U16(r.uint(2)?.to_u16()),
+        'i' => Value.I32(signed(r.uint(4)?, 4294967295).to_i32()),
+        'u' => Value.U32(r.uint(4)?.to_u32()),
+        'h' => Value.Fd(r.uint(4)?.to_u32()),
+        'x' => Value.I64(signed(r.uint(8)?, std.u64.MAX)),
+        't' => Value.U64(r.uint(8)?),
+        'd' => Value.F64(std.f64.from_bits(r.uint(8)?)),
+        's' => { let n = r.uint(4)?; Value.Str(r.chars(n)?) },
+        'o' => { let n = r.uint(4)?; Value.Path(r.chars(n)?) },
+        'g' => Value.Sig(r.sig()?),
+        'v' => {
+            let inner = r.sig()?
+            if type_end(inner, 0)? != inner.len() { fail bad("bad variant signature") }
+            variant(r.value(inner, depth + 1)?)
+        },
+        '(' | '{' => {
+            r.align(8)
+            let items: Vec<Value> = []
+            let at: u64 = 1
+            while at < sig.len() - 1 {
+                let end = type_end(sig, at)?
+                let part = sig[at..end].clone()
+                items.push(r.value(part, depth + 1)?)
+                at = end
+            }
+            Value.Struct(move items)
+        },
+        'a' => {
+            let size = r.uint(4)?
+            if size > MAX_ARRAY { fail bad("array too large") }
+            let elem = sig[1..sig.len()].clone()
+            r.align(alignment(elem.byte(0)))
+            r.need(size)?
+            let end = r.at + size
+            let items: Vec<Value> = []
+            while r.at < end { items.push(r.value(elem, depth + 1)?) }
+            if r.at != end { fail bad("array size mismatch") }
+            Value.Array { elem: elem.clone(), items: move items }
+        },
+        _ => fail bad("bad signature"),
+    }
+}
+
+/// Decodes the values described by `sig` from the start of `data`.
+pub fn decode(data: [u8], sig: str, big: bool = false) -> Vec<Value> fails { Error } {
+    let r = Reader { data: data.to_vec(), big }
+    let out: Vec<Value> = []
+    let at: u64 = 0
+    while at < sig.len() {
+        let end = type_end(sig, at)?
+        out.push(r.value(sig[at..end])?)
+        at = end
+    }
+    out
+}
+
+test "every type survives a round trip" {
+    let vals: Vec<Value> = [
+        Value.Byte(7), Value.Bool(true), Value.I16(-2), Value.U16(65535), Value.I32(-70000), Value.U32(4000000000),
+        Value.I64(-5000000000), Value.U64(18446744073709551615), Value.F64(1.5), s("héllo"), Value.Path("/a/b"), Value.Sig("a{sv}"),
+        strings(["x", "yz"]), array("t", []),
+        dict([("k", Value.U32(1)), ("n", dict([("in", s("ner"))]))]),
+        Value.Struct([Value.Byte(1), Value.U64(2)]),
+    ]
+    let out = std.bytes.Bytes.new()
+    for v in vals { encode(mut out, v) }
+    let sig = signature_of(vals)
+    assert sig == "ybnqiuxtdsogasata{sv}(yt)"
+    let back = decode(out.view_of(), sig)?
+    assert back == vals
+    assert back[14].at("n").unwrap_or(s("")).at("in").unwrap_or(s("")).text() == "ner"
+    // Every truncation is refused, never read past the end.
+    for n in 0..out.len() { assert (try decode(out.view_range(0, n), sig)).is_err() }
+}
+
+test "hostile signatures are refused" {
+    let zeros: Vec<u8> = Vec.filled(64, 0u8)
+    let deep = ""
+    for _ in 0..200 { deep.push("a") }
+    deep.push("y")
+    for sig in ["a", "(", "()", "(i", "{", "z", ")", deep] { assert (try decode(zeros, sig)).is_err() }
+}

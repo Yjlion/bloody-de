@@ -1,0 +1,295 @@
+/// A connection to a message bus: calls, signals and served methods.
+namespace dbus
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Call, Return, Failure, Signal }
+
+/// One message. `body` holds its arguments; `fds` the descriptors that came with it.
+@derive(Show)
+pub struct Message {
+    pub kind: Kind
+    pub serial: u32 = 0
+    pub reply_to: u32 = 0
+    pub no_reply: bool = false
+    pub path: str = ""
+    pub iface: str = ""
+    pub member: str = ""
+    pub error: str = ""
+    pub dest: str = ""
+    pub sender: str = ""
+    pub body: Vec<Value> = []
+    pub fds: Vec<i32> = []
+}
+
+/// The `i`th argument, or an empty string value when there are fewer.
+pub fn Message.arg(m: Message, i: u64) -> Value { m.body.get_cloned(i).unwrap_or(s("")) }
+
+/// Whether this is signal or call `member` of `iface`.
+pub fn Message.names(m: Message, iface: str, member: str) -> bool { m.iface == iface && m.member == member }
+
+priv const MAX_MESSAGE: u64 = 134217728
+priv const HEAD: u64 = 16
+
+pub fn Message.encode(m: Message) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for v in m.body { encode(mut body, v) }
+    let fields: Vec<Value> = []
+    if !m.path.is_empty() { fields.push(field(1, Value.Path(m.path.clone()))) }
+    if !m.iface.is_empty() { fields.push(field(2, s(m.iface))) }
+    if !m.member.is_empty() { fields.push(field(3, s(m.member))) }
+    if !m.error.is_empty() { fields.push(field(4, s(m.error))) }
+    if m.reply_to != 0 { fields.push(field(5, Value.U32(m.reply_to))) }
+    if !m.dest.is_empty() { fields.push(field(6, s(m.dest))) }
+    if m.body.len() > 0 { fields.push(field(8, Value.Sig(signature_of(m.body)))) }
+    if m.fds.len() > 0 { fields.push(field(9, Value.U32(m.fds.len().to_u32()))) }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('l')
+    out.push_byte(match m.kind { .Call => 1, .Return => 2, .Failure => 3, .Signal => 4 })
+    out.push_byte(if m.no_reply { 1 } else { 0 })
+    out.push_byte(1)
+    out.push_u32_le(body.len().to_u32())
+    out.push_u32_le(m.serial)
+    encode(mut out, array("(yv)", move fields))
+    pad(mut out, 8)
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+fn field(code: u8, move v: Value) -> Value { Value.Struct([Value.Byte(code), variant(move v)]) }
+
+/// Takes one whole message off the front of `rx`, or `.None` if it has not all arrived.
+/// The second result is how many descriptors belong to it.
+pub fn take(mut rx: std.bytes.Bytes) -> Option<(Message, u64)> fails { Error } {
+    if rx.len() < HEAD { return .None }
+    let big = match rx.byte(0) { 'l' => false, 'B' => true, _ => fail bad("bad byte order") }
+    if rx.byte(3) != 1 { fail bad("unknown protocol version") }
+    let lens = decode(rx.view_range(4, HEAD), "uuu", big)?
+    let body_len = lens[0].int().to_u64()
+    let fields_len = lens[2].int().to_u64()
+    if body_len > MAX_MESSAGE || fields_len > MAX_MESSAGE { fail bad("message too large") }
+    let body_at = (HEAD + fields_len + 7) / 8 * 8
+    if rx.len() < body_at + body_len { return .None }
+    let fields = decode(rx.view_range(0, HEAD + fields_len), "yyyyuua(yv)", big)?
+    let kind = match rx.byte(1) { 1 => Kind.Call, 2 => Kind.Return, 3 => Kind.Failure, 4 => Kind.Signal, _ => fail bad("unknown message type") }
+    let m = Message { kind, serial: lens[1].int().to_u32(), no_reply: rx.byte(2) & 1 == 1 }
+    let sig = ""
+    let nfds: u64 = 0
+    for f in fields[6].items() {
+        let kv = f.items()
+        let v = kv[1].plain()
+        match kv[0].int() {
+            1 => m.path = v.text(), 2 => m.iface = v.text(), 3 => m.member = v.text(), 4 => m.error = v.text(),
+            5 => m.reply_to = v.int().to_u32(), 6 => m.dest = v.text(), 7 => m.sender = v.text(),
+            8 => sig = v.text(), 9 => nfds = v.int().to_u64(), _ => {},
+        }
+    }
+    m.body = decode(rx.view_range(body_at, body_at + body_len), sig, big)?
+    rx.consume(body_at + body_len)
+    .Some((move m, nfds))
+}
+
+pub struct Bus {
+    pub conn: ipc.Conn
+    /// This connection's unique name.
+    pub name: str = ""
+    serial: u32 = 0
+    /// Arrived while waiting for a reply.
+    queue: Vec<Message> = []
+}
+
+fn local(e: ipc.Error) -> Error { bad(e.what) }
+
+pub const BUS: str = "org.freedesktop.DBus"
+priv const BUS_PATH: str = "/org/freedesktop/DBus"
+pub const PROPS: str = "org.freedesktop.DBus.Properties"
+
+/// Undoes the `%xx` escapes of a bus address.
+fn unescape(x: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < x.len() {
+        if x.byte(i) == '%' && i + 2 < x.len() {
+            let byte = std.bytes.Bytes.new()
+            if (try byte.push_hex_decoded(x[i + 1..i + 3])).is_ok() {
+                out.push_bytes(byte.view_of())
+                i = i + 3
+                continue
+            }
+        }
+        out.push_byte(x.byte(i))
+        i = i + 1
+    }
+    out.into_str_lossy()
+}
+
+/// Connects to a bus address such as `unix:path=/run/user/1000/bus`.
+pub fn Bus.open(address: str) -> Bus needs { ipc.Sock } fails { Error } {
+    for one in address.split(";") {
+        if !one.starts_with("unix:") { continue }
+        let path = ""
+        let rest = one[5..one.len()].clone()
+        for kv in rest.split(",") {
+            if kv.starts_with("path=") { path = unescape(kv[5..kv.len()]) }
+            if kv.starts_with("abstract=") { path = "@${unescape(kv[9..kv.len()])}" }
+        }
+        if !path.is_empty() { return Bus.open_path(path)? }
+    }
+    fail bad("no usable address in '$address'")
+}
+
+fn Bus.open_path(path: str) -> Bus needs { ipc.Sock } fails { Error } {
+    let conn = ipc.Conn.open(path) catch { e => fail local(e) }
+    let b = Bus { conn: move conn }
+    b.handshake() catch { e => { b.close(); fail e } }
+    b
+}
+
+fn Bus.handshake(mut b: Bus) needs { ipc.Sock } fails { Error } {
+    let id = std.enc.hex_str(std.bytes.of_str("${ipc.Sock.uid()}"))
+    b.write(std.bytes.of_str("\0AUTH EXTERNAL $id\r\n"))?
+    if !b.line()?.starts_with("OK ") { fail bad("bus refused authentication") }
+    b.write(std.bytes.of_str("NEGOTIATE_UNIX_FD\r\n"))?
+    let _ = b.line()?
+    b.write(std.bytes.of_str("BEGIN\r\n"))?
+    b.name = b.call(BUS, BUS_PATH, BUS, "Hello", [])?[0].text()
+}
+
+fn Bus.line(mut b: Bus) -> str needs { ipc.Sock } fails { Error } {
+    loop {
+        let n = b.conn.rx.len()
+        for i in 1..n {
+            if b.conn.rx.byte(i - 1) == '\r' && b.conn.rx.byte(i) == '\n' {
+                let out = b.conn.rx.to_str_range(0, i - 1) catch { _ => fail bad("bad reply while connecting") }
+                b.conn.rx.consume(i + 1)
+                return out
+            }
+        }
+        if n > 4096 { fail bad("bad reply while connecting") }
+        if !(b.conn.fill(5000) catch { e => fail local(e) }) { fail bad("bus did not answer") }
+    }
+}
+
+fn Bus.write(b: Bus, data: [u8], pass: i32 = -1) needs { ipc.Sock } fails { Error } {
+    b.conn.send(data, pass) catch { e => fail local(e) }
+}
+
+pub fn Bus.session() -> Bus needs { ipc.Sock, std.sys.Env } fails { Error } {
+    if std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") is .Some(a) { return Bus.open(a)? }
+    Bus.open("unix:path=/run/user/${ipc.Sock.uid()}/bus")?
+}
+
+pub fn Bus.system() -> Bus needs { ipc.Sock, std.sys.Env } fails { Error } {
+    Bus.open(std.sys.Env.var_non_empty("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or("unix:path=/run/dbus/system_bus_socket"))?
+}
+
+pub fn Bus.close(mut b: Bus) needs { ipc.Sock } { b.conn.close() }
+
+/// Sends `m` and returns the serial it was given. At most one descriptor can be attached.
+pub fn Bus.send(mut b: Bus, move m: Message) -> u32 needs { ipc.Sock } fails { Error } {
+    b.serial = if b.serial == std.u32.MAX { 1 } else { b.serial + 1 }
+    m.serial = b.serial
+    b.write(m.encode(), if m.fds.len() > 0 { m.fds[0] } else { -1 })?
+    b.serial
+}
+
+/// The next message that has arrived, waiting up to `timeout_ms` (0 only polls, -1 waits forever).
+pub fn Bus.next(mut b: Bus, timeout_ms: i32) -> Option<Message> needs { ipc.Sock } fails { Error } {
+    if b.queue.len() > 0 { return .Some(b.queue.remove(0) catch { _ => fail bad("queue is empty") }) }
+    b.read(timeout_ms)?
+}
+
+fn Bus.read(mut b: Bus, timeout_ms: i32) -> Option<Message> needs { ipc.Sock } fails { Error } {
+    loop {
+        if take(mut b.conn.rx)? is .Some((m, nfds)) {
+            if nfds > b.conn.fds.len() { fail bad("descriptors are missing") }
+            for _ in 0..nfds { m.fds.push(b.conn.fds.remove(0) catch { _ => fail bad("descriptors are missing") }) }
+            return .Some(m)
+        }
+        if !(b.conn.fill(timeout_ms) catch { e => fail local(e) }) { return .None }
+    }
+}
+
+/// Calls a method and waits for its result. Other messages that arrive meanwhile are kept for `next`.
+pub fn Bus.call(mut b: Bus, dest: str, path: str, iface: str, member: str, move args: Vec<Value>, timeout_ms: i32 = 25000)
+    -> Vec<Value> needs { ipc.Sock } fails { Error }
+{
+    let id = b.send(Message { kind: .Call, dest: dest.clone(), path: path.clone(), iface: iface.clone(), member: member.clone(), body: move args })?
+    loop {
+        let got = b.read(timeout_ms)?
+        let .Some(m) = got else { fail Error { name: "org.freedesktop.DBus.Error.NoReply", what: "$member did not answer" } }
+        if m.reply_to == id && m.kind == Kind.Return { return m.body }
+        if m.reply_to == id && m.kind == Kind.Failure { fail Error { name: m.error.clone(), what: m.arg(0).text() } }
+        b.queue.push(m)
+    }
+}
+
+/// Reads one property; variants are removed.
+pub fn Bus.get(mut b: Bus, dest: str, path: str, iface: str, prop: str) -> Value needs { ipc.Sock } fails { Error } {
+    let r = b.call(dest, path, PROPS, "Get", [s(iface), s(prop)])?
+    if r.len() == 0 { fail bad("empty property reply") }
+    r[0].plain()
+}
+
+/// All properties of an interface, as a dictionary for `Value.at`.
+pub fn Bus.get_all(mut b: Bus, dest: str, path: str, iface: str) -> Value needs { ipc.Sock } fails { Error } {
+    let r = b.call(dest, path, PROPS, "GetAll", [s(iface)])?
+    if r.len() == 0 { fail bad("empty property reply") }
+    r[0].clone()
+}
+
+pub fn Bus.set(mut b: Bus, dest: str, path: str, iface: str, prop: str, move v: Value) needs { ipc.Sock } fails { Error } {
+    let _ = b.call(dest, path, PROPS, "Set", [s(iface), s(prop), variant(move v)])?
+}
+
+/// Subscribes to signals matching a D-Bus match rule.
+pub fn Bus.watch(mut b: Bus, rule: str) needs { ipc.Sock } fails { Error } {
+    let _ = b.call(BUS, BUS_PATH, BUS, "AddMatch", [s(rule)])?
+}
+
+/// Whether some program currently owns `name`.
+pub fn Bus.has(mut b: Bus, name: str) -> bool needs { ipc.Sock } fails { Error } {
+    b.call(BUS, BUS_PATH, BUS, "NameHasOwner", [s(name)])?[0].truthy()
+}
+
+/// Claims a well-known name. Returns false if another program holds it.
+pub fn Bus.own(mut b: Bus, name: str) -> bool needs { ipc.Sock } fails { Error } {
+    let r = b.call(BUS, BUS_PATH, BUS, "RequestName", [s(name), Value.U32(4)])?[0].int()
+    r == 1 || r == 4
+}
+
+pub fn Bus.reply(mut b: Bus, to: Message, move args: Vec<Value>) needs { ipc.Sock } fails { Error } {
+    if to.no_reply { return }
+    let _ = b.send(Message { kind: .Return, reply_to: to.serial, dest: to.sender.clone(), body: move args })?
+}
+
+pub fn Bus.refuse(mut b: Bus, to: Message, error: str, what: str) needs { ipc.Sock } fails { Error } {
+    if to.no_reply { return }
+    let _ = b.send(Message { kind: .Failure, reply_to: to.serial, dest: to.sender.clone(), error: error.clone(), body: [s(what)] })?
+}
+
+pub fn Bus.emit(mut b: Bus, path: str, iface: str, member: str, move args: Vec<Value>) needs { ipc.Sock } fails { Error } {
+    let _ = b.send(Message { kind: .Signal, path: path.clone(), iface: iface.clone(), member: member.clone(), body: move args })?
+}
+
+test "a message survives a round trip and waits for all its bytes" {
+    let m = Message { kind: .Call, serial: 9, path: "/a", iface: "x.Y", member: "Go", dest: "x.y", body: [s("hi"), Value.U64(5)] }
+    let raw = m.encode()
+    for n in 0..raw.len() {
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(raw.view_of()[0..n])
+        assert take(mut part)?.is_none()
+    }
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(raw)
+    rx.push_bytes(raw)
+    let .Some((got, fds)) = take(mut rx)? else { fail bad("nothing decoded") }
+    assert got.path == "/a" && got.iface == "x.Y" && got.member == "Go" && got.dest == "x.y" && got.serial == 9
+    assert got.body == m.body
+    assert fds == 0
+    assert rx.len() == raw.len()
+}
+
+test "address escapes" {
+    assert unescape("/tmp/a%20b%2fc") == "/tmp/a b/c"
+    assert unescape("50%") == "50%"
+}

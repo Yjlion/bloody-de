@@ -1,0 +1,180 @@
+/// The Wayland wire protocol.
+namespace wl
+
+@derive(Eq, Show)
+pub struct Error { pub what: str }
+
+pub enum Arg { Uint(u32), Int(i32), Text(str), Fd(i32) }
+
+/// One event from the compositor. Read its arguments in order with `uint`, `text` and `array`.
+pub struct Event { pub object: u32, pub code: u16, data: Vec<u8>, at: u64 = 0 }
+
+@derive(Eq, Show)
+pub struct Global { pub name: u32, pub iface: str, pub version: u32 }
+
+pub struct Client {
+    pub conn: ipc.Conn
+    pub globals: Vec<Global> = []
+    last_id: u32 = 2
+    queue: Vec<Event> = []
+}
+
+priv const DISPLAY: u32 = 1
+priv const REGISTRY: u32 = 2
+
+fn local(e: ipc.Error) -> Error { Error { what: e.what.clone() } }
+
+fn word(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+}
+
+pub fn Event.uint(mut e: Event) -> u32 fails { Error } {
+    if e.data.len() - e.at < 4 { fail Error { what: "short event" } }
+    e.at = e.at + 4
+    word(e.data, e.at - 4)
+}
+
+pub fn Event.array(mut e: Event) -> Vec<u8> fails { Error } {
+    let n = e.uint()?.to_u64()
+    let padded = (n + 3) / 4 * 4
+    if e.data.len() - e.at < padded { fail Error { what: "short event" } }
+    let out = e.data.view_of()[e.at..e.at + n].to_vec()
+    e.at = e.at + padded
+    out
+}
+
+pub fn Event.text(mut e: Event) -> str fails { Error } {
+    let raw = e.array()?
+    if raw.len() > 0 { let _ = raw.pop() catch { _ => 0u8 } }
+    let b = std.bytes.Bytes.from_vec(move raw)
+    b.into_str_lossy()
+}
+
+/// Encodes one request.
+pub fn encode(object: u32, code: u16, args: [Arg]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(object)
+    b.push_u32_le(0)
+    for a in args {
+        match a {
+            .Uint(x) => b.push_u32_le(x),
+            .Int(x) => b.push_u32_le(if x >= 0 { x.to_u32() } else { std.u32.MAX - (0 - (x + 1)).to_u32() }),
+            .Text(x) => {
+                b.push_u32_le(x.len().to_u32() + 1)
+                b.push_str(x)
+                b.push_byte(0)
+                while b.len() % 4 != 0 { b.push_byte(0) }
+            },
+            .Fd(_) => {},
+        }
+    }
+    b.put_u32_le(4, (b.len().to_u32() << 16) | code.to_u32())
+    b.into_vec()
+}
+
+/// Takes one whole event off the front of `rx`.
+pub fn take(mut rx: std.bytes.Bytes) -> Option<Event> fails { Error } {
+    if rx.len() < 8 { return .None }
+    let head = word(rx.view_of(), 4)
+    let size = (head >> 16).to_u64()
+    if size < 8 || size % 4 != 0 { fail Error { what: "bad event size" } }
+    if rx.len() < size { return .None }
+    let e = Event { object: word(rx.view_of(), 0), code: (head & 65535).to_u16(), data: rx.view_range(8, size).to_vec() }
+    rx.consume(size)
+    .Some(move e)
+}
+
+/// Connects to the running compositor and lists what it offers.
+pub fn Client.open() -> Client needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let name = std.sys.Env.var_non_empty("WAYLAND_DISPLAY").unwrap_or("wayland-0")
+    let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR").unwrap_or("/run/user/${ipc.Sock.uid()}")
+    let path = if name.starts_with("/") { name.clone() } else { "$dir/$name" }
+    let c = Client { conn: ipc.Conn.open(path) catch { e => fail local(e) } }
+    try {
+        c.request(DISPLAY, 1, [Arg.Uint(REGISTRY)])?
+        c.sync()?
+    } catch { e => { c.conn.close(); fail e } }
+    c
+}
+
+pub fn Client.new_id(mut c: Client) -> u32 { c.last_id = c.last_id + 1; c.last_id }
+
+pub fn Client.request(c: Client, object: u32, code: u16, args: [Arg]) needs { ipc.Sock } fails { Error } {
+    let fd: i32 = -1
+    for a in args { if a is .Fd(x) { fd = x } }
+    c.conn.send(encode(object, code, args), fd) catch { e => fail local(e) }
+}
+
+/// Binds the first global called `iface`, at no more than `version`.
+pub fn Client.bind(mut c: Client, iface: str, version: u32) -> Option<u32> needs { ipc.Sock } fails { Error } {
+    let found: Option<(u32, u32)> = .None
+    for g in c.globals { if g.iface == iface && found.is_none() { found = .Some((g.name, std.num.min(g.version, version))) } }
+    let .Some((name, v)) = found else { return .None }
+    let id = c.new_id()
+    c.request(REGISTRY, 0, [Arg.Uint(name), Arg.Text(iface.clone()), Arg.Uint(v), Arg.Uint(id)])?
+    .Some(id)
+}
+
+/// The next event, waiting up to `timeout_ms` (0 only polls, -1 waits forever).
+pub fn Client.next(mut c: Client, timeout_ms: i32) -> Option<Event> needs { ipc.Sock } fails { Error } {
+    if c.queue.len() > 0 { return .Some(c.queue.remove(0) catch { _ => fail Error { what: "queue is empty" } }) }
+    c.read(timeout_ms)?
+}
+
+/// Waits until the compositor has handled everything sent so far. Events stay queued for `next`.
+pub fn Client.sync(mut c: Client) needs { ipc.Sock } fails { Error } {
+    let id = c.new_id()
+    c.request(DISPLAY, 0, [Arg.Uint(id)])?
+    loop {
+        let .Some(e) = c.read(5000)? else { fail Error { what: "the compositor does not answer" } }
+        if e.object == id { return }
+        c.queue.push(move e)
+    }
+}
+
+fn Client.read(mut c: Client, timeout_ms: i32) -> Option<Event> needs { ipc.Sock } fails { Error } {
+    loop {
+        if take(mut c.conn.rx)? is .Some(e) {
+            if e.object == DISPLAY {
+                if e.code == 0 {
+                    let object = e.uint()?
+                    let code = e.uint()?
+                    fail Error { what: "compositor error $code on object $object: ${e.text()?}" }
+                }
+                continue
+            }
+            if e.object == REGISTRY {
+                let name = e.uint()?
+                if e.code == 0 { c.globals.push(Global { name, iface: e.text()?, version: e.uint()? }) }
+                else { c.globals = without(c.globals, name) }
+                continue
+            }
+            return .Some(e)
+        }
+        if !(c.conn.fill(timeout_ms) catch { e => fail local(e) }) { return .None }
+    }
+}
+
+fn without(xs: [Global], name: u32) -> Vec<Global> {
+    let out: Vec<Global> = []
+    for g in xs { if g.name != name { out.push(g.clone()) } }
+    out
+}
+
+test "requests pad text and events come back whole" {
+    let raw = encode(7, 3, [Arg.Uint(5), Arg.Text("abcd"), Arg.Int(-2)])
+    assert raw.len() == 8 + 4 + 4 + 8 + 4
+    for n in 0..raw.len() {
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(raw.view_of()[0..n])
+        assert take(mut part)?.is_none()
+    }
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(raw)
+    let .Some(e) = take(mut rx)? else { fail Error { what: "nothing decoded" } }
+    assert e.object == 7 && e.code == 3
+    assert e.uint()? == 5
+    assert e.text()? == "abcd"
+    assert e.uint()? == 4294967294
+    assert (try e.uint()).is_err()
+}

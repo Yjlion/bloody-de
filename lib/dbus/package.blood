@@ -1,0 +1,5 @@
+/// `dbus`: a D-Bus client and service connection.
+Package {
+    name: "dbus"
+    deps: [Dep { name: "ipc", allow_ffi: true }]
+}

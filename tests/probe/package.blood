@@ -1,0 +1,9 @@
+/// Command-line probes the shell tests drive: one per system interface.
+Package {
+    name: "probe"
+    deps: [
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "dbus" }
+        Dep { name: "wl" }
+    ]
+}

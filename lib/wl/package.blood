@@ -1,0 +1,5 @@
+/// `wl`: a small Wayland client for protocols without a window: window list, virtual keyboard, idle.
+Package {
+    name: "wl"
+    deps: [Dep { name: "ipc", allow_ffi: true }]
+}

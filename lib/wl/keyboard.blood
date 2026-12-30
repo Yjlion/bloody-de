@@ -1,0 +1,75 @@
+/// Types into whichever window has the focus, through `zwp_virtual_keyboard_v1`.
+namespace wl
+
+pub struct Keyboard { client: Client, id: u32, clock: u32 = 0 }
+
+/// Modifier bits as the standard XKB maps order them.
+pub const SHIFT: u32 = 1
+pub const CTRL: u32 = 4
+pub const ALT: u32 = 8
+pub const SUPER: u32 = 64
+pub const ALTGR: u32 = 128
+
+pub fn Keyboard.open() -> Keyboard needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let c = Client.open()?
+    let seat = c.bind("wl_seat", 1)?
+    let manager = c.bind("zwp_virtual_keyboard_manager_v1", 1)?
+    let .Some(m) = manager else { fail Error { what: "the compositor has no virtual keyboard support" } }
+    let .Some(s) = seat else { fail Error { what: "the compositor has no seat" } }
+    let id = c.new_id()
+    c.request(m, 0, [Arg.Uint(s), Arg.Uint(id)])?
+    Keyboard { client: move c, id }
+}
+
+/// Sets the XKB keymap; needed before the first key.
+pub fn Keyboard.keymap(mut k: Keyboard, text: str) needs { ipc.Sock } fails { Error } {
+    let raw = std.bytes.of_str(text)
+    raw.push(0)
+    let fd = ipc.Sock.memfd(raw)
+    if fd < 0 { fail Error { what: "cannot share the keymap" } }
+    defer ipc.Sock.close(fd)
+    k.client.request(k.id, 0, [Arg.Uint(1), Arg.Fd(fd), Arg.Uint(raw.len().to_u32())])?
+    k.client.sync()?
+}
+
+/// Presses or releases an evdev key code (XKB code minus 8).
+pub fn Keyboard.key(mut k: Keyboard, code: u32, down: bool) needs { ipc.Sock } fails { Error } {
+    k.clock = k.clock + 1
+    k.client.request(k.id, 1, [Arg.Uint(k.clock), Arg.Uint(code), Arg.Uint(if down { 1 } else { 0 })])?
+}
+
+pub fn Keyboard.mods(mut k: Keyboard, held: u32, locked: u32 = 0, group: u32 = 0) needs { ipc.Sock } fails { Error } {
+    k.client.request(k.id, 2, [Arg.Uint(held), Arg.Uint(0), Arg.Uint(locked), Arg.Uint(group)])?
+}
+
+pub fn Keyboard.sync(mut k: Keyboard) needs { ipc.Sock } fails { Error } { k.client.sync()? }
+
+pub fn Keyboard.close(mut k: Keyboard) needs { ipc.Sock } { k.client.conn.close() }
+
+/// A keymap for XKB symbols such as `pc+us+ara:2+inet(evdev)`; the compositor expands the includes.
+pub fn layout_keymap(symbols: str) -> str {
+    keymap_text("include \"evdev+aliases(qwerty)\"", "include \"$symbols\"")
+}
+
+/// A keymap whose key `i + 1` types `chars[i]`, for characters no layout has. At most 240 characters.
+pub fn text_keymap(chars: [u32]) -> str {
+    let codes = "minimum = 8; maximum = 255;"
+    let syms = ""
+    let i: u64 = 0
+    for c in chars {
+        if i == 240 { break }
+        codes.push(" <K$i> = ${i + 9};")
+        syms.push(" key <K$i> { [ U${std.enc.hex_str([(c >> 16).to_u8(), ((c >> 8) & 255).to_u8(), (c & 255).to_u8()])} ] };")
+        i = i + 1
+    }
+    keymap_text(codes, syms)
+}
+
+fn keymap_text(codes: str, syms: str) -> str {
+    let out = "xkb_keymap {\n"
+    out.push("xkb_keycodes \"bloody\" { $codes };\n")
+    out.push("xkb_types \"bloody\" { include \"complete\" };\n")
+    out.push("xkb_compat \"bloody\" { include \"complete\" };\n")
+    out.push("xkb_symbols \"bloody\" { $syms };\n};\n")
+    out
+}

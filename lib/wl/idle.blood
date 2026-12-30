@@ -1,0 +1,23 @@
+/// Reports when the user has been idle, through `ext_idle_notifier_v1`.
+namespace wl
+
+pub struct Idle { pub client: Client, id: u32 }
+
+pub fn Idle.open(timeout_ms: u32) -> Idle needs { ipc.Sock, std.sys.Env } fails { Error } {
+    let c = Client.open()?
+    let seat = c.bind("wl_seat", 1)?
+    let notifier = c.bind("ext_idle_notifier_v1", 1)?
+    let .Some(n) = notifier else { fail Error { what: "the compositor has no idle support" } }
+    let .Some(s) = seat else { fail Error { what: "the compositor has no seat" } }
+    let id = c.new_id()
+    c.request(n, 1, [Arg.Uint(id), Arg.Uint(timeout_ms), Arg.Uint(s)])?
+    Idle { client: move c, id }
+}
+
+/// `.Some(true)` when the user went idle, `.Some(false)` when they came back, `.None` on timeout.
+pub fn Idle.next(mut i: Idle, wait_ms: i32) -> Option<bool> needs { ipc.Sock } fails { Error } {
+    loop {
+        let .Some(e) = i.client.next(wait_ms)? else { return .None }
+        if e.object == i.id { return .Some(e.code == 0) }
+    }
+}

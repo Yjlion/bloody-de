@@ -1,0 +1,75 @@
+/// `probe dbus-serve`: owns org.bloody.Probe and answers Echo until Quit is called.
+/// `probe type-layouts`: presses A, S and Shift+A on the US and then the Arabic layout.
+/// `probe type TEXT`: types any characters. `probe idle`: prints idle and active changes for 3 s.
+namespace probe
+
+fn serve() needs { ipc.Sock, std.sys.Env } fails { dbus.Error } {
+    let b = dbus.Bus.session()?
+    if !b.own("org.bloody.Probe")? { fail dbus.Error { name: "", what: "name is taken" } }
+    loop {
+        let .Some(m) = b.next(-1)? else { continue }
+        if m.kind != dbus.Kind.Call { continue }
+        if m.names("org.bloody.Probe", "Echo") { b.reply(m, m.body.clone())? }
+        else if m.names("org.bloody.Probe", "Quit") { b.reply(m, [])?; b.close(); return }
+        else { b.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "no ${m.member}")? }
+    }
+}
+
+// Windows learn about a new keyboard asynchronously; keys sent before that are lost.
+fn settle() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(300)) }
+
+fn tap(mut k: wl.Keyboard, code: u32) needs { ipc.Sock } fails { wl.Error } { k.key(code, true)?; k.key(code, false)? }
+
+fn type_layouts() needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
+    let k = wl.Keyboard.open()?
+    k.keymap(wl.layout_keymap("pc+us+ara:2+inet(evdev)"))?
+    settle()
+    for group in 0u32..2u32 {
+        k.mods(0, 0, group)?
+        tap(mut k, 30)?
+        tap(mut k, 31)?
+        k.mods(wl.SHIFT, 0, group)?
+        tap(mut k, 30)?
+        k.mods(0, 0, group)?
+    }
+    k.sync()?
+    k.close()
+}
+
+fn type_text(text: str) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
+    let chars: Vec<u32> = []
+    for c in text.chars() { let u: u32 = c; chars.push(u) }
+    let k = wl.Keyboard.open()?
+    k.keymap(wl.text_keymap(chars))?
+    settle()
+    for i in 0..chars.len() { tap(mut k, i.to_u32() + 1)? }
+    k.sync()?
+    k.close()
+}
+
+fn idle() needs { ipc.Sock, std.sys.Env, std.sys.Stdio } fails { wl.Error, std.sys.IoError } {
+    let i = wl.Idle.open(400)?
+    for _ in 0..3 {
+        if i.next(3000)? is .Some(gone) { std.sys.Stdio.write_out(std.bytes.of_str(if gone { "idle\n" } else { "active\n" }))? }
+    }
+}
+
+fn run(a: Vec<str>) needs { std.sys.Host, ipc.Sock } fails { std.sys.IoError, dbus.Error, wl.Error } {
+    match a.get(0) ?? "" {
+        "dbus-serve" => serve()?,
+        "type-layouts" => type_layouts()?,
+        "type" => type_text(a.get(1) ?? "")?,
+        "idle" => idle()?,
+        _ => std.sys.Stdio.eprintln("usage: probe dbus-serve|type-layouts|type TEXT|idle"),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ipc.Sock } {
+        try { run(std.os.args())?; 0 } catch {
+            dbus.Error { what, .. } => { std.sys.Stdio.eprintln("probe: $what"); 1 },
+            wl.Error { what } => { std.sys.Stdio.eprintln("probe: $what"); 1 },
+            std.sys.IoError { .. } => 1,
+        }
+    }
+}
