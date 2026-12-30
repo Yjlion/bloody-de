@@ -1,0 +1,133 @@
+/// Reading and writing text files in the encodings people meet.
+namespace edit
+
+@derive(Copy, Eq)
+pub enum Encoding { Utf8, Utf8Bom, Utf16Le, Utf16Be, Latin1 }
+
+pub fn encoding_name(e: Encoding) -> str { match e { .Utf8 | .Utf8Bom => "UTF-8", .Utf16Le | .Utf16Be => "UTF-16", .Latin1 => "Latin-1" } }
+
+/// Larger files are refused, because all of the text is kept in memory several times over.
+pub const LARGEST: u64 = 64000000
+
+/// Why a file could not be opened, as a catalog key.
+struct Unreadable { key: str }
+
+fn push(mut out: str, cp: u32) { out.push_char(std.text.Char(if cp >= 0xd800 && cp < 0xe000 || cp > 0x10ffff { 0xfffd } else { cp })) }
+
+/// Bytes as text. Text that is no Unicode is taken as Latin-1, which gives every byte back unchanged when saved.
+fn decode(b: [u8]) -> (str, Encoding) fails { Unreadable } {
+    let n = b.len
+    if n >= 2 && (b[0] == 0xff && b[1] == 0xfe || b[0] == 0xfe && b[1] == 0xff) {
+        let big = b[0] == 0xfe
+        if n % 2 != 0 { fail Unreadable { key: "edit.no_text" } }
+        let out = ""
+        let i: u64 = 2
+        while i + 1 < n {
+            let u = unit(b, i, big)
+            i += 2
+            if u >= 0xd800 && u < 0xdc00 && i + 1 < n {
+                let low = unit(b, i, big)
+                if low >= 0xdc00 && low < 0xe000 { i += 2; push(mut out, 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00)); continue }
+            }
+            if u == 0 { fail Unreadable { key: "edit.no_text" } }
+            push(mut out, u)
+        }
+        return (out, if big { .Utf16Be } else { .Utf16Le })
+    }
+    for c in b { if c == 0 { fail Unreadable { key: "edit.no_text" } } }
+    let bom = n >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf
+    let rest = if bom { b[3..n] } else { b }
+    let text: Option<str> = try { .Some(std.bytes.to_str(rest)?) } catch { _ => .None }
+    if text is .Some(t) { return (t, if bom { .Utf8Bom } else { .Utf8 }) }
+    let out = ""
+    for c in b { push(mut out, c.to_u32()) }
+    (out, .Latin1)
+}
+
+fn unit(b: [u8], i: u64, big: bool) -> u32 { if big { b[i].to_u32() << 8 | b[i + 1].to_u32() } else { b[i + 1].to_u32() << 8 | b[i].to_u32() } }
+
+/// Text as bytes. Latin-1 becomes UTF-8 once it holds a character Latin-1 lacks.
+fn encode(text: str, mut e: Encoding) -> Vec<u8> {
+    if e == .Latin1 { for c in text.chars() { let u: u32 = c; if u > 255 { e = .Utf8; break } } }
+    let out: Vec<u8> = []
+    match e {
+        .Utf8 => return std.bytes.of_str(text)
+        .Utf8Bom => { out.push(0xef); out.push(0xbb); out.push(0xbf); for c in std.bytes.of_str(text) { out.push(c) } }
+        .Latin1 => for c in text.chars() { let u: u32 = c; out.push(u.to_u8()) }
+        .Utf16Le | .Utf16Be => {
+            let big = e == .Utf16Be
+            put(mut out, 0xfeff, big)
+            for c in text.chars() {
+                let u: u32 = c
+                if u >= 0x10000 { put(mut out, 0xd800 + ((u - 0x10000) >> 10), big); put(mut out, 0xdc00 + ((u - 0x10000) & 0x3ff), big) } else { put(mut out, u, big) }
+            }
+        }
+    }
+    out
+}
+
+fn put(mut out: Vec<u8>, u: u32, big: bool) {
+    let hi = (u >> 8).to_u8()
+    let lo = (u & 255).to_u8()
+    if big { out.push(hi); out.push(lo) } else { out.push(lo); out.push(hi) }
+}
+
+/// Where a link leads.
+fn follow(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) catch { _ => path.clone() } }
+
+/// When the file was last changed, 0 if there is none.
+pub fn stamp_of(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(follow(path)) catch { _ => return 0 }
+    st.modified.ns
+}
+
+pub fn read_file(path: str) -> (str, Encoding) needs { std.sys.Fs } fails { Unreadable } {
+    let st = std.sys.Fs.stat(follow(path)) catch { _ => fail Unreadable { key: "edit.not_opened" } }
+    if !(st.kind is .File) { fail Unreadable { key: "edit.no_text" } }
+    if st.len > LARGEST { fail Unreadable { key: "edit.too_large" } }
+    let b = std.sys.Fs.read(path) catch { _ => fail Unreadable { key: "edit.not_opened" } }
+    decode(b)?
+}
+
+/// Saves so that a crash leaves either the old or the new text, and links, owner and permissions stay.
+pub fn write_file(path: str, text: str, mut e: Encoding) -> bool needs { ipc.Sock, std.sys.Fs } {
+    let bytes = encode(text, mut e)
+    let real = follow(path)
+    // Where the file cannot be replaced, because of its owner or a folder closed to us, it is written over.
+    if xdg.exists(real) && ipc.replace_file(real, bytes) { return true }
+    std.sys.Fs.write(real, bytes) catch { _ => return false }
+    true
+}
+
+/// The name of the language the colours follow.
+pub fn language_of(name: str) -> str {
+    let n = name.lower()
+    if n == "pkgbuild" || n == ".bashrc" || n == ".profile" || n == ".zshrc" { return "sh" }
+    if n == "makefile" || n == "dockerfile" { return "sh" }
+    let dot = n.rfind(".") catch { _ => return "" }
+    let e = n[dot + 1..n.len()].clone()
+    match e {
+        "java" | "cs" | "go" | "php" | "scala" | "dart" | "lua" | "rb" | "css" | "scss" | "zig" => "generic"
+        "ini" | "conf" | "cfg" | "desktop" | "service" | "properties" => "toml"
+        "gradle" => "kotlin"
+        _ => e
+    }
+}
+
+fn round(b: [u8], want: Encoding) -> bool {
+    let (t, e) = decode(b) catch { _ => return false }
+    if e != want { return false }
+    let back = encode(t, mut e)
+    if back.len() != b.len { return false }
+    for i in 0..b.len { if back[i] != b[i] { return false } }
+    true
+}
+
+test "files keep their encoding" {
+    assert round([0x68, 0xc3, 0xa9], .Utf8) && round([0xef, 0xbb, 0xbf, 0x68], .Utf8Bom) && round([0x68, 0xe9, 0x21], .Latin1)
+    assert round([0xff, 0xfe, 0x41, 0, 0x3d, 0xd8, 0, 0xde], .Utf16Le) && round([0xfe, 0xff, 0x04, 0x16], .Utf16Be) && round([], .Utf8)
+    assert !round([0x7f, 0x45, 0, 1], .Utf8)
+    let e = Encoding.Latin1
+    assert encode("é€", mut e).len() == 5 && e == .Utf8
+    assert language_of("a.tar.py") == "py" && language_of("README") == "" && language_of("x.CONF") == "toml"
+}

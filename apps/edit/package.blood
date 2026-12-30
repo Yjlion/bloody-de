@@ -1,0 +1,15 @@
+/// `bloody-edit`: the text editor.
+Package {
+    name: "edit"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "shell" }
+        Dep { name: "editor", allow_ffi: true }
+        Dep { name: "folder" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

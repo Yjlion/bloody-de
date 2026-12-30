@@ -1,0 +1,10 @@
+/// `editor`: a text buffer with undo, and the text area that shows it.
+Package {
+    name: "editor"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.doc" }
+        Dep { name: "kit" }
+        Dep { name: "syntax", source: .Blood }
+    ]
+}

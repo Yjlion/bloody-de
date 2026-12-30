@@ -1,0 +1,281 @@
+/// A listing on screen, as rows with details or as a grid. Only what is in view is built.
+namespace folder
+
+pub enum Act {
+    Press { i: u64, clicks: u32, toggle: bool, range: bool }
+    /// A press beside the entries.
+    Beside
+    Menu { i: Option<u64>, x: f32, y: f32 }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    /// Letters typed to jump to a name.
+    Letters(str)
+    Wheel { dy: f32, precise: bool }
+    Order(Sort)
+}
+
+/// What the program has to do about it.
+pub enum Outcome { Nothing, Picked, Open(u64), Menu { i: Option<u64>, x: f32, y: f32 }, Up }
+
+pub const ROW: f32 = 34.0
+pub const CELL_W: f32 = 116.0
+pub const CELL_H: f32 = 122.0
+const HEAD: f32 = 30.0
+
+/// Entries side by side.
+pub fn Listing.across(l: Listing) -> u64 { if l.grid { std.num.max<u64>(((l.w - 8.0) / CELL_W).to_u64(), 1) } else { 1 } }
+fn Listing.step(l: Listing) -> f32 { if l.grid { CELL_H } else { ROW } }
+fn Listing.view_h(l: Listing) -> f32 { std.num.max<f32>(l.h - (if l.grid { 0.0 } else { HEAD }), 10.0) }
+fn Listing.rows(l: Listing) -> u64 { (l.items.len() + l.across() - 1) / l.across() }
+
+fn Listing.limit(mut l: Listing) {
+    let most = l.rows().to_f32() * l.step() - l.view_h() + 8.0
+    l.scroll = std.num.clamp<f32>(l.scroll, 0.0, std.num.max<f32>(most, 0.0))
+}
+
+/// Fits the listing into a box. Call it before drawing when the size may have changed.
+pub fn Listing.resize(mut l: Listing, w: f32, h: f32) { l.w = w; l.h = h; l.limit() }
+
+pub fn Listing.reveal(mut l: Listing) {
+    let y = (l.cursor / l.across()).to_f32() * l.step()
+    if y < l.scroll { l.scroll = y }
+    if y + l.step() > l.scroll + l.view_h() { l.scroll = y + l.step() - l.view_h() }
+    l.limit()
+}
+
+/// The entries in view, for loading pictures.
+pub fn Listing.in_view(l: Listing) -> (u64, u64) {
+    let first = (l.scroll / l.step()).to_u64()
+    let last = ((l.scroll + l.view_h()) / l.step()).to_u64() + 1
+    (std.num.min<u64>(first * l.across(), l.items.len()), std.num.min<u64>(last * l.across(), l.items.len()))
+}
+
+pub fn takes(key: ui.KeyIn, m: ui.Mods) -> bool {
+    match key {
+        .Up | .Down => !m.opt
+        .Left | .Right | .Home | .End | .PageUp | .PageDown | .Enter | .Space => !m.opt && !m.cmd
+        .Backspace => true
+        .Char { ch } => m.cmd && !m.shift && ch == 'a'
+        _ => false
+    }
+}
+
+pub fn Listing.act(mut l: Listing, move what: Act, rtl: bool, now_ns: i64) -> Outcome {
+    match what {
+        .Press { i, clicks, toggle, range } => {
+            if clicks == 2 && !toggle && !range { return .Open(i) }
+            l.pick(i, toggle, range)
+            .Picked
+        }
+        .Beside => { l.pick_none(); .Picked }
+        .Menu { i, x, y } => {
+            if i is .Some(n) && n < l.items.len() && !l.items[n].picked { l.pick(n) }
+            if i is .None { l.pick_none() }
+            .Menu { i, x, y }
+        }
+        .Wheel { dy, precise } => {
+            l.scroll += if precise { dy } else if dy > 0.0 { l.step() * (if l.grid { 1.0 } else { 3.0 }) } else { 0.0 - l.step() * (if l.grid { 1.0 } else { 3.0 }) }
+            l.limit()
+            .Nothing
+        }
+        .Order(by) => { l.sort_by_column(by); l.reveal(); .Nothing }
+        .Letters(t) => {
+            // Letters typed quickly one after the other look for a longer beginning.
+            l.typed = if now_ns - l.typed_ns < 1000000000 { "${l.typed}${t.lower()}" } else { t.lower() }
+            l.typed_ns = now_ns
+            for i in 0..l.items.len() {
+                let k = (l.cursor + i + (if l.typed.len() == t.len() { 1 } else { 0 })) % l.items.len()
+                if l.items[k].name.lower().starts_with(l.typed) { l.pick(k); return .Picked }
+            }
+            .Nothing
+        }
+        .Key { key, mods } => {
+            let n = l.items.len()
+            if key is .Backspace || (key is .Up && mods.cmd) { return .Up }
+            if key is .Enter || (key is .Down && mods.cmd) { return if l.cursor < n && l.count() > 0 { .Open(l.cursor) } else { .Nothing } }
+            if key is .Char { .. } { l.pick_all(); return .Picked }
+            if n == 0 { return .Nothing }
+            if key is .Space { let c = l.cursor; l.pick(c, true); return .Picked }
+            let across = l.across()
+            let page = std.num.max<u64>((l.view_h() / l.step()).to_u64(), 1) * across
+            let c = l.cursor
+            let ahead = if rtl { key is .Left } else { key is .Right }
+            let to: u64 = match key {
+                .Up => if c >= across { c - across } else { c }
+                .Down => if c + across < n { c + across } else if c / across < (n - 1) / across { n - 1 } else { c }
+                .Left | .Right => if across == 1 { c } else if ahead { std.num.min<u64>(c + 1, n - 1) } else if c > 0 { c - 1 } else { 0 }
+                .Home => 0
+                .End => n - 1
+                .PageUp => if c >= page { c - page } else { 0 }
+                .PageDown => std.num.min<u64>(c + page, n - 1)
+                _ => c
+            }
+            // The first key press starts at the first entry.
+            l.pick(if l.count() == 0 && !mods.shift { c } else { to }, false, mods.shift)
+            .Picked
+        }
+    }
+}
+
+/// The node of an entry, for giving it the keyboard.
+pub fn Listing.id_of(l: Listing, own: ui.Id, i: u64) -> ui.Id { if l.grid { own.child("rows").index(0).index(i / l.across()).index(i) } else { own.child("rows").index(i) } }
+
+/// The entry at a place in the listing, with `x` counted from where rows begin.
+fn Listing.entry_at(l: Listing, x: f32, y: f32) -> Option<u64> {
+    let from = y + l.scroll - (if l.grid { 0.0 } else { HEAD })
+    if from < 0.0 || x < 0.0 || (l.grid && x >= l.across().to_f32() * CELL_W) { return .None }
+    let i = (from / l.step()).to_u64() * l.across() + (if l.grid { (x / CELL_W).to_u64() } else { 0 })
+    if i < l.items.len() { .Some(i) } else { .None }
+}
+
+/// When a file was changed: the time today, otherwise the date.
+fn stamp_text(e: Entry, tr: i18n.Catalog, today: std.time.Date) -> str needs { std.sys.Clock } {
+    let t = std.time.local(e.modified) catch { _ => std.time.utc(e.modified) }
+    if t.date == today { tr.time(t) } else { tr.date(t.date, "date.short") }
+}
+
+/// Fills in the texts of the rows in view.
+pub fn Listing.prepare(mut l: Listing, tr: i18n.Catalog, today: std.time.Date) needs { std.sys.Clock } {
+    let (from, to) = l.in_view()
+    for i in from..to { if l.items[i].when == "" { let w = stamp_text(l.items[i], tr, today); l.items[i].when = w } }
+}
+
+pub fn Listing.draw<Msg>(l: Listing, mut v: ui.View<Msg>, key: str, tr: i18n.Catalog, look: kit.Palette, pics: shell.Pictures, send: |move Act| -> Msg) {
+    let t = look.colors()
+    let across = l.across()
+    let wide = l.w > 460.0
+    let ground = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    v.col(key, ui.Box { style: ground, w: .Fixed { pt: l.w }, h: .Fixed { pt: l.h } }) { mut v =>
+        if !l.grid {
+            v.row("head", ui.Box { h: .Fixed { pt: HEAD }, align: .Center }) { mut v =>
+                heading(mut v, "name", tr.t("files.name"), l, .Name, .Fill, look, send(.Order(.Name)))
+                heading(mut v, "size", tr.t("files.size"), l, .Size, .Fixed { pt: 90.0 }, look, send(.Order(.Size)))
+                if wide { heading(mut v, "time", tr.t("files.changed"), l, .Time, .Fixed { pt: 120.0 }, look, send(.Order(.Time))) }
+            }
+        }
+        if l.items.len() == 0 {
+            let mid = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(15.0, ui.FACE_REGULAR, .Center), pad: ui.Insets { left: 24.0, right: 24.0, top: l.view_h() * 0.4, bottom: 0.0 } })
+            v.text_box("none", tr.t(if l.failed { "files.unreadable" } else { "files.empty" }), .Fill, .Fill, mid)
+        } else {
+            let first = (l.scroll / l.step()).to_u64()
+            let end = std.num.min<u64>(((l.scroll + l.view_h()) / l.step()).to_u64() + 1, l.rows())
+            let top = first.to_f32() * l.step() - l.scroll
+            if l.grid {
+                // Rows of pictures are no items themselves, so this is not a list to screen readers.
+                v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first: 0, end: 1, anchor: 0, top, sticky: .None, count: 1 }) { mut v =>
+                    v.col_ix(0, ui.Box { h: .Hug }) { mut v =>
+                        for r in first..end {
+                            v.row_ix(r, ui.Box { h: .Fixed { pt: CELL_H } }) { mut v =>
+                                for i in r * across..std.num.min<u64>((r + 1) * across, l.items.len()) { cell(mut v, l, i, look, pics); item(mut v, l, i, l.items[i].name, { move a => send(move a) }) }
+                            }
+                        }
+                    }
+                    v.describe_label(tr.t("files.contents"))
+                }
+            } else {
+                v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: l.rows() }) { mut v =>
+                    for i in first..end { line(mut v, l, i, tr, look, wide); item(mut v, l, i, said(l.items[i], tr), { move a => send(move a) }) }
+                }
+            }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel).with(.Key).with(.Text)) { move e =>
+        match e.kind {
+            .Down { button, clicks } => {
+                let i = l.entry_at(if tr.rtl { l.w - e.x } else { e.x }, e.y)
+                if !l.grid && e.y < HEAD { .Pass }
+                else if button is .Right { .Send(send(.Menu { i, x: e.rect.x + e.x, y: e.rect.y + e.y })) }
+                else if !(button is .Left) { .Pass }
+                else if i is .Some(n) { .Send(send(.Press { i: n, clicks, toggle: e.mods.cmd, range: e.mods.shift })) } else { .Send(send(.Beside)) }
+            }
+            .Wheel { dy, precise, .. } => .Send(send(.Wheel { dy, precise }))
+            .Key { key, .. } => if takes(key, e.mods) { .Send(send(.Key { key, mods: e.mods })) } else { .Pass }
+            .Text { text } => .Send(send(.Letters(text)))
+            _ => .Pass
+        }
+    }
+}
+
+/// Tells screen readers about the entry just drawn.
+fn item<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, name: str, send: |move Act| -> Msg) {
+    v.describe_label(name)
+    v.describe(if l.items[i].picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    // Only the entry under the cursor takes the keyboard, so Tab leaves the list with one press.
+    if i != l.cursor { return }
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
+        match e.kind {
+            .Key { key, .. } => if takes(key, e.mods) { .Send(send(.Key { key, mods: e.mods })) } else { .Pass }
+            .Text { text } => .Send(send(.Letters(text)))
+            _ => .Pass
+        }
+    }
+}
+
+fn heading<Msg>(mut v: ui.View<Msg>, key: str, label: str, l: Listing, by: Sort, w: ui.Sizing, look: kit.Palette, move msg: Msg) {
+    let t = look.colors()
+    let on = l.sort == by
+    let st = v.style(ui.Style { bg: .Some(t.bg), color: .Some(if on { t.text } else { t.muted }), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Left), pad: ui.Insets.xy(12.0, 6.0) })
+    v.button_box(key, if on { "$label ${if l.down { "▾" } else { "▴" }}" } else { label.clone() }, w, .Fill, st, move msg)
+    v.describe_label(label)
+}
+
+/// What a row says to a screen reader.
+fn said(e: Entry, tr: i18n.Catalog) -> str { if e.dir { "${e.name}, ${tr.t("files.folder")}" } else { "${e.name}, ${tr.size(e.size)}" } }
+
+fn back(e: Entry, look: kit.Palette) -> ui.Style {
+    let t = look.colors()
+    let bg = if e.picked { ui.Color.over_srgb(t.bg, look.accent, 0.35) } else { t.bg }
+    ui.Style { bg: .Some(bg), hover_bg: .Some(if e.picked { ui.Color.over_srgb(t.bg, look.accent, 0.42) } else { ui.Color.over_srgb(t.bg, t.text, 0.06) }), radius: 6.0, color: .Some(t.text) }
+}
+
+fn line<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, tr: i18n.Catalog, look: kit.Palette, wide: bool) {
+    let e = l.items[i]
+    let t = look.colors()
+    v.stack_ix(i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+        let own = v.style(back(e, look))
+        v.col("entry", ui.Box { style: own, h: .Fill }) { mut v => v.spacer("fill", .Fill, .Fill) }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 } })
+        v.row("over", ui.Box { style: pad, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            v.decorative()
+            kit.icon(mut v, "icon", shell.symbol_for(e.kind), 18.0, if e.dir { look.accent_text() } else { t.muted })
+            v.text_box("name", e.name, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+            let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+            v.text_box("size", if e.dir { "" } else { tr.size(e.size) }, .Fixed { pt: 80.0 }, .Fixed { pt: 20.0 }, small)
+            if wide { v.text_box("time", e.when, .Fixed { pt: 108.0 }, .Fixed { pt: 20.0 }, small) }
+        }
+    }
+}
+
+fn cell<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, look: kit.Palette, pics: shell.Pictures) {
+    let e = l.items[i]
+    let t = look.colors()
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: CELL_W }, h: .Fill }) { mut v =>
+        let own = v.style(back(e, look))
+        v.col("entry", ui.Box { style: own, h: .Fill }) { mut v => v.spacer("fill", .Fill, .Fill) }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 6.0, right: 6.0, top: 8.0, bottom: 4.0 } })
+        v.col("over", ui.Box { style: pad, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.decorative()
+            if !pics.draw(mut v, "picture", e.path, 96.0, 68.0) {
+                let mid = v.style(ui.Style { pad: ui.Insets.xy(22.0, 8.0) })
+                v.col("holder", ui.Box { style: mid, w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 68.0 } }) { mut v => kit.icon(mut v, "icon", shell.symbol_for(e.kind), 52.0, if e.dir { look.accent_text() } else { t.muted }) }
+            }
+            v.text_box("name", e.name, .Fill, .Fixed { pt: 34.0 }, v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center) }))
+        }
+    }
+}
+
+test "keys move through a grid and scroll it" {
+    let l = Listing { grid: true }
+    for i in 0u64..50u64 { l.items.push(Entry { path: "/$i", name: "$i" }) }
+    l.resize(8.0 + CELL_W * 4.0, CELL_H * 2.0)
+    let none = ui.Mods {}
+    let _ = l.act(.Key { key: .Down, mods: none }, false, 0); assert l.cursor == 0 && l.count() == 1
+    let _ = l.act(.Key { key: .Down, mods: none }, false, 0); assert l.cursor == 4
+    let _ = l.act(.Key { key: .Left, mods: none }, true, 0); assert l.cursor == 5
+    let _ = l.act(.Key { key: .End, mods: none }, false, 0); assert l.cursor == 49 && l.scroll > 0.0
+    let (_, end) = l.in_view(); assert end == 50
+    let _ = l.act(.Letters("1"), false, 5000000000); assert l.cursor == 1
+    let _ = l.act(.Letters("7"), false, 5100000000); assert l.cursor == 17
+    assert l.act(.Key { key: .Enter, mods: none }, false, 0) is .Open(17)
+    l.scroll = CELL_H; assert l.entry_at(CELL_W * 1.5, 10.0) is .Some(5) && l.entry_at(CELL_W * 4.0 + 3.0, 10.0) is .None && l.entry_at(3.0, CELL_H * 11.5) is .Some(48) && l.entry_at(CELL_W * 2.5, CELL_H * 11.5) is .None
+    let _ = l.act(.Key { key: .Home, mods: ui.Mods { shift: true } }, false, 0); assert l.count() == 18
+}

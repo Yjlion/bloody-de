@@ -1,0 +1,36 @@
+/// The places people keep files in: their own folders, and drives.
+namespace folder
+
+pub struct Place { pub name: str, pub icon: str, pub path: str }
+
+fn unescape_mount(s: str) -> str { s.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\") }
+
+/// Drives and network folders the user mounted, from the text of `/proc/self/mounts`.
+fn drives(mounts: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in mounts.split("\n") {
+        let parts: Vec<str> = []
+        for w in line.split(" ") { parts.push(w.clone()) }
+        if parts.len() < 3 { continue }
+        let at = unescape_mount(parts[1])
+        if at.starts_with("/media/") || at.starts_with("/run/media/") || at.starts_with("/mnt/") || at == "/mnt" { out.push(at) }
+    }
+    out
+}
+
+pub fn places(tr: i18n.Catalog) -> Vec<Place> needs { std.sys.Env, std.sys.Fs } {
+    let home = xdg.home()
+    let out: Vec<Place> = [Place { name: tr.t("files.home"), icon: "home", path: home.clone() }]
+    for (f, path) in xdg.user_dirs() {
+        let icon = match f { .Desktop => "desktop", .Download => "download", .Documents => "file-text", .Music => "music", .Pictures => "picture", .Videos => "video", _ => continue }
+        if path != home && shell.is_dir(path) { out.push(Place { name: xdg.base(path), icon: icon.clone(), path: path.clone() }) }
+    }
+    out.push(Place { name: tr.t("files.computer"), icon: "drive", path: "/" })
+    for d in drives(std.sys.Fs.read_text("/proc/self/mounts") catch { _ => "" }) { out.push(Place { name: xdg.base(d), icon: "drive", path: d.clone() }) }
+    out
+}
+
+test "drives come from the mount table" {
+    let d = drives("/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /media/ana/My\\040Stick vfat rw 0 0\nproc /proc proc rw 0 0\n")
+    assert d.len() == 1 && d[0] == "/media/ana/My Stick"
+}

@@ -1,0 +1,29 @@
+/// For text areas that draw their own lines: tells screen readers and input methods what is edited.
+namespace ui
+
+/// Text shown for editing by node `node`. `at` is the caret in points inside that node; the
+/// selection is in UTF-16 units of the text given to screen readers.
+@derive(Copy)
+pub struct EditSurface { pub node: u32, pub at: ui.Rect, pub lo: u32, pub hi: u32 }
+
+/// Marks the box that was just closed as a text area. `text` is what a screen reader reads: the
+/// whole text, or the part around the caret if it is long. `from` and `to` are byte offsets in it.
+/// The box takes its keys through `View.on_input`.
+pub fn View.edit_surface<Msg>(mut v: ui.View<Msg>, label: str, text: str, from: u64, to: u64, caret: ui.Rect) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let name_at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, label)
+    let value_at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, text)
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, multiline_field: true, field_label: .Some((name_at, label.len().to_u32()))
+        flags: 0u8, value_at, value_len: text.len().to_u32()
+    })
+    let bytes: [u8] = text
+    let a = if from < to { from } else { to }
+    let b = if from < to { to } else { from }
+    v.decl.edit = .Some(EditSurface { node, at: caret, lo: ui.edit_utf16(bytes, 0, a, a), hi: ui.edit_utf16(bytes, 0, b, b) })
+    v.memo_edit(node.to_u64())
+}

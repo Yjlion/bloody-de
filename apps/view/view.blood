@@ -25,6 +25,9 @@ enum Msg {
     Printed
     Trash
     Quiet
+    Open
+    Dialog(folder.PickAct)
+    Preview
 }
 
 struct State {
@@ -51,6 +54,23 @@ struct State {
     note: str = ""
     job: ipc.Child
     paper: str = ""
+    dialog: Option<folder.Picker> = .None
+    w: f32 = 960.0
+    h: f32 = 680.0
+}
+
+fn dialog_id() -> ui.Id { ui.Id.root().child("root").child("dialog") }
+
+/// Fits the dialog into the window and brings what it shows up to date.
+fn State.tidy(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if std.mem.replace(mut s.dialog, .None) is .Some(d) {
+        let p = move d
+        p.resize(s.w, s.h)
+        p.list.prepare(s.ctx.tr, shell.local_now().date)
+        if p.wants is .Some(id) { cmds.focus(id) }
+        p.wants = .None
+        s.dialog = .Some(move p)
+    }
 }
 
 /// The longest side kept in memory. Larger pictures are reduced, which only shows when zooming far in.
@@ -137,9 +157,26 @@ fn State.print(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.s
 }
 
 fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dialog = s.dialog is .Some(_)
+    if dialog && !(m is .Settings | .Window(_) | .Tick | .Printed | .Quiet | .Dialog(_) | .Preview) { return }
     match m {
+        .Open => {
+            s.playing = false
+            let dir = if s.at < s.files.len() { xdg.parent(s.files[s.at]).clone() } else { xdg.user_dir(.Pictures) ?? xdg.home() }
+            let p = folder.Picker.new(.OpenMany, dir, dialog_id(), s.ctx.tr, "", [folder.Filter { name: "", kinds: ["image/*"] }], true)
+            s.dialog = .Some(move p)
+        }
+        .Dialog(a) => if std.mem.replace(mut s.dialog, .None) is .Some(d) {
+            let p = move d
+            match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) { .Waiting => s.dialog = .Some(move p), .Cancelled => (), .Files(all) => s.open(all) }
+        }
+        .Preview => if std.mem.replace(mut s.dialog, .None) is .Some(d) {
+            let p = move d
+            if p.list.next_picture() is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } }
+            s.dialog = .Some(move p)
+        }
         .Settings => { let _ = s.ctx.refresh() }
-        .Window(info) => { if info.scale > 0.0 { s.dpi = info.scale } }
+        .Window(info) => { s.w = info.w; s.h = info.h; if info.scale > 0.0 { s.dpi = info.scale } }
         .Step(by) => { s.playing = false; s.step(by) }
         .First => { s.playing = false; s.at = 0; s.load() }
         .Last => { s.playing = false; if s.files.len() > 0 { s.at = s.files.len() - 1; s.load() } }
@@ -194,6 +231,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         }
         .Quiet => if s.shown() && s.paper == "" { s.note = "" }
     }
+    s.tidy(mut cmds)
 }
 
 /// `3 of 12 · 4000 × 3000 · 2.4 MB`
@@ -216,6 +254,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let h = std.num.max<f32>(v.height() - (if s.full { 0.0 } else { BAR }), 10.0)
     let forward: i64 = if s.ctx.tr.rtl { -1 } else { 1 }
+    if s.dialog is .Some(p) {
+        s.ctx.root(mut v, 0.0) { mut v => p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) }) }
+        return
+    }
     s.ctx.root(mut v, 0.0) { mut v =>
         let f = s.frame(w, h)
         v.stack("all", ui.Box { h: .Fill }) { mut v =>
@@ -244,6 +286,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'r' }, ctrl, .Turn(6))
         v.key(.Char { ch: 'l' }, ctrl, .Turn(8))
         v.key(.Char { ch: 'p' }, ctrl, .Print)
+        v.key(.Char { ch: 'o' }, ctrl, .Open)
         v.key(.F { n: 5 }, none, .Show)
         v.key(.F { n: 11 }, none, .Full)
         v.key(.Escape, none, .Leave)
@@ -292,6 +335,7 @@ fn bar_row(mut v: ui.View<Msg>, s: State, z: f32, w: f32) {
     let t = s.ctx.look.colors()
     let st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.xy(8.0, 8.0) })
     v.row("bar", ui.Box { style: st, gap: 2.0, align: .Center, h: .Fixed { pt: BAR } }) { mut v =>
+        tool(mut v, s, "open", "folder", .Open)
         tool(mut v, s, "previous", "chevron-left", .Step(-1))
         tool(mut v, s, "next", "chevron-right", .Step(1))
         let room = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
@@ -351,6 +395,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
             sh.on_change { info => Msg.Window(info) }
             sh.fd(s.ctx.fd(), .Settings)
             if s.job.fd >= 0 { sh.fd(s.job.fd, .Printed) }
+            if s.dialog is .Some(p) && p.list.grid { sh.every("previews", std.time.millis(30), .Preview) }
             if s.playing { sh.every("slides", std.time.millis(4000), .Tick) }
         },
         { _id, s, mut v => draw(s, mut v) },

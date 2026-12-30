@@ -1,0 +1,330 @@
+/// The dialog for opening files, saving one, or choosing a folder. A program shows it in place of its own window content.
+namespace folder
+
+@derive(Copy, Eq)
+pub enum Mode { Open, OpenMany, Save, Folder }
+
+pub struct Filter { pub name: str, pub globs: Vec<str> = [], pub kinds: Vec<str> = [] }
+
+pub enum PickAct {
+    List(Act)
+    Go(str)
+    Up
+    Name(str)
+    Filters
+    Filter(u64)
+    Hidden
+    Grid
+    NewFolder
+    FolderName(str)
+    Create
+    Accept
+    Replace
+    Back
+}
+
+/// How the dialog ended, if it did.
+pub enum Picked { Waiting, Files(Vec<str>), Cancelled }
+
+pub struct Picker {
+    pub mode: Mode
+    pub list: Listing
+    pub filters: Vec<Filter> = []
+    pub filter: u64 = 0
+    /// The name typed for saving.
+    pub name: str = ""
+    /// Used instead of the usual title and button text, when a program asks for its own.
+    pub title: str = ""
+    pub accept: str = ""
+    /// The part of the window that should get the keyboard next.
+    pub wants: Option<ui.Id> = .None
+    priv places: Vec<Place> = []
+    priv types: xdg.Types
+    priv at: ui.Id
+    priv choosing: bool = false
+    priv making: Option<str> = .None
+    priv replacing: bool = false
+    priv note: str = ""
+    priv home: str = ""
+    priv w: f32 = 800.0
+}
+
+const SIDE: f32 = 190.0
+const TOP: f32 = 56.0
+const FOOT: f32 = 60.0
+
+/// Opens the dialog in `dir`. `at` is the node it will be drawn in.
+pub fn Picker.new(mode: Mode, dir: str, at: ui.Id, tr: i18n.Catalog, name: str = "", filters: Vec<Filter> = [], grid: bool = false) -> Picker needs { std.sys.Env, std.sys.Fs } {
+    let list = Listing { many: mode == .OpenMany, dirs_only: mode == .Folder, grid }
+    let p = Picker { mode, list, name: name.clone(), filters: filters.clone(), places: places(tr), types: xdg.load_types(), at, home: xdg.home() }
+    p.use_filter()
+    let there = if dir != "" && shell.is_dir(dir) { dir.clone() } else { xdg.user_dir(.Documents) ?? xdg.home() }
+    p.go(if shell.is_dir(there) { there } else { xdg.home() })
+    p.wants = .Some(if mode == .Save { at.child("foot").child("name") } else { p.row_id() })
+    p
+}
+
+fn Picker.row_id(p: Picker) -> ui.Id { p.list.id_of(p.at.child("middle").child("list"), p.list.cursor) }
+
+fn Picker.use_filter(mut p: Picker) {
+    if p.filter >= p.filters.len() { return }
+    p.list.globs = p.filters[p.filter].globs.clone()
+    p.list.kinds = p.filters[p.filter].kinds.clone()
+}
+
+fn Picker.go(mut p: Picker, dir: str) needs { std.sys.Fs } {
+    let from = p.list.dir.clone()
+    p.list.read(dir, p.types)
+    p.note = ""
+    // Going up leaves the folder one came from under the cursor.
+    if xdg.parent(from) == dir { p.list.pick_name(xdg.base(from)) }
+    p.wants = .Some(p.row_id())
+}
+
+/// Gives the dialog the size of the window. Call it before drawing.
+pub fn Picker.resize(mut p: Picker, w: f32, h: f32) {
+    p.w = w
+    let extra: f32 = if p.making is .Some(_) || p.replacing || p.note != "" { FOOT } else { 0.0 }
+    p.list.resize(w - (if w > 640.0 { SIDE } else { 0.0 }), std.num.max<f32>(h - TOP - FOOT - extra, 60.0))
+}
+
+fn usable(name: str) -> bool { name != "" && name != "." && name != ".." && !name.contains("/") && name.len() < 256 }
+
+/// Where the typed name leads: a name in this folder, or a whole path.
+fn Picker.target(p: Picker) -> str needs { std.sys.Env } {
+    let n = p.name.trim()
+    if n.starts_with("/") { return n.clone() }
+    if n.starts_with("~/") { return "${xdg.home()}${n[1..]}" }
+    join(p.list.dir, n)
+}
+
+pub fn Picker.act(mut p: Picker, move what: PickAct, tr: i18n.Catalog, now_ns: i64) -> Picked needs { std.sys.Env, std.sys.Fs } {
+    match what {
+        .List(a) => match p.list.act(move a, tr.rtl, now_ns) {
+            .Open(i) => {
+                let dir = p.list.items[i].dir
+                if dir { let to = p.list.items[i].path.clone(); p.go(to); return .Waiting }
+                if p.mode == .Save { p.name = p.list.items[i].name.clone(); return p.done(tr) }
+                if p.mode == .OpenMany && p.list.items[i].picked { return p.done(tr) }
+                return .Files([p.list.items[i].path.clone()])
+            }
+            .Picked => {
+                let i = p.list.cursor
+                if p.mode == .Save && i < p.list.items.len() && p.list.items[i].picked && !p.list.items[i].dir { p.name = p.list.items[i].name.clone() }
+                p.wants = .Some(p.row_id())
+            }
+            .Up => p.go(xdg.parent(p.list.dir).clone())
+            .Menu { .. } | .Nothing => {
+                // Scrolling the entry with the keyboard out of view would lose the keyboard.
+                let (from, to) = p.list.in_view()
+                if p.list.cursor < from || p.list.cursor >= to { p.wants = .Some(p.at.child("middle").child("list")) }
+            }
+        }
+        .Go(dir) => p.go(dir)
+        .Up => p.go(xdg.parent(p.list.dir).clone())
+        .Name(n) => { p.name = n; p.replacing = false; p.note = "" }
+        .Filters => p.choosing = !p.choosing
+        .Filter(i) => { p.choosing = false; p.filter = i; p.use_filter(); let d = p.list.dir.clone(); p.go(d) }
+        .Hidden => { p.list.hidden = !p.list.hidden; let d = p.list.dir.clone(); p.go(d) }
+        .Grid => { p.list.grid = !p.list.grid; p.list.reveal(); p.wants = .Some(p.row_id()) }
+        .NewFolder => { p.making = .Some(tr.t("files.new_folder")); p.note = ""; p.replacing = false; p.wants = .Some(p.at.child("ask").child("folder")) }
+        .FolderName(n) => p.making = .Some(n)
+        .Create => if p.making is .Some(n) {
+            let name = n.trim().clone()
+            if !usable(name) { p.note = tr.t("files.bad_name"); return .Waiting }
+            let path = join(p.list.dir, name)
+            std.sys.Fs.create_dir(path) catch { _ => { p.note = tr.t("files.not_made"); return .Waiting } }
+            p.making = .None
+            p.go(path)
+        }
+        .Accept => return p.done(tr)
+        .Replace => return .Files([p.target()])
+        .Back => {
+            if p.choosing { p.choosing = false }
+            else if p.making is .Some(_) { p.making = .None; p.note = ""; p.wants = .Some(p.row_id()) }
+            else if p.replacing { p.replacing = false; p.wants = .Some(p.at.child("foot").child("name")) }
+            else { return .Cancelled }
+        }
+    }
+    .Waiting
+}
+
+fn Picker.done(mut p: Picker, tr: i18n.Catalog) -> Picked needs { std.sys.Env, std.sys.Fs } {
+    let one: Option<str> = if p.list.count() == 1 && p.list.cursor < p.list.items.len() && p.list.items[p.list.cursor].picked && p.list.items[p.list.cursor].dir { .Some(p.list.items[p.list.cursor].path.clone()) } else { .None }
+    match p.mode {
+        .Folder => .Files([one ?? p.list.dir.clone()])
+        .Save => {
+            if p.name.trim() == "" { return .Waiting }
+            let to = p.target()
+            if shell.is_dir(to) { p.name = ""; p.go(to); return .Waiting }
+            if !usable(xdg.base(to)) || !shell.is_dir(xdg.parent(to)) { p.note = tr.t("files.bad_name"); return .Waiting }
+            if xdg.exists(to) { p.replacing = true; p.note = ""; p.making = .None; p.wants = .Some(p.at.child("ask").child("keep")); return .Waiting }
+            .Files([to])
+        }
+        .Open | .OpenMany => {
+            if one is .Some(dir) { p.go(dir); return .Waiting }
+            let out: Vec<str> = []
+            for e in p.list.items { if e.picked && !e.dir { out.push(e.path.clone()) } }
+            if out.len() == 0 { .Waiting } else { .Files(out) }
+        }
+    }
+}
+
+fn heading_text(p: Picker, tr: i18n.Catalog) -> str {
+    if p.title != "" { return p.title.clone() }
+    tr.t(match p.mode { .Open => "files.open_title", .OpenMany => "files.open_many_title", .Save => "files.save_title", .Folder => "files.folder_title" })
+}
+
+/// The folders above `dir`, each with the name to show, as many of the last ones as fit `most`.
+pub fn crumbs(dir: str, home: str, home_name: str, most: u64) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    let at = dir.clone()
+    loop {
+        if at == home { all.push((home_name.clone(), at.clone())); break }
+        if at == "/" { all.push(("/", "/")); break }
+        all.push((xdg.base(at).clone(), at.clone()))
+        let up = xdg.parent(at).clone()
+        if up == at { break }
+        at = up
+    }
+    let out: Vec<(str, str)> = []
+    for k in 0..std.num.min<u64>(all.len(), most) {
+        let (n, d) = all[std.num.min<u64>(all.len(), most) - 1 - k]
+        out.push((n.clone(), d.clone()))
+    }
+    out
+}
+
+/// The row of folders leading to this one.
+pub fn draw_crumbs<Msg>(mut v: ui.View<Msg>, key: str, dir: str, tr: i18n.Catalog, look: kit.Palette, home: str, most: u64, go: |str| -> Msg) {
+    let t = look.colors()
+    v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, gap: 0.0, align: .Center }) { mut v =>
+        let all = crumbs(dir, home, tr.t("files.home"), most)
+        for i in 0..all.len() {
+            let (name, path) = all[i]
+            let last = i + 1 == all.len()
+            let font = ui.Font.sized(14.0, if last { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+            let w = std.num.min<f32>(v.measure_text(name, font) + 18.0, 200.0)
+            let st = v.style(ui.Style { bg: .Some(t.bg), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.07)), color: .Some(if last { t.text } else { t.muted }), font, radius: 6.0, pad: ui.Insets.xy(8.0, 6.0) })
+            v.row_ix(i, ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                if i > 0 { kit.icon(mut v, "mark", "chevron-right", 12.0, t.muted) }
+                v.button_box("folder", name, .Fixed { pt: w }, .Fill, st, go(path))
+            }
+        }
+    }
+}
+
+/// The list of places at the side.
+pub fn draw_places<Msg>(mut v: ui.View<Msg>, key: str, all: [Place], here: str, width: f32, look: kit.Palette, go: |str| -> Msg) {
+    let t = look.colors()
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.035)
+    let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets.all(8.0), clip_children: true })
+    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..all.len() {
+            let p = all[i]
+            let on = p.path == here
+            let bg = if on { ui.Color.over_srgb(ground, look.accent, 0.28) } else { ground }
+            v.stack_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.06)), color: .Some(t.text), radius: 6.0, font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets { left: 38.0, right: 8.0, top: 7.0, bottom: 7.0 } })
+                v.button_box("go", p.name, .Fill, .Fill, face, go(p.path))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0) })
+                v.row("mark", ui.Box { style: pad, h: .Fill, align: .Center }) { mut v => v.decorative(); kit.icon(mut v, "icon", p.icon, 18.0, if on { look.accent_text() } else { t.muted }) }
+            }
+        }
+    }
+}
+
+pub fn Picker.draw<Msg>(p: Picker, mut v: ui.View<Msg>, key: str, tr: i18n.Catalog, look: kit.Palette, pics: shell.Pictures, send: |move PickAct| -> Msg) {
+    let t = look.colors()
+    let none = ui.Mods {}
+    v.col(key, ui.Box { h: .Fill }) { mut v =>
+        let bar = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
+        v.row("top", ui.Box { style: bar, h: .Fixed { pt: TOP }, gap: 6.0, align: .Center }) { mut v =>
+            kit.icon_button(mut v, "up", tr.t("files.up"), "up", .Md, .Ghost, look, send(.Up))
+            draw_crumbs(mut v, "crumbs", p.list.dir, tr, look, p.home, if p.w > 760.0 { 4 } else if p.w > 560.0 { 2 } else { 1 }, { d => send(.Go(d.clone())) })
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            if p.filters.len() > 1 {
+                let names: Vec<str> = []
+                for f in p.filters { names.push(f.name.clone()) }
+                v.col("kinds", ui.Box { w: .Fixed { pt: 170.0 }, h: .Fixed { pt: 34.0 } }) { mut v => kit.select(mut v, "which", tr.t("files.kinds"), names, .Some(p.filter), p.choosing, look, send(.Filters), { i => send(.Filter(i)) }) }
+            }
+            kit.icon_button(mut v, "hidden", tr.t(if p.list.hidden { "files.hide_hidden" } else { "files.show_hidden" }), if p.list.hidden { "eye" } else { "eye-off" }, .Md, .Ghost, look, send(.Hidden))
+            if p.list.grid { kit.icon_button(mut v, "list", tr.t("files.as_list"), "list", .Md, .Ghost, look, send(.Grid)) } else { kit.icon_button(mut v, "grid", tr.t("files.as_grid"), "grid", .Md, .Ghost, look, send(.Grid)) }
+            if p.mode == .Save || p.mode == .Folder { kit.icon_button(mut v, "new", tr.t("files.new_folder"), "folder-plus", .Md, .Ghost, look, send(.NewFolder)) }
+        }
+        v.row("middle", ui.Box { h: .Fill }) { mut v =>
+            if p.w > 640.0 { draw_places(mut v, "places", p.places, p.list.dir, SIDE, look, { d => send(.Go(d.clone())) }); v.describe_label(tr.t("files.places")) }
+            p.list.draw(mut v, "list", tr, look, pics, { move a => send(.List(move a)) })
+        }
+        let line = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 12.0) })
+        if p.making is .Some(name) {
+            v.row("ask", ui.Box { style: line, h: .Fixed { pt: FOOT }, gap: 8.0, align: .Center }) { mut v =>
+                kit.input(mut v, "folder", tr.t("files.folder_name"), name, look, { move x => send(.FolderName(x)) })
+                v.on_key(.Enter, none, send(.Create))
+                if p.note != "" { v.text("note", p.note, v.style(ui.Style { color: .Some(look.danger()) })); v.describe_live_polite() }
+                kit.button(mut v, "create", tr.t("files.create"), .{ kind: .Primary }, look, send(.Create))
+            }
+        } else if p.replacing {
+            v.row("ask", ui.Box { style: line, h: .Fixed { pt: FOOT }, gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("question", tr.f("files.exists", [("name", xdg.base(p.name))]), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+                v.describe_live_polite()
+                kit.button(mut v, "keep", tr.t("files.keep"), .{ kind: .Secondary }, look, send(.Back))
+                kit.button(mut v, "replace", tr.t("files.replace"), .{ kind: .Danger }, look, send(.Replace))
+            }
+        } else if p.note != "" {
+            v.row("ask", ui.Box { style: line, h: .Fixed { pt: FOOT }, align: .Center }) { mut v =>
+                v.text("note", p.note, v.style(ui.Style { color: .Some(look.danger()) }))
+                v.describe_live_polite()
+            }
+        }
+        let foot = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
+        v.row("foot", ui.Box { style: foot, h: .Fixed { pt: FOOT }, gap: 8.0, align: .Center }) { mut v =>
+            if p.mode == .Save {
+                kit.input(mut v, "name", tr.t("files.file_name"), p.name, look, { move x => send(.Name(x)) })
+                v.on_key(.Enter, none, send(.Accept))
+            } else {
+                v.text_box("title", heading_text(p, tr), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+            }
+            kit.button(mut v, "cancel", tr.t("files.cancel"), .{ kind: .Secondary }, look, send(.Back))
+            kit.button(mut v, "accept", if p.accept != "" { p.accept.clone() } else { tr.t(match p.mode { .Save => "files.save", .Folder => "files.choose", _ => "files.open" }) }, .{ kind: .Primary }, look, send(.Accept))
+        }
+        v.key(.Escape, none, send(.Back))
+        v.key(.Up, ui.Mods { opt: true }, send(.Up))
+        v.key(.Char { ch: 'h' }, ui.Mods { cmd: true }, send(.Hidden))
+    }
+}
+
+test "crumbs start at home" {
+    let c = crumbs("/home/ana/Photos/2026", "/home/ana", "Home", 4)
+    assert c.len() == 3 && c[0].0 == "Home" && c[0].1 == "/home/ana" && c[2].0 == "2026"
+    let d = crumbs("/usr/share/doc", "/home/ana", "Home", 2)
+    assert d.len() == 2 && d[0].0 == "share" && d[1].1 == "/usr/share/doc"
+    assert crumbs("/", "/h", "Home", 3)[0].1 == "/"
+}
+
+test "saving asks before replacing, and makes folders" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Fixed(env) } {
+        xdg.write_text("/h/Documents/old.txt", "x")?
+        let tr = i18n.load("/none", "en")
+        let at = ui.Id.root().child("p")
+        let p = Picker.new(.Save, "/h/Documents", at, tr, "new.txt")
+        assert p.list.items.len() == 1
+        assert p.act(.Accept, tr, 0) is .Files(f) && f[0] == "/h/Documents/new.txt"
+        let _ = p.act(.Name("old.txt"), tr, 0)
+        assert p.act(.Accept, tr, 0) is .Waiting && p.replacing
+        assert p.act(.Back, tr, 0) is .Waiting && !p.replacing
+        let _ = p.act(.Accept, tr, 0)
+        assert p.act(.Replace, tr, 0) is .Files(g) && g[0] == "/h/Documents/old.txt"
+        let _ = p.act(.NewFolder, tr, 0)
+        let _ = p.act(.FolderName("a/b"), tr, 0); let _ = p.act(.Create, tr, 0); assert p.note != ""
+        let _ = p.act(.FolderName("sub"), tr, 0); let _ = p.act(.Create, tr, 0)
+        assert p.list.dir == "/h/Documents/sub"
+        let _ = p.act(.Name("~/x.txt"), tr, 0)
+        assert p.act(.Accept, tr, 0) is .Files(k) && k[0] == "/h/x.txt"
+        let _ = p.act(.Up, tr, 0)
+        assert p.list.dir == "/h/Documents" && p.list.picked()[0] == "/h/Documents/sub"
+        assert p.act(.Back, tr, 0) is .Cancelled
+    }
+}

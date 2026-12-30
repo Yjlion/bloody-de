@@ -1,6 +1,6 @@
 diff -ruN a/app/runner.blood b/app/runner.blood
 --- a/app/runner.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/app/runner.blood	2026-12-30 14:18:15.685282432 -0500
++++ b/app/runner.blood	2026-12-30 15:15:12.271206479 -0500
 @@ -914,7 +914,11 @@
                  } else {
                      decl_spec.kind.surface_mode(start_hidden)
@@ -16,7 +16,7 @@ diff -ruN a/app/runner.blood b/app/runner.blood
                  } else {
 diff -ruN a/app/spec.blood b/app/spec.blood
 --- a/app/spec.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/app/spec.blood	2026-12-30 14:18:15.685282432 -0500
++++ b/app/spec.blood	2026-12-30 15:15:12.271206479 -0500
 @@ -112,6 +112,8 @@
      pub motion: ui.MotionPref = ui.MotionPref.Full
      pub screen_share_private: bool = false
@@ -26,9 +26,42 @@ diff -ruN a/app/spec.blood b/app/spec.blood
  }
  
  /// Value equality for `ui.tokens.Theme` (`Theme` does not currently derive `Eq`).
+diff -ruN a/edit_surface.blood b/edit_surface.blood
+--- a/edit_surface.blood	1969-12-31 19:00:00.000000000 -0500
++++ b/edit_surface.blood	2026-12-30 15:15:12.275206636 -0500
+@@ -0,0 +1,29 @@
++/// For text areas that draw their own lines: tells screen readers and input methods what is edited.
++namespace ui
++
++/// Text shown for editing by node `node`. `at` is the caret in points inside that node; the
++/// selection is in UTF-16 units of the text given to screen readers.
++@derive(Copy)
++pub struct EditSurface { pub node: u32, pub at: ui.Rect, pub lo: u32, pub hi: u32 }
++
++/// Marks the box that was just closed as a text area. `text` is what a screen reader reads: the
++/// whole text, or the part around the caret if it is long. `from` and `to` are byte offsets in it.
++/// The box takes its keys through `View.on_input`.
++pub fn View.edit_surface<Msg>(mut v: ui.View<Msg>, label: str, text: str, from: u64, to: u64, caret: ui.Rect) {
++    let .Some(node) = last_scoped_node(v) else { return }
++    v.memo.recording = .None
++    v.memo_poisoned = true
++    let name_at = v.decl.bytes.len().to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, label)
++    let value_at = v.decl.bytes.len().to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, text)
++    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
++        node, multiline_field: true, field_label: .Some((name_at, label.len().to_u32()))
++        flags: 0u8, value_at, value_len: text.len().to_u32()
++    })
++    let bytes: [u8] = text
++    let a = if from < to { from } else { to }
++    let b = if from < to { to } else { from }
++    v.decl.edit = .Some(EditSurface { node, at: caret, lo: ui.edit_utf16(bytes, 0, a, a), hi: ui.edit_utf16(bytes, 0, b, b) })
++    v.memo_edit(node.to_u64())
++}
 diff -ruN a/host/abi.blood b/host/abi.blood
 --- a/host/abi.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/host/abi.blood	2026-12-30 14:18:15.685282432 -0500
++++ b/host/abi.blood	2026-12-30 15:15:12.271206479 -0500
 @@ -493,6 +493,7 @@
      /// `HostEvent.t_ns` (`0` when no native host clock is linked or while a scripted `--headless-render` shell is open).
      fn now_ns() -> u64 = "blood_ui_now_ns"
@@ -39,7 +72,7 @@ diff -ruN a/host/abi.blood b/host/abi.blood
      /// main thread returns `ui.engine.CLOSE_WRONG_THREAD` (`UI_CLOSE_WRONG_THREAD`, `1`) without
 diff -ruN a/linux/a11y_linux.c b/linux/a11y_linux.c
 --- a/linux/a11y_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/a11y_linux.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/a11y_linux.c	2026-12-30 15:15:12.271206479 -0500
 @@ -1,8 +1,8 @@
 -// Optional AT-SPI D-Bus accessibility adapter for Linux (pkg/ui/linux/a11y_linux.c).
 -// Active only when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1);
@@ -54,7 +87,7 @@ diff -ruN a/linux/a11y_linux.c b/linux/a11y_linux.c
  #include "ui_linux.h"
  #include <errno.h>
  
-@@ -10,259 +10,1095 @@
+@@ -10,259 +10,1096 @@
  UI_LINUX_DEP_LIB("dbus-1");
  #include <dbus/dbus.h>
  #include "../ui_ime.h"
@@ -223,7 +256,8 @@ diff -ruN a/linux/a11y_linux.c b/linux/a11y_linux.c
 +        case UI_A11Y_ROLE_DIALOG:       return 16u;
 +        case UI_A11Y_ROLE_RADIO_BUTTON: return 44u;
 +        case UI_A11Y_ROLE_IMAGE:        return 27u;
-+        default:                        return 39u;
++        // A group that can be selected is an entry of a grid.
++        default:                        return (e->n.flags & UI_A11Y_FLAG_SELECTABLE) ? 32u : 39u;
 +    }
 +}
 +
@@ -1393,7 +1427,7 @@ diff -ruN a/linux/hb_linux.h b/linux/hb_linux.h
 -#endif
 diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 --- a/linux/runs_linux.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/runs_linux.h	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/runs_linux.h	2026-12-30 15:15:12.271206479 -0500
 @@ -0,0 +1,183 @@
 +// Multilingual shaping shared by drawing (text_linux.c) and measuring (wgpu_linux.c): splits a line
 +// into runs of one direction, script and font, picks fallback fonts per character, and shapes the
@@ -1580,7 +1614,7 @@ diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 +#endif
 diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
 --- a/linux/shell_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/shell_linux.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/shell_linux.c	2026-12-30 15:15:12.267206322 -0500
 @@ -16,7 +16,7 @@
  UI_LINUX_DEP_LIB("xcb-randr");
  #endif
@@ -1663,9 +1697,29 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
  #if UI_LINUX_HAS_TEXT_INPUT
      UiImeCursor next = cursor[0];
      if (next.active == 0u) {
+@@ -3080,11 +3094,17 @@
+ }
+ #endif
+ 
+-// Linux has no native caret map: pkg/ui/field_offsets.blood lays the line out in Blood
+-// over blood_ui_measure_text when this returns 0.
++// A line without right-to-left text is shaped once here. pkg/ui/field_offsets.blood lays out the
++// others in Blood over blood_ui_measure_text, when this returns 0.
+ uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size,
+                                 uint64_t face, const uint64_t *bytes, uint64_t count,
+                                 float *out, uint64_t cap) {
++#if UI_LINUX_HAS_TEXT
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu || face > (uint64_t)UINT32_MAX || !bytes || !out || cap < count) return 0uLL;
++    return ui_text_stops(ui_gpu_text(s->gpu), effective_scale(s), text, len, size, (uint32_t)(face & 255u), bytes, count, out) ? count : 0uLL;
++#else
+     (void)host; (void)text; (void)len; (void)size; (void)face; (void)bytes; (void)count; (void)out; (void)cap;
+     return 0uLL;
++#endif
+ }
 diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
 --- a/linux/shell_linux.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/shell_linux.h	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/shell_linux.h	2026-12-30 15:15:12.267206322 -0500
 @@ -42,7 +42,7 @@
  #include <xkbcommon/xkbcommon-keysyms.h>
  
@@ -1685,7 +1739,7 @@ diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
      bool          is_overlay;
 diff -ruN a/linux/text_linux.c b/linux/text_linux.c
 --- a/linux/text_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/text_linux.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/text_linux.c	2026-12-30 15:15:12.267206322 -0500
 @@ -23,7 +23,9 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -2121,7 +2175,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
              continue;
 diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/third_party/ext-session-lock-v1-client-protocol.h
 --- a/linux/third_party/ext-session-lock-v1-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-30 15:15:12.267206322 -0500
 @@ -0,0 +1,684 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2809,7 +2863,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/thir
 +#endif
 diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party/ext-session-lock-v1-protocol.c
 --- a/linux/third_party/ext-session-lock-v1-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-30 15:15:12.267206322 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2910,7 +2964,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party
 +
 diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/third_party/text-input-unstable-v3-client-protocol.h
 --- a/linux/third_party/text-input-unstable-v3-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-30 15:15:12.267206322 -0500
 @@ -0,0 +1,838 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3752,7 +3806,7 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/t
 +#endif
 diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_party/text-input-unstable-v3-protocol.c
 --- a/linux/third_party/text-input-unstable-v3-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-30 15:15:12.267206322 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3853,7 +3907,7 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_pa
 +
 diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
 --- a/linux/ui_linux.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/ui_linux.h	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/ui_linux.h	2026-12-30 15:15:12.267206322 -0500
 @@ -157,7 +157,7 @@
  
  // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
@@ -3876,9 +3930,19 @@ diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
  
  // Text (text_linux.c, for wgpu_linux.c): an R8 2048x2048 glyph atlas in 4 subpixel bins, rasterized
  // by FreeType from the faces Fontconfig finds, shaped by HarfBuzz.
+@@ -203,6 +209,9 @@
+ bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
+ const uint8_t *ui_text_atlas(const UiText *t);
+ float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
++// The x in points of each of 'count' rising byte offsets in a line; false if the line has
++// right-to-left text or cannot be shaped.
++bool           ui_text_stops(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint64_t *bytes, uint64_t count, float *out);
+ // out[0..4] = ascent, descent (positive), leading, cap height in points.
+ bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
+ 
 diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
 --- a/linux/wayland_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wayland_linux.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/wayland_linux.c	2026-12-30 15:15:12.267206322 -0500
 @@ -14,6 +14,9 @@
  // The host and its standalone smoke driver both build this backend via shell_linux.c.
  #include "protocols/wlr-layer-shell-unstable-v1-protocol.c"
@@ -4210,7 +4274,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
          float cw_in = (isfinite(next.w) && next.w > 0.0f) ? next.w : 1.0f;
 diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
 --- a/linux/wayland_stubs.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wayland_stubs.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/wayland_stubs.c	2026-12-30 15:15:12.267206322 -0500
 @@ -13,4 +13,6 @@
      (void)handle;
      return 0;
@@ -4220,7 +4284,7 @@ diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
  #endif
 diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
 --- a/linux/wgpu_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wgpu_linux.c	2026-12-30 14:18:15.681282275 -0500
++++ b/linux/wgpu_linux.c	2026-12-30 15:15:12.267206322 -0500
 @@ -2243,7 +2243,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
@@ -4249,7 +4313,7 @@ diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
      if (!g_measure.sys_faces[0].set) {
          g_measure.failed = true;
          return false;
-@@ -2497,6 +2492,39 @@
+@@ -2497,6 +2492,101 @@
  }
  #endif
  
@@ -4286,10 +4350,72 @@ diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
 +    mx->w_px += (double)adv;
 +}
 +
++typedef struct { MeasureCtx m; float *adv; uint32_t last; bool back; } StopsCtx;
++
++static bool ui_stops_font_at(void *ctx, int slot, UiRunFont *out) { return ui_measure_font_at(&((StopsCtx *)ctx)->m, slot, out); }
++
++static void ui_stops_glyph(void *ctx, int slot, uint32_t gid, uint32_t cluster, float adv, float dx, float dy) {
++    StopsCtx *sx = ctx;
++    double before = sx->m.w_px;
++    ui_measure_glyph(&sx->m, slot, gid, cluster, adv, dx, dy);
++    if (cluster < sx->last) sx->back = true;
++    sx->last = cluster;
++    if (cluster < sx->m.len) sx->adv[cluster] += (float)(sx->m.w_px - before);
++}
++
++bool ui_text_stops(
++    UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight,
++    const uint64_t *bytes, uint64_t count, float *out
++) {
++    if (!t || !text || text_len == 0 || text_len > 1048576u || !isfinite(size_pt) || !(size_pt > 0.0f)) return false;
++    float sc = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
++    uint16_t size_milli = ui_linux_size_milli(size_pt);
++    if (size_milli == 0u || ui_runs_base_rtl(text, (uint32_t)text_len)) return false;
++    uint32_t px_q4 = ui_linux_px_q4(size_milli, sc);
++    uint32_t face = weight < UI_FACE_SLOTS ? weight : 0u;
++    float *adv = calloc((size_t)text_len + 1u, sizeof(float));
++    if (!adv) return false;
++    pthread_mutex_lock(&g_measure_mu);
++    bool ok = ui_measure_ensure_init_locked();
++    const MeasureFaceFile *ff = NULL;
++    if (ok) {
++        const MeasureRegFace *reg = face >= UI_FACE_USER ? ui_measure_find_reg_locked(t, (uint8_t)face) : NULL;
++        ff = reg ? &reg->file : (face < UI_FACE_USER && g_measure.sys_faces[face].set ? &g_measure.sys_faces[face] : &g_measure.sys_faces[0]);
++    }
++    MeasureSizedFont *f = ok ? ui_measure_get_sized_locked(ff, px_q4) : NULL;
++    StopsCtx sx = { .m = { .f = f, .text = text, .len = (uint32_t)text_len, .px_q4 = px_q4 }, .adv = adv };
++    if (f) ui_runs_shape(g_measure.buf, text, (uint32_t)text_len, face < 4u ? face : 0u, &sx, ui_stops_font_at, ui_stops_glyph);
++    pthread_mutex_unlock(&g_measure_mu);
++    ok = f && !sx.back;
++    // A glyph for several characters, such as a ligature, is shared out evenly between their bytes.
++    double x = 0.0;
++    uint64_t at = 0;
++    for (uint64_t i = 0; ok && i < count; i++) {
++        uint64_t want = bytes[i];
++        if (want > text_len || (i > 0 && want <= bytes[i - 1])) { ok = false; break; }
++        while (at < want) {
++            uint64_t next = at + 1u;
++            while (next < text_len && adv[next] == 0.0f) next++;
++            if (next > want) break;
++            x += (double)adv[at];
++            at = next;
++        }
++        double part = 0.0;
++        if (at < want) {
++            uint64_t next = at + 1u;
++            while (next < text_len && adv[next] == 0.0f) next++;
++            part = (double)adv[at] * (double)(want - at) / (double)(next - at);
++        }
++        out[i] = (float)((x + part) / (double)sc);
++    }
++    free(adv);
++    return ok;
++}
++
  // Single-pass non-rasterizing HarfBuzz width measurement: never calls ui_text_shape or
  // ui_text_begin_frame, so it never writes to or wipes the live glyph atlas.
  float ui_text_measure(
-@@ -2562,47 +2590,14 @@
+@@ -2562,47 +2652,14 @@
          if (!ff) ff = &g_measure.sys_faces[0];
      }
  
@@ -4342,7 +4468,7 @@ diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
          ui_measure_width_store(
 diff -ruN a/package.blood b/package.blood
 --- a/package.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/package.blood	2026-12-30 14:18:15.681282275 -0500
++++ b/package.blood	2026-12-30 15:15:12.267206322 -0500
 @@ -6,17 +6,16 @@
      caps: []
      test_caps: [.Env, .Fs, .Process, .Stdio]
@@ -4375,7 +4501,7 @@ diff -ruN a/package.blood b/package.blood
              ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
 diff -ruN a/render_plan/package.blood b/render_plan/package.blood
 --- a/render_plan/package.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/render_plan/package.blood	2026-12-30 14:18:15.689282589 -0500
++++ b/render_plan/package.blood	2026-12-30 15:15:12.275206636 -0500
 @@ -2,5 +2,5 @@
  Package {
      name: "ui.render_plan"
@@ -4385,7 +4511,7 @@ diff -ruN a/render_plan/package.blood b/render_plan/package.blood
  }
 diff -ruN a/sem.blood b/sem.blood
 --- a/sem.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/sem.blood	2026-12-30 14:18:15.677282119 -0500
++++ b/sem.blood	2026-12-30 15:15:12.263206165 -0500
 @@ -8,3 +8,5 @@
  pub const DISABLED: u8 = 8u8
  pub const SELECTABLE: u8 = 16u8
@@ -4394,15 +4520,26 @@ diff -ruN a/sem.blood b/sem.blood
 +pub const SECRET: u8 = 64u8
 diff -ruN a/slab/field.blood b/slab/field.blood
 --- a/slab/field.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/slab/field.blood	2026-12-30 14:18:15.677282119 -0500
-@@ -465,9 +465,21 @@
++++ b/slab/field.blood	2026-12-30 15:15:12.263206165 -0500
+@@ -300,6 +300,10 @@
+     shown.ime_cursor = ui.ImeCursor.inactive()
+     let carried_scroll = shown.field_scroll
+     shown.field_scroll = .None
++    if decl.edit is .Some(e) && e.node.to_u64() < shown.presented.len() && e.node.to_u64() < decl.id.len() && eph.focus == decl.id[e.node.to_u64()] {
++        let at = shown.presented[e.node.to_u64()]
++        shown.ime_cursor = ui.ImeCursor.at(ui.Rect.new(at.x + e.at.x, at.y + e.at.y, e.at.w, e.at.h), e.lo, e.hi)
++    }
+     if fields.len == 0 { return }
+     let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
+     for f in fields {
+@@ -465,7 +469,19 @@
          let u16_lo = ui.edit_utf16(bytes, text_at.to_u64(), sel_lo.to_u64(), sel_lo.to_u64())
          let u16_hi = if sel_lo == sel_hi { u16_lo } else { ui.edit_utf16(bytes, text_at.to_u64(), sel_hi.to_u64(), sel_hi.to_u64()) }
          shown.ime_cursor = ui.ImeCursor.at(ui.Rect.new(at.x + cx, at.y + ime_oy, 1.5, ime_h), u16_lo, u16_hi)
 +        if field_is_secret(decl, f.node) { shown.ime_cursor.pad = 1u32 }
-     }
- }
- 
++    }
++}
++
 +/// Whether the field was described with `ui.SECRET`. Hosts read it from `ImeCursor.pad`.
 +@budget(max_heap_allocs: 0)
 +fn field_is_secret(decl: ui.engine.Decl, node: u32) -> bool {
@@ -4410,16 +4547,59 @@ diff -ruN a/slab/field.blood b/slab/field.blood
 +    while q < decl.marks.len() && decl.marks[q].node == node {
 +        if (decl.marks[q].flags & ui.SECRET) != 0u8 { return true }
 +        q += 1u64
-+    }
+     }
 +    false
-+}
-+
+ }
+ 
  @budget(max_heap_allocs: 0)
- fn field_text_span(decl: ui.engine.Decl, field: ui.Id) -> Option<(u32, u32)> {
-     let .Some(node) = decl.find(field) else { return .None }
+diff -ruN a/slab/slab.blood b/slab/slab.blood
+--- a/slab/slab.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/slab/slab.blood	2026-12-30 15:15:12.263206165 -0500
+@@ -242,6 +242,8 @@
+     live_boxes: Vec<ui.engine.LiveAt> = []
+     paints: Vec<ui.engine.PaintAt> = []
+     paint_texts: Vec<ui.engine.PaintTextAt> = []
++    /// A text area that draws its own lines, from `View.edit_surface`.
++    pub edit: Option<ui.EditSurface> = .None
+     styles: Vec<ui.Style>
+     /// Style deduplication index owned by `ui.engine`; private so external callers cannot swap it
+     /// out from under `styles` or construct a `Decl` literal outside `ui.engine`.
+@@ -439,6 +441,7 @@
+     d.live_boxes.clear()
+     d.paints.clear()
+     d.paint_texts.clear()
++    d.edit = .None
+     d.styles.clear()
+     d.palette.reset()
+     d.canvases.clear()
+diff -ruN a/step.blood b/step.blood
+--- a/step.blood	2026-12-30 10:42:05.000000000 -0500
++++ b/step.blood	2026-12-30 15:15:12.275206636 -0500
+@@ -1430,6 +1430,10 @@
+     h = mix_decl(h, d.tris.len() ^ (d.slides.len() << 32u64))
+     h = mix_decl(h, d.live_boxes.len() ^ (d.paints.len() << 32u64))
+     h = mix_decl(h, d.paint_texts.len())
++    if d.edit is .Some(e) {
++        h = mix_decl(h, e.lo.to_u64() | (e.hi.to_u64() << 32u64))
++        h = mix_decl(h, e.at.x.to_bits().to_u64() | (e.at.y.to_bits().to_u64() << 32u64))
++    }
+     h = mix_decl(h, d.images.len() ^ (d.icons.len() << 32u64))
+     if d.style.len() != n || d.justify.len() != n || d.snap.len() != n || d.pad.len() != n
+         || d.min_w.len() != n || d.max_w.len() != n || d.min_h.len() != n || d.max_h.len() != n {
+@@ -1843,7 +1847,9 @@
+     if w.authority.right(key.bits) is .Some(r) && r.enabled
+         && r.target.window == w.routing.window
+         && (r.target.action == ui.engine.Action.Press.to_u32()
+-            || r.target.action == ui.engine.Action.Field.to_u32()) {
++            || r.target.action == ui.engine.Action.Field.to_u32()
++            // A node that only takes input events can be focused in the frame that adds it, like a button.
++            || ui.engine.is_member_input_handler(w.members, r.target.owner)) {
+         w.pending_focus = .Some(r.target)
+         return true
+     }
 diff -ruN a/ui_host_abi.h b/ui_host_abi.h
 --- a/ui_host_abi.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/ui_host_abi.h	2026-12-30 14:18:15.677282119 -0500
++++ b/ui_host_abi.h	2026-12-30 15:15:12.263206165 -0500
 @@ -156,6 +156,7 @@
  #define UI_A11Y_FLAG_DISABLED 8u
  #define UI_A11Y_FLAG_SELECTABLE 16u
@@ -4430,7 +4610,7 @@ diff -ruN a/ui_host_abi.h b/ui_host_abi.h
  // EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
 diff -ruN a/wayland.blood b/wayland.blood
 --- a/wayland.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/wayland.blood	2026-12-30 14:18:15.677282119 -0500
++++ b/wayland.blood	2026-12-30 15:15:12.263206165 -0500
 @@ -3,7 +3,8 @@
  
  /// Stacking order, from wallpaper to the topmost overlay.

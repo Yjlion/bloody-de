@@ -1,0 +1,251 @@
+/// The entries of a folder, sorted, filtered and selected.
+namespace folder
+
+pub struct Entry {
+    pub path: str
+    pub name: str
+    pub kind: str = "application/octet-stream"
+    pub dir: bool = false
+    pub size: u64 = 0
+    pub modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    pub link: bool = false
+    pub picked: bool = false
+    /// The time of `modified`, worked out when it is first shown.
+    pub when: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Sort { Name, Size, Kind, Time }
+
+pub struct Listing {
+    pub dir: str = ""
+    pub items: Vec<Entry> = []
+    pub sort: Sort = .Name
+    pub down: bool = false
+    pub hidden: bool = false
+    pub grid: bool = false
+    /// Only folders and files whose name matches one of these, unless empty.
+    pub globs: Vec<str> = []
+    pub kinds: Vec<str> = []
+    /// Folders only.
+    pub dirs_only: bool = false
+    /// Several entries can be picked.
+    pub many: bool = true
+    /// The folder could not be read.
+    pub failed: bool = false
+    pub cursor: u64 = 0
+    priv base: u64 = 0
+    priv scroll: f32 = 0.0
+    pub w: f32 = 600.0
+    pub h: f32 = 400.0
+    priv tried: Map<str, bool> = Map.new()
+    priv typed: str = ""
+    priv typed_ns: i64 = 0
+}
+
+pub fn join(dir: str, name: str) -> str { if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" } }
+
+/// Compares names the way people count: `file 9` comes before `file 10`.
+pub fn compare_names(a: str, b: str) -> std.Ordering {
+    let x = a.lower()
+    let y = b.lower()
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        let c = x.byte(i)
+        let d = y.byte(j)
+        if digit(c) && digit(d) {
+            while i < x.len() && x.byte(i) == '0' { i += 1 }
+            while j < y.len() && y.byte(j) == '0' { j += 1 }
+            let m = i
+            let n = j
+            while m < x.len() && digit(x.byte(m)) { m += 1 }
+            while n < y.len() && digit(y.byte(n)) { n += 1 }
+            if m - i != n - j { return (m - i).cmp(n - j) }
+            let p = x[i..m].cmp(y[j..n])
+            if !(p is .Equal) { return p }
+            i = m
+            j = n
+            continue
+        }
+        if c != d { return c.cmp(d) }
+        i += 1
+        j += 1
+    }
+    let rest = (x.len() - i).cmp(y.len() - j)
+    if rest is .Equal { a.cmp(b) } else { rest }
+}
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Whether `name` fits a pattern with `*` and `?`, upper and lower case alike.
+pub fn fits(name: str, glob: str) -> bool {
+    let n = std.bytes.of_str(name.lower())
+    let g = std.bytes.of_str(glob.lower())
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: Option<u64> = .None
+    let mark: u64 = 0
+    while i < n.len() {
+        if j < g.len() && g[j] == '*' { star = .Some(j); mark = i; j += 1; continue }
+        if j < g.len() && (g[j] == '?' || g[j] == n[i]) { i += 1; j += 1; continue }
+        if star is .Some(s) { mark += 1; i = mark; j = s + 1; continue }
+        return false
+    }
+    while j < g.len() && g[j] == '*' { j += 1 }
+    j == g.len()
+}
+
+fn Listing.wants(l: Listing, e: Entry) -> bool {
+    if !l.hidden && (e.name.starts_with(".") || e.name.ends_with("~")) { return false }
+    if e.dir { return true }
+    if l.dirs_only { return false }
+    if l.globs.len() == 0 && l.kinds.len() == 0 { return true }
+    for g in l.globs { if fits(e.name, g) { return true } }
+    for k in l.kinds { if e.kind == k || (k.ends_with("/*") && e.kind.starts_with(k[0..k.len() - 1])) { return true } }
+    false
+}
+
+/// Reads one entry, following links.
+pub fn look_at(path: str, types: xdg.Types) -> Option<Entry> needs { std.sys.Fs } {
+    let own = std.sys.Fs.lstat(path) catch { _ => return .None }
+    let link = own.kind is .Symlink
+    // A link that leads nowhere is shown as itself.
+    let st = if link { std.sys.Fs.stat(std.sys.Fs.resolve(path) catch { _ => path.clone() }) catch { _ => own } } else { own }
+    let name = xdg.base(path)
+    let dir = st.kind is .Dir
+    .Some(Entry { path: path.clone(), kind: if dir { "inode/directory" } else { types.of(name) }, name, dir, size: if dir { 0 } else { st.len }, modified: st.modified, link })
+}
+
+/// Reads the folder again. What was picked stays picked.
+pub fn Listing.read(mut l: Listing, dir: str, types: xdg.Types) needs { std.sys.Fs } {
+    let same = dir == l.dir
+    let held: Vec<str> = []
+    let at = ""
+    if same {
+        for e in l.items { if e.picked { held.push(e.name.clone()) } }
+        if l.cursor < l.items.len() { at = l.items[l.cursor].name.clone() }
+    } else { l.scroll = 0.0 }
+    l.dir = dir.clone()
+    l.items.clear()
+    l.failed = false
+    let names = std.sys.Fs.list(dir) catch { _ => { l.failed = true; l.cursor = 0; return } }
+    for n in names {
+        if look_at(join(dir, n.name), types) is .Some(e) { if l.wants(e) { l.items.push(e) } }
+    }
+    l.arrange()
+    l.cursor = 0
+    for i in 0..l.items.len() {
+        if l.items[i].name == at { l.cursor = i }
+        for h in held { if h == l.items[i].name { l.items[i].picked = true } }
+    }
+    l.base = l.cursor
+    l.limit()
+}
+
+/// Shows these entries, from a search for instance.
+pub fn Listing.show(mut l: Listing, move items: Vec<Entry>) {
+    l.items = items
+    l.failed = false
+    l.cursor = 0; l.base = 0; l.scroll = 0.0
+    l.arrange()
+}
+
+/// Sorts: folders first, then by the chosen column.
+pub fn Listing.arrange(mut l: Listing) {
+    let by = l.sort
+    let down = l.down
+    l.items.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+        if a.dir != b.dir { return if a.dir { .Less } else { .Greater } }
+        let o: std.Ordering = match by { .Name => .Equal, .Size => a.size.cmp(b.size), .Kind => a.kind.cmp(b.kind), .Time => a.modified.ns.cmp(b.modified.ns) }
+        let n = if o is .Equal { compare_names(a.name, b.name) } else { o }
+        if !down { n } else { match n { .Less => .Greater, .Greater => .Less, _ => .Equal } }
+    })
+}
+
+/// Sorts by a column; the same one again turns the order round.
+pub fn Listing.sort_by_column(mut l: Listing, by: Sort) {
+    if l.sort == by { l.down = !l.down } else { l.sort = by; l.down = by == .Time || by == .Size }
+    let name = if l.cursor < l.items.len() { l.items[l.cursor].name.clone() } else { "" }
+    l.arrange()
+    for i in 0..l.items.len() { if l.items[i].name == name { l.cursor = i; l.base = i } }
+}
+
+/// The paths of the picked entries.
+pub fn Listing.picked(l: Listing) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in l.items { if e.picked { out.push(e.path.clone()) } }
+    out
+}
+
+pub fn Listing.count(l: Listing) -> u64 { let n: u64 = 0; for e in l.items { if e.picked { n += 1 } }; n }
+
+pub fn Listing.pick_none(mut l: Listing) { for i in 0..l.items.len() { l.items[i].picked = false } }
+pub fn Listing.pick_all(mut l: Listing) { if l.many { for i in 0..l.items.len() { l.items[i].picked = true } } }
+
+/// Picks an entry. `toggle` adds or takes away one, `range` picks from the last one up to it.
+pub fn Listing.pick(mut l: Listing, i: u64, toggle: bool = false, range: bool = false) {
+    if i >= l.items.len() { return }
+    if range && l.many && l.base < l.items.len() {
+        if !toggle { l.pick_none() }
+        for k in std.num.min<u64>(i, l.base)..std.num.max<u64>(i, l.base) + 1 { l.items[k].picked = true }
+    } else {
+        if !(toggle && l.many) { l.pick_none(); l.items[i].picked = true } else { l.items[i].picked = !l.items[i].picked }
+        l.base = i
+    }
+    l.cursor = i
+    l.reveal()
+}
+
+/// A picture in view that has no preview yet. Each is offered once.
+pub fn Listing.next_picture(mut l: Listing) -> Option<str> {
+    if !l.grid { return .None }
+    let (from, to) = l.in_view()
+    for i in from..to {
+        let e = l.items[i]
+        if !e.kind.starts_with("image/") || e.size == 0 || e.size > 30000000 { continue }
+        let mark = "${e.path}|${e.modified.ns}"
+        if l.tried.contains(mark) { continue }
+        let path = e.path.clone()
+        l.tried.insert(mark, true)
+        return .Some(path)
+    }
+    .None
+}
+
+/// Picks the entry with this name.
+pub fn Listing.pick_name(mut l: Listing, name: str) { for i in 0..l.items.len() { if l.items[i].name == name { l.pick(i); return } } }
+
+test "names sort as people expect" {
+    let l = Listing {}
+    for (n, d) in [("b10.txt", false), ("B9.txt", false), ("zoo", true), ("a.txt", false), ("Été", true)] { l.items.push(Entry { path: "/$n", name: n.clone(), dir: d }) }
+    l.arrange()
+    let got = ""
+    for e in l.items { got.push(e.name); got.push(" ") }
+    assert got == "zoo Été a.txt B9.txt b10.txt "
+    l.pick(2); l.pick(4, false, true)
+    assert l.count() == 3
+    l.pick(3, true); assert l.count() == 2 && l.picked()[1] == "/b10.txt"
+    l.many = false; l.pick(0, true); assert l.count() == 1
+}
+
+test "patterns" {
+    assert fits("Photo.JPG", "*.jpg") && fits("a.tar.gz", "*.tar.*") && !fits("a.jpg.txt", "*.jpg") && fits("abc", "a?c") && fits("x", "*") && !fits("", "?")
+}
+
+test "folders list what is wanted" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        let types = xdg.load_types()
+        for n in ["/d/a.png", "/d/.b.png", "/d/c.txt", "/d/sub/x"] { xdg.write_text(n, "x")? }
+        let l = Listing { globs: ["*.png"] }
+        l.read("/d", types)
+        assert l.items.len() == 2 && l.items[0].name == "sub" && l.items[1].size == 1
+        l.pick(1)
+        l.hidden = true
+        l.read("/d", types)
+        assert l.items.len() == 3 && l.count() == 1 && l.cursor == 2
+        l.read("/none", types)
+        assert l.failed && l.items.len() == 0
+    }
+}

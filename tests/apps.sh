@@ -37,7 +37,7 @@ png(sys.argv[1] + "/a.png", 1200, 900, lambda x, y: (x * 255 // 1200, y * 255 //
 open(sys.argv[1] + "/c broken.png", "wb").write(b"\x89PNG not really")
 PY
     "$BIN/bloody-view" "$dir/a.png" & p=$!; sleep 1.5; shot view
-    [ -n "${LOOK:-}" ] && { kill $p; return; }
+    [ -n "${LOOK:-}" ] && { keys +29 24 -29 w900; shot view-open; kill $p; return; }
     has bloody-view "1 of 2"; has bloody-view "1200 × 900"; tree bloody-view
     # A large sideways photo: the picture is turned upright using the camera's note.
     $PROBE photo "$HOME/shot.jpg" 5120 2880
@@ -56,6 +56,8 @@ PY
     has bloody-view "2880 × 5120"
     keys 106 w400; has bloody-view "cannot be opened"
     keys 106 w400; has bloody-view "1 of 3"
+    # The dialog shows previews; the last file in it is the broken one.
+    keys +29 24 -29 w1500; tree bloody-view; grep "list item.*a.png.*focused" "$out/bloody-view-tree$tag.txt" > /dev/null || fail "the first picture is not focused"; shot view-open; keys 102 w100 28 w600; has bloody-view "1200 × 900"
     # Zoom with the keyboard, then turn.
     keys 103 w100 103 w100 103 w300; shot view-zoomed
     keys +29 19 -29 w500; has bloody-view "900 × 1200"
@@ -71,6 +73,58 @@ PY
     kill $p
 }
 
-for app in ${APPS:-calc view}; do $app; done
+edit() {
+    dir=$HOME/work; mkdir -p "$dir/sub" "$HOME/Documents" "$HOME/Bilder"
+    printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\nXDG_PICTURES_DIR="$HOME/Bilder"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    cat > "$dir/hello.c" <<'C'
+#include <stdio.h>
+
+/* Says hello, several times.
+   مرحبا بالعالم — שלום — 你好,世界 — こんにちは */
+int main(void) {
+	const char *who = "world";
+	for (int i = 0; i < 3; i++) {
+		printf("%d: hello, %s! This line is long enough that it has to be wrapped somewhere near the right edge of the window.\n", i, who);
+	}
+	return 0;
+}
+C
+    printf 'one\r\ntwo\r\n' > "$dir/dos.txt"; printf 'caf\351 noir\n' > "$dir/latin.txt"
+    chmod 640 "$dir/dos.txt"; ln -s dos.txt "$dir/link.txt"
+    "$BIN/bloody-edit" "$dir/hello.c" & p=$!; sleep 1.5; shot edit
+    if [ -n "${LOOK:-}" ]; then keys +29 33 -29 w300; $PROBE type 'hello'; sleep 0.4; shot edit-find; keys 1 w200 +29 24 -29 w700; shot edit-open; kill $p; return; fi
+    tree bloody-edit; has bloody-edit "Line 1, column 1"
+    # Typing, undoing, wrapping and moving.
+    keys +29 107 -29 w200; $PROBE type '// more'; sleep 0.3; has bloody-edit "hello.c, not saved"
+    keys +29 44 -29 w300; python3 tests/a11y.py bloody-edit | grep "not saved" > /dev/null && fail "undo did not take back the typing"
+    # Find and replace.
+    keys +29 102 33 -29 w300; $PROBE type 'HELLO'; sleep 0.4; shot edit-find; keys 15 w50 15 w50 15 w50 15 w50 15 w100; $PROBE type 'goodbye'; sleep 0.2; keys 15 w50 15 w100 28 w400
+    has bloody-edit "2 replaced"; keys 1 w100 +29 31 -29 w500
+    grep -q "Says goodbye" "$dir/hello.c" && grep -q ": goodbye, %s" "$dir/hello.c" || fail "the replaced text was not saved"
+    # A new text in Arabic and Japanese, saved through the dialog into a new folder.
+    keys +29 49 -29 w400; $PROBE type 'السلام عليكم ورحمة الله (abc) 123'; keys 28; $PROBE type '日本語のテキスト'; sleep 0.4; shot edit-arabic
+    python3 tests/a11y.py bloody-edit --text "Text of Untitled" "$(printf 'السلام عليكم ورحمة الله (abc) 123\n日本語のテキスト')" || fail "a screen reader cannot read the text"
+    keys +29 31 -29 w800; tree bloody-edit; mv "$out/bloody-edit-tree$tag.txt" "$out/bloody-edit-dialog-tree$tag.txt"; shot edit-save
+    has bloody-edit "File name"; keys +29 30 -29 w100; $PROBE type '~/work/sub/نص.txt'; keys w100 28 w600
+    [ "$(cat "$dir/sub/نص.txt" 2>/dev/null)" = "$(printf 'السلام عليكم ورحمة الله (abc) 123\n日本語のテキスト')" ] || fail "the new text was not saved as typed"
+    # Opening another file with the keyboard: up one folder, then down to it by its first letters.
+    keys +29 24 -29 w800; tree bloody-edit; mv "$out/bloody-edit-tree$tag.txt" "$out/bloody-edit-open-tree$tag.txt"; grep "list item.*focused" "$out/bloody-edit-open-tree$tag.txt" > /dev/null || fail "the first file is not focused"; keys 14 w500; $PROBE type 'dos'; sleep 0.4; shot edit-open; has bloody-edit "dos.txt"; keys 28 w600; has bloody-edit CRLF
+    $PROBE type 'zero'; keys 28 w100 +29 31 -29 w500
+    [ "$(od -c "$dir/dos.txt" | head -1)" = "$(printf 'zero\r\none\r\ntwo\r\n' | od -c | head -1)" ] && [ "$(stat -c %a "$dir/dos.txt")" = 640 ] || fail "line endings or permissions changed: $(stat -c %a "$dir/dos.txt") $(od -An -c "$dir/dos.txt" | head -2)"
+    # Changed by another program and by us: saving asks first.
+    printf 'other\n' > "$dir/dos.txt"; $PROBE type 'x'; keys w50 +29 31 -29 w500; has bloody-edit "File changed"; keys 1 w300; [ "$(cat "$dir/dos.txt")" = other ] || fail "the other program's text was replaced without asking"
+    # Closing asks about unsaved text.
+    keys +29 16 -29 w500; has bloody-edit "Save changes?"; tree bloody-edit; shot edit-ask; keys 1 w300; kill -0 $p || fail "the editor closed in spite of Cancel"
+    keys +29 16 -29 w500 15 w100 28 w700; kill -0 $p 2>/dev/null && { fail "the editor did not close"; kill $p; }
+    wait $p 2>/dev/null
+    "$BIN/bloody-edit" "$dir/link.txt" "$dir/latin.txt" "$BIN/bloody-calc" & p=$!; sleep 1.5; has bloody-edit "is not a text file"
+    $PROBE type 'a'; keys w50 +29 31 -29 w400 +29 15 -29 w300; has bloody-edit "Text of latin.txt"; has bloody-edit Latin-1; $PROBE type 'é'; keys w50 +29 31 -29 w400
+    [ -L "$dir/link.txt" ] && grep -qx aother "$dir/dos.txt" || fail "saving through a link: $(ls -l "$dir") $(cat "$dir/dos.txt")"
+    [ "$(od -An -tx1 "$dir/latin.txt" | tr -d ' \n')" = e9636166e9206e6f69720a ] || fail "Latin-1 was not kept: $(od -An -tx1 "$dir/latin.txt")"
+    # Closing with the compositor's own shortcut works like the button.
+    keys +125 16 -125 w100; kill $p 2>/dev/null
+}
+
+for app in ${APPS:-calc view edit}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

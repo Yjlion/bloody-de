@@ -1,0 +1,599 @@
+/// `bloody-edit`: a text editor with tabs.
+namespace edit
+
+enum Msg {
+    Settings
+    Window(ui.WindowInfo)
+    Area(editor.Act)
+    New
+    Open
+    Save
+    SaveAs
+    Tab(u64)
+    NextTab(i64)
+    Close(u64)
+    Quit
+    /// Answers to the question about unsaved changes.
+    AskSave
+    AskDrop
+    AskBack
+    Undo
+    Redo
+    Find
+    FindText(str)
+    FindStep(bool)
+    Exact
+    ReplaceText(str)
+    ReplaceOne
+    ReplaceAll
+    GoTo
+    GoToText(str)
+    GoToLine
+    Escape
+    More
+    Wrap
+    Numbers
+    Size(f32)
+    Print
+    Printed
+    /// Moves the keyboard between the text and the buttons.
+    Around
+    Dialog(folder.PickAct)
+    Picture
+    Quiet
+}
+
+struct Doc {
+    area: editor.Area
+    path: str = ""
+    title: str = ""
+    encoding: Encoding = .Utf8
+    /// When the file was changed the last time we looked.
+    stamp: i64 = 0
+}
+
+/// What an unsaved text is in the way of.
+@derive(Copy, Eq)
+enum Ask { None, Close(u64), Quit, Overwrite }
+
+@derive(Copy, Eq)
+enum Bar { None, Find, GoTo }
+
+struct State {
+    ctx: shell.Context
+    docs: Vec<Doc> = []
+    at: u64 = 0
+    host: u64 = 0
+    w: f32 = 900.0
+    h: f32 = 640.0
+    active: bool = false
+    fresh: bool = true
+    /// The keyboard is on the buttons.
+    outside: bool = false
+    bar: Bar = .None
+    find: str = ""
+    with: str = ""
+    exact: bool = false
+    line: str = ""
+    more: bool = false
+    ask: Ask = .None
+    dialog: Option<folder.Picker> = .None
+    pics: shell.Pictures
+    last_dir: str = ""
+    untitled: u64 = 0
+    note: str = ""
+    job: ipc.Child
+    paper: str = ""
+}
+
+const TABS: f32 = 38.0
+const TOOLS: f32 = 48.0
+const FINDER: f32 = 92.0
+const LINE_BAR: f32 = 48.0
+const STATUS: f32 = 28.0
+
+fn root() -> ui.Id { ui.Id.root().child("root") }
+fn main_id() -> ui.Id { root().child("all").child("main") }
+fn text_id() -> ui.Id { main_id().child("text") }
+
+fn State.add(mut s: State, move d: Doc) {
+    d.area.host = s.host
+    d.area.wrap = s.ctx.settings.edit_wrap
+    d.area.numbers = s.ctx.settings.edit_numbers
+    d.area.size = s.ctx.settings.edit_size.to_f32()
+    d.area.set_language(language_of(d.title))
+    s.docs.push(move d)
+    s.at = s.docs.len() - 1
+}
+
+fn State.blank(mut s: State) {
+    s.untitled += 1
+    let title = if s.untitled == 1 { s.ctx.t("edit.untitled") } else { "${s.ctx.t("edit.untitled")} ${s.ctx.tr.number(s.untitled)}" }
+    s.add(Doc { area: editor.Area.new(""), title })
+}
+
+/// Opens a file in a tab of its own, or shows the tab that has it. A path that does not exist becomes a new file.
+fn State.open(mut s: State, path: str) needs { std.sys.Fs } {
+    for i in 0..s.docs.len() { if s.docs[i].path == path { s.at = i; return } }
+    s.last_dir = xdg.parent(path).clone()
+    let title = xdg.base(path).clone()
+    if !xdg.exists(path) && shell.is_dir(s.last_dir) { s.add(Doc { area: editor.Area.new(""), path: path.clone(), title }); return }
+    let (text, encoding) = read_file(path) catch { Unreadable { key } => { s.note = s.ctx.tr.f(key, [("name", title)]); return } }
+    // An untouched empty tab makes room.
+    if s.docs.len() == 1 && s.docs[0].path == "" && !s.docs[0].area.buf.dirty() && s.docs[0].area.buf.lines.len() == 1 && s.docs[0].area.buf.lines[0] == "" { s.docs.clear() }
+    s.add(Doc { area: editor.Area.new(text), path: path.clone(), title, encoding, stamp: stamp_of(path) })
+}
+
+/// Fits the text area into what the bars leave. Call it after every change.
+fn State.fit(mut s: State) needs { ui.WindowHost } {
+    if s.dialog is .Some(_) {
+        if std.mem.replace(mut s.dialog, .None) is .Some(d) { let p = move d; p.resize(s.w, s.h); s.dialog = .Some(move p) }
+        return
+    }
+    if s.at >= s.docs.len() { return }
+    let bar: f32 = match s.bar { .Find => FINDER, .GoTo => LINE_BAR, .None => 0.0 }
+    s.docs[s.at].area.host = s.host
+    s.docs[s.at].area.search = if s.bar == .Find { s.find.clone() } else { "" }
+    s.docs[s.at].area.search_exact = s.exact
+    s.docs[s.at].area.arrange(s.w, std.num.max<f32>(s.h - TABS - TOOLS - bar - STATUS, 30.0))
+}
+
+/// Writes the current text to `path`. Returns false, with a note, if that failed.
+fn State.write(mut s: State, path: str) -> bool needs { ipc.Sock, std.sys.Fs } {
+    let i = s.at
+    let text = s.docs[i].area.buf.text()
+    let e = s.docs[i].encoding
+    if !write_file(path, text, mut e) { s.note = s.ctx.tr.f("edit.not_saved", [("name", xdg.base(path))]); return false }
+    s.docs[i].encoding = e
+    s.docs[i].stamp = stamp_of(path)
+    s.docs[i].area.buf.mark_saved()
+    s.last_dir = xdg.parent(path).clone()
+    s.note = s.ctx.tr.f("edit.saved", [("name", xdg.base(path))])
+    if s.docs[i].path != path {
+        s.docs[i].path = path.clone()
+        s.docs[i].title = xdg.base(path).clone()
+        s.docs[i].area.set_language(language_of(xdg.base(path)))
+    }
+    true
+}
+
+fn State.pick(mut s: State, mode: folder.Mode, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let d = s.docs[s.at]
+    let name = if mode == .Save { if d.path == "" { "${d.title}.txt" } else { d.title.clone() } } else { "" }
+    let dir = if d.path != "" { xdg.parent(d.path).clone() } else { s.last_dir.clone() }
+    let p = folder.Picker.new(mode, dir, root().child("dialog"), s.ctx.tr, name)
+    if p.wants is .Some(id) { cmds.focus(id) }
+    p.wants = .None
+    s.dialog = .Some(move p)
+}
+
+/// Saves the current text, asking for a name if it has none. Returns whether it is saved now.
+fn State.save(mut s: State, sure: bool, mut cmds: ui.Cmds<Msg>) -> bool needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let path = s.docs[s.at].path.clone()
+    if path == "" { s.pick(.Save, mut cmds); return false }
+    // Someone else changed the file since it was opened.
+    if !sure && s.docs[s.at].stamp != 0 && stamp_of(path) != s.docs[s.at].stamp && xdg.exists(path) { s.ask = .Overwrite; cmds.focus(ask_id()); return false }
+    s.write(path)
+}
+
+fn ask_id() -> ui.Id { root().child("all").child("ask").child("center").child("middle").child("panel").child("buttons").child("back") }
+
+fn State.drop_tab(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let _ = s.docs.remove(i) catch { _ => return }
+    if s.docs.len() == 0 { cmds.quit(); s.blank(); return }
+    if s.at > i || s.at >= s.docs.len() { s.at = if s.at > 0 { s.at - 1 } else { 0 } }
+}
+
+/// Goes on closing where the question stopped it.
+fn State.proceed(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    match s.ask {
+        .Close(i) => { s.ask = .None; s.drop_tab(i, mut cmds) }
+        .Quit => {
+            for i in 0..s.docs.len() { if s.docs[i].area.buf.dirty() { s.at = i; cmds.focus(ask_id()); return } }
+            s.ask = .None
+            cmds.quit()
+        }
+        _ => s.ask = .None
+    }
+}
+
+/// After switching back to the window: takes in what other programs wrote.
+fn State.look_again(mut s: State) needs { std.sys.Fs, ui.WindowHost } {
+    for i in 0..s.docs.len() {
+        let path = s.docs[i].path.clone()
+        if path == "" || s.docs[i].stamp == 0 { continue }
+        let now = stamp_of(path)
+        if now == s.docs[i].stamp || now == 0 { continue }
+        if s.docs[i].area.buf.dirty() { s.note = s.ctx.tr.f("edit.changed", [("name", s.docs[i].title.clone())]); continue }
+        let (text, encoding) = read_file(path) catch { _ => continue }
+        let line = s.docs[i].area.buf.caret.line
+        s.docs[i].area.load(text)
+        s.docs[i].area.buf.go_to(line + 1)
+        s.docs[i].area.host = s.host
+        s.docs[i].area.reveal()
+        s.docs[i].encoding = encoding
+        s.docs[i].stamp = now
+        s.note = s.ctx.tr.f("edit.reloaded", [("name", s.docs[i].title.clone())])
+    }
+}
+
+fn State.set_all(mut s: State) {
+    for i in 0..s.docs.len() {
+        s.docs[i].area.wrap = s.ctx.settings.edit_wrap
+        s.docs[i].area.numbers = s.ctx.settings.edit_numbers
+        s.docs[i].area.size = s.ctx.settings.edit_size.to_f32()
+    }
+}
+
+/// Prints through CUPS, which lays out plain text itself.
+fn State.print(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if s.paper != "" { return }
+    let path = "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? xdg.cache_home()}/bloody-print-${std.sys.Clock.wall().ns}.txt"
+    let e = Encoding.Utf8
+    if !write_file(path, s.docs[s.at].area.buf.text(), mut e) { s.note = s.ctx.t("edit.not_printed"); return }
+    s.paper = path
+    s.note = s.ctx.t("edit.printing")
+    s.job = ipc.Child.start(["lp", "-t", s.docs[s.at].title.clone(), "-o", "document-format=text/plain;charset=utf-8", s.paper.clone()])
+}
+
+fn State.search_note(mut s: State, found: bool) {
+    s.note = if found || s.find == "" { "" } else { s.ctx.tr.f("edit.not_found", [("text", s.find.clone())]) }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let typing = m is .Area(_)
+    if s.ask != .None && !(m is .AskSave | .AskDrop | .AskBack | .Window(_) | .Settings | .Printed | .Quiet | .Quit) { return }
+    if s.dialog is .Some(_) && !(m is .Dialog(_) | .Picture | .Window(_) | .Settings | .Printed | .Quiet | .Quit) { return }
+    match m {
+        .Settings => { let _ = s.ctx.refresh(); s.set_all() }
+        .Window(info) => {
+            s.w = info.w; s.h = info.h
+            if info.focused && !s.active { s.look_again() }
+            if info.focused && s.fresh { s.fresh = false; cmds.focus(text_id()) }
+            s.active = info.focused
+        }
+        .Area(a) => {
+            // Moving in the text ends a message; the text area works out its own rows.
+            if !(a is .Wheel { .. } | .Up) { s.outside = false; if s.paper == "" { s.note = "" } }
+            if s.at < s.docs.len() { s.docs[s.at].area.act(move a) }
+        }
+        .New => { s.blank(); cmds.focus(text_id()) }
+        .Open => s.pick(.OpenMany, mut cmds)
+        .Save => { let _ = s.save(false, mut cmds) }
+        .SaveAs => s.pick(.Save, mut cmds)
+        .Tab(i) => if i < s.docs.len() { s.at = i; cmds.focus(text_id()) }
+        .NextTab(by) => { let n = s.docs.len().to_i64(); s.at = ((s.at.to_i64() + by + n) % n).to_u64(); cmds.focus(text_id()) }
+        .Close(i) => if i < s.docs.len() {
+            if s.docs[i].area.buf.dirty() { s.at = i; s.ask = .Close(i); cmds.focus(ask_id()) } else { s.drop_tab(i, mut cmds); cmds.focus(text_id()) }
+        }
+        .Quit => { s.dialog = .None; s.ask = .Quit; s.proceed(mut cmds) }
+        .AskSave => {
+            let was = s.ask
+            if s.save(was == .Overwrite, mut cmds) { s.proceed(mut cmds) } else if s.dialog is .None && s.ask == was { s.ask = .None }
+            if s.ask == .None && s.dialog is .None { cmds.focus(text_id()) }
+        }
+        .AskDrop => {
+            if s.ask == .Quit { let i = s.at; let _ = s.docs.remove(i) catch { _ => return }; if s.docs.len() == 0 { s.blank() }; if s.at >= s.docs.len() { s.at = s.docs.len() - 1 } }
+            s.proceed(mut cmds)
+            if s.ask == .None { cmds.focus(text_id()) }
+        }
+        .AskBack => { s.ask = .None; cmds.focus(text_id()) }
+        .Undo => s.docs[s.at].area.undo()
+        .Redo => s.docs[s.at].area.redo()
+        .Find => {
+            s.bar = .Find
+            let picked = s.docs[s.at].area.buf.selected()
+            if picked != "" && !picked.contains("\n") { s.find = picked }
+            cmds.focus(main_id().child("finder").child("first").child("what"))
+        }
+        .FindText(t) => {
+            s.find = t
+            s.fit()
+            // Looks from the start of the selection, so that typing more of a word stays on it.
+            let (from, _) = s.docs[s.at].area.buf.selection()
+            s.docs[s.at].area.buf.caret = from
+            s.docs[s.at].area.buf.anchor = from
+            let hit = s.docs[s.at].area.find(true)
+            s.search_note(hit)
+        }
+        .FindStep(forward) => if s.bar != .Find && s.find == "" { cmds.send(.Find) } else {
+            s.bar = .Find
+            s.fit()
+            let hit = s.docs[s.at].area.find(forward)
+            s.search_note(hit)
+        }
+        .Exact => s.exact = !s.exact
+        .ReplaceText(t) => s.with = t
+        .ReplaceOne => { s.fit(); let with = s.with.clone(); s.docs[s.at].area.replace_one(with) }
+        .ReplaceAll => {
+            s.fit()
+            let with = s.with.clone()
+            let n = s.docs[s.at].area.replace_all(with)
+            s.note = s.ctx.tr.n("edit.replaced", n, [])
+        }
+        .GoTo => { s.bar = .GoTo; s.line = ""; cmds.focus(main_id().child("goto").child("line")) }
+        .GoToText(t) => { s.line = ""; for c in t.chars() { if c >= '0' && c <= '9' { s.line.push_char(c) } } }
+        .GoToLine => {
+            let n: u64 = 0
+            for i in 0..std.num.min<u64>(s.line.len(), 12) { n = n * 10 + (s.line.byte(i) - 48u8).to_u64() }
+            s.docs[s.at].area.buf.go_to(n)
+            s.bar = .None
+            s.fit()
+            s.docs[s.at].area.reveal()
+            cmds.focus(text_id())
+        }
+        .Escape => { if s.more { s.more = false } else { s.bar = .None; s.note = "" }; s.outside = false; cmds.focus(text_id()) }
+        .More => s.more = !s.more
+        .Wrap => { s.ctx.settings.edit_wrap = !s.ctx.settings.edit_wrap; let _ = shell.save_bool("editor.wrap", s.ctx.settings.edit_wrap); s.set_all() }
+        .Numbers => { s.ctx.settings.edit_numbers = !s.ctx.settings.edit_numbers; let _ = shell.save_bool("editor.line_numbers", s.ctx.settings.edit_numbers); s.set_all() }
+        .Size(by) => {
+            s.ctx.settings.edit_size = if by == 0.0 { 14.0 } else { std.num.clamp<f64>(s.ctx.settings.edit_size + by.to_f64(), 8.0, 40.0) }
+            let _ = shell.save_value("editor.size", "${s.ctx.settings.edit_size}")
+            s.set_all()
+        }
+        .Print => s.print()
+        .Printed => if s.job.ended() is .Some(code) {
+            std.sys.Fs.remove(s.paper) catch { _ => {} }
+            s.paper = ""
+            s.note = s.ctx.t(if code == 0 { "edit.printed" } else { "edit.not_printed" })
+            cmds.after(std.time.millis(6000), .Quiet)
+        }
+        .Around => { s.outside = !s.outside; cmds.focus(if s.outside { main_id().child("tools").child("new") } else { text_id() }) }
+        .Dialog(a) => if std.mem.replace(mut s.dialog, .None) is .Some(d) {
+            let p = move d
+            let mode = p.mode
+            match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) {
+                .Waiting => {
+                    if p.wants is .Some(id) { cmds.focus(id) }
+                    p.wants = .None
+                    s.dialog = .Some(move p)
+                }
+                .Cancelled => { s.ask = .None; cmds.focus(text_id()) }
+                .Files(all) => {
+                    if mode == .Save { if s.write(all[0]) { s.proceed(mut cmds) } else { s.ask = .None } } else { for f in all { s.open(f) } }
+                    cmds.focus(if s.ask == .None { text_id() } else { ask_id() })
+                }
+            }
+        }
+        .Picture => if std.mem.replace(mut s.dialog, .None) is .Some(d) {
+            let p = move d
+            if p.list.next_picture() is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } }
+            s.dialog = .Some(move p)
+        }
+        .Quiet => if s.paper == "" { s.note = "" }
+    }
+    if !typing { s.fit() }
+    if std.mem.replace(mut s.dialog, .None) is .Some(d) { let p = move d; p.list.prepare(s.ctx.tr, shell.local_now().date); s.dialog = .Some(move p) }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    let t = look.colors()
+    s.ctx.root(mut v, 0.0) { mut v =>
+        if s.dialog is .Some(p) {
+            p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) })
+        } else {
+            v.stack("all", ui.Box { h: .Fill }) { mut v =>
+                v.col("main", ui.Box { h: .Fill }) { mut v =>
+                    tab_row(mut v, s)
+                    tools(mut v, s)
+                    if s.bar == .Find { finder(mut v, s) }
+                    if s.bar == .GoTo { line_bar(mut v, s) }
+                    let d = s.docs[s.at]
+                    d.area.draw(mut v, "text", s.ctx.tr.f("edit.text_of", [("name", d.title.clone())]), look, s.active && !s.outside && s.ask == .None, { move a => Msg.Area(move a) })
+                    status(mut v, s)
+                }
+                if s.more { more(mut v, s) }
+                if s.ask != .None { question(mut v, s) }
+            }
+            if s.ask == .None { shortcuts(mut v, s) }
+        }
+    }
+}
+
+fn shortcuts(mut v: ui.View<Msg>, s: State) {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 'n' }, ctrl, .New)
+    v.key(.Char { ch: 't' }, ctrl, .New)
+    v.key(.Char { ch: 'o' }, ctrl, .Open)
+    v.key(.Char { ch: 's' }, ctrl, .Save)
+    v.key(.Char { ch: 's' }, both, .SaveAs)
+    v.key(.Char { ch: 'w' }, ctrl, .Close(s.at))
+    v.key(.Char { ch: 'q' }, ctrl, .Quit)
+    v.key(.Char { ch: 'f' }, ctrl, .Find)
+    v.key(.Char { ch: 'h' }, ctrl, .Find)
+    v.key(.Char { ch: 'g' }, ctrl, .GoTo)
+    v.key(.Char { ch: 'l' }, ctrl, .GoTo)
+    v.key(.Char { ch: 'p' }, ctrl, .Print)
+    v.key(.Char { ch: '+' }, ctrl, .Size(1.0))
+    v.key(.Char { ch: '=' }, ctrl, .Size(1.0))
+    v.key(.Char { ch: '-' }, ctrl, .Size(-1.0))
+    v.key(.Char { ch: '0' }, ctrl, .Size(0.0))
+    v.key(.F { n: 3 }, none, .FindStep(true))
+    v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindStep(false))
+    v.key(.F { n: 6 }, none, .Around)
+    v.key(.F { n: 10 }, none, .More)
+    v.key(.Tab, ctrl, .NextTab(1))
+    v.key(.Tab, both, .NextTab(-1))
+    v.key(.PageDown, ui.Mods { opt: true }, .NextTab(1))
+    v.key(.PageUp, ui.Mods { opt: true }, .NextTab(-1))
+    v.key(.Escape, none, .Escape)
+}
+
+fn tab_row(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.07)
+    let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 0.0 }, clip_children: true })
+    let each = std.num.min<f32>((s.w - 12.0) / s.docs.len().to_f32() - 4.0, 210.0)
+    v.row("tabs", ui.Box { style: st, h: .Fixed { pt: TABS }, gap: 4.0 }) { mut v =>
+        for i in 0..s.docs.len() {
+            let d = s.docs[i]
+            let on = i == s.at
+            let dirty = d.area.buf.dirty()
+            let bg = if on { t.bg } else { ground }
+            v.stack_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Fill }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.05)), color: .Some(if on { t.text } else { t.muted }), radius: 6.0, font: ui.Font.sized(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), pad: ui.Insets { left: 12.0, right: 34.0, top: 7.0, bottom: 5.0 } })
+                v.button_box("tab", if dirty { "• ${d.title}" } else { d.title.clone() }, .Fill, .Fill, face, .Tab(i))
+                v.describe_label(if dirty { s.ctx.tr.f("edit.unsaved_tab", [("name", d.title.clone())]) } else { d.title.clone() })
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                if each > 70.0 {
+                    v.row("end", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+                        kit.icon_button(mut v, "close", s.ctx.tr.f("edit.close_tab", [("name", d.title.clone())]), "close", .Sm, .Ghost, look, .Close(i))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tool(mut v: ui.View<Msg>, s: State, name: str, symbol: str, move msg: Msg) {
+    kit.icon_button(mut v, name, s.ctx.t("edit.$name"), symbol, .Md, .Ghost, s.ctx.look, move msg)
+}
+
+fn tools(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+    v.row("tools", ui.Box { style: st, h: .Fixed { pt: TOOLS }, gap: 2.0, align: .Center }) { mut v =>
+        tool(mut v, s, "new", "file", .New)
+        tool(mut v, s, "open", "folder", .Open)
+        tool(mut v, s, "save", "save", .Save)
+        v.spacer("a", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+        tool(mut v, s, "undo", "undo", .Undo)
+        tool(mut v, s, "redo", "redo", .Redo)
+        v.spacer("b", .Fill, .Fixed { pt: 1.0 })
+        tool(mut v, s, "find", "search", .Find)
+        tool(mut v, s, "print", "printer", .Print)
+        tool(mut v, s, "more", "more", .More)
+        v.describe(if s.more { ui.EXPANDED } else { 0u8 }, "")
+    }
+}
+
+fn finder(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(8.0, 8.0) })
+    v.col("finder", ui.Box { style: st, h: .Fixed { pt: FINDER }, gap: 6.0 }) { mut v =>
+        v.row("first", ui.Box { h: .Fixed { pt: 35.0 }, gap: 4.0, align: .Center }) { mut v =>
+            kit.input(mut v, "what", s.ctx.t("edit.find_what"), s.find, look, { move x => Msg.FindText(x) })
+            v.on_key(.Enter, ui.Mods {}, .FindStep(true))
+            v.on_key(.Enter, ui.Mods { shift: true }, .FindStep(false))
+            tool(mut v, s, "previous", "up", .FindStep(false))
+            tool(mut v, s, "next", "down", .FindStep(true))
+            kit.button(mut v, "exact", "Aa", .{ kind: if s.exact { .Primary } else { .Ghost } }, look, .Exact)
+            v.describe_label(s.ctx.t("edit.exact"))
+            v.describe_switch(s.exact)
+            tool(mut v, s, "close_find", "close", .Escape)
+        }
+        v.row("second", ui.Box { h: .Fixed { pt: 35.0 }, gap: 4.0, align: .Center }) { mut v =>
+            kit.input(mut v, "with", s.ctx.t("edit.replace_with"), s.with, look, { move x => Msg.ReplaceText(x) })
+            v.on_key(.Enter, ui.Mods {}, .ReplaceOne)
+            kit.button(mut v, "one", s.ctx.t("edit.replace_one"), .{ kind: .Secondary }, look, .ReplaceOne)
+            kit.button(mut v, "all", s.ctx.t("edit.replace_all"), .{ kind: .Secondary }, look, .ReplaceAll)
+        }
+    }
+}
+
+fn line_bar(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(8.0, 6.0) })
+    v.row("goto", ui.Box { style: st, h: .Fixed { pt: LINE_BAR }, gap: 6.0, align: .Center }) { mut v =>
+        kit.input(mut v, "line", s.ctx.t("edit.line_number"), s.line, s.ctx.look, { move x => Msg.GoToText(x) })
+        v.on_key(.Enter, ui.Mods {}, .GoToLine)
+        kit.button(mut v, "go", s.ctx.t("edit.go"), .{ kind: .Primary }, s.ctx.look, .GoToLine)
+        tool(mut v, s, "close_find", "close", .Escape)
+    }
+}
+
+fn status(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let d = s.docs[s.at]
+    let c = d.area.buf.caret
+    // Columns count characters as people see them.
+    let line = d.area.buf.lines[c.line]
+    let col: u64 = 1
+    let i: u64 = 0
+    if c.at < 5000 { while i < c.at { i = line.next_grapheme(i); col += 1 } } else { col = c.at + 1 }
+    let small = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 5.0) })
+    v.row("status", ui.Box { style: st, h: .Fixed { pt: STATUS }, gap: 16.0, align: .Center }) { mut v =>
+        v.text_box("note", s.note, .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) }))
+        v.describe_live_polite()
+        v.text("place", s.ctx.tr.f("edit.place", [("line", s.ctx.tr.number(c.line + 1)), ("column", s.ctx.tr.number(col))]), small)
+        v.text("ending", if d.area.buf.ending == .Windows { "CRLF" } else { "LF" }, small)
+        v.text("encoding", encoding_name(d.encoding), small)
+    }
+}
+
+/// The small panel with less used actions.
+fn more(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let w: f32 = 270.0
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 8.0, top: TABS + TOOLS - 2.0, bottom: 0.0 } })
+    v.row("place", ui.Box { style: pad, h: .Hug }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface), radius: 10.0, border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(12.0) })
+        v.col("more", ui.Box { style: card, w: .Fixed { pt: w }, h: .Hug, gap: 8.0 }) { mut v =>
+            kit.button(mut v, "save_as", s.ctx.t("edit.save_as"), .{ kind: .Secondary }, look, .SaveAs)
+            kit.button(mut v, "go_to", s.ctx.t("edit.go_to"), .{ kind: .Secondary }, look, .GoTo)
+            kit.switch(mut v, "wrap", s.ctx.t("edit.wrap"), s.ctx.settings.edit_wrap, .Wrap, look)
+            kit.switch(mut v, "numbers", s.ctx.t("edit.numbers"), s.ctx.settings.edit_numbers, .Numbers, look)
+            v.row("size", ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
+                v.text_box("label", s.ctx.t("edit.size"), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+                tool(mut v, s, "smaller", "minus", .Size(-1.0))
+                v.text("now", s.ctx.tr.decimal("${s.ctx.settings.edit_size}"), v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }))
+                tool(mut v, s, "larger", "plus", .Size(1.0))
+            }
+        }
+    }
+}
+
+fn question(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let over = s.ask == .Overwrite
+    let name = s.docs[s.at].title
+    kit.dialog(mut v, "ask", true, s.ctx.t(if over { "edit.overwrite_title" } else { "edit.unsaved_title" }), look, Msg.AskBack, { mut v =>
+        v.text("what", s.ctx.tr.f(if over { "edit.overwrite" } else { "edit.unsaved" }, [("name", name.clone())]), v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+            kit.button(mut v, "back", s.ctx.t("edit.back"), .{ kind: .Secondary }, look, .AskBack)
+            if !over { kit.button(mut v, "drop", s.ctx.t("edit.discard"), .{ kind: .Danger }, look, .AskDrop) }
+            kit.button(mut v, "save", s.ctx.t(if over { "edit.save_anyway" } else { "edit.save" }), .{ kind: .Primary }, look, .AskSave)
+        }
+    })
+}
+
+fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open(), pics: shell.Pictures.new(), job: ipc.Child {} }
+    for a in std.os.args() { s.open(xdg.to_path(a)) }
+    if s.docs.len() == 0 { s.blank() }
+    s.at = 0
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Text Editor", s.ctx.window(900.0, 660.0, 420.0, 320.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.on_close(.Quit)
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.job.fd >= 0 { sh.fd(s.job.fd, .Printed) }
+            if s.dialog is .Some(p) && p.list.grid { sh.every("pictures", std.time.millis(30), .Picture) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let d = s.docs[s.at]
+        let title = "${if d.area.buf.dirty() { "• " } else { "" }}${d.title} – ${s.ctx.t("edit.title")}"
+        let waiting = s.pics.waiting()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            s.host = w.host_handle()
+            if waiting { s.pics.flush(mut w) }
+        })
+        if waiting { r.invalidate(ui.app.MAIN) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run() }; 0 }

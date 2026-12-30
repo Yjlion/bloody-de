@@ -149,7 +149,8 @@ static uint32_t role_of(const Node *e) {
         case UI_A11Y_ROLE_DIALOG:       return 16u;
         case UI_A11Y_ROLE_RADIO_BUTTON: return 44u;
         case UI_A11Y_ROLE_IMAGE:        return 27u;
-        default:                        return 39u;
+        // A group that can be selected is an entry of a grid.
+        default:                        return (e->n.flags & UI_A11Y_FLAG_SELECTABLE) ? 32u : 39u;
     }
 }
 

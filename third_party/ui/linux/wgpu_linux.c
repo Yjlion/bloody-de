@@ -2525,6 +2525,68 @@ static void ui_measure_glyph(void *ctx, int slot, uint32_t gid, uint32_t cluster
     mx->w_px += (double)adv;
 }
 
+typedef struct { MeasureCtx m; float *adv; uint32_t last; bool back; } StopsCtx;
+
+static bool ui_stops_font_at(void *ctx, int slot, UiRunFont *out) { return ui_measure_font_at(&((StopsCtx *)ctx)->m, slot, out); }
+
+static void ui_stops_glyph(void *ctx, int slot, uint32_t gid, uint32_t cluster, float adv, float dx, float dy) {
+    StopsCtx *sx = ctx;
+    double before = sx->m.w_px;
+    ui_measure_glyph(&sx->m, slot, gid, cluster, adv, dx, dy);
+    if (cluster < sx->last) sx->back = true;
+    sx->last = cluster;
+    if (cluster < sx->m.len) sx->adv[cluster] += (float)(sx->m.w_px - before);
+}
+
+bool ui_text_stops(
+    UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight,
+    const uint64_t *bytes, uint64_t count, float *out
+) {
+    if (!t || !text || text_len == 0 || text_len > 1048576u || !isfinite(size_pt) || !(size_pt > 0.0f)) return false;
+    float sc = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
+    uint16_t size_milli = ui_linux_size_milli(size_pt);
+    if (size_milli == 0u || ui_runs_base_rtl(text, (uint32_t)text_len)) return false;
+    uint32_t px_q4 = ui_linux_px_q4(size_milli, sc);
+    uint32_t face = weight < UI_FACE_SLOTS ? weight : 0u;
+    float *adv = calloc((size_t)text_len + 1u, sizeof(float));
+    if (!adv) return false;
+    pthread_mutex_lock(&g_measure_mu);
+    bool ok = ui_measure_ensure_init_locked();
+    const MeasureFaceFile *ff = NULL;
+    if (ok) {
+        const MeasureRegFace *reg = face >= UI_FACE_USER ? ui_measure_find_reg_locked(t, (uint8_t)face) : NULL;
+        ff = reg ? &reg->file : (face < UI_FACE_USER && g_measure.sys_faces[face].set ? &g_measure.sys_faces[face] : &g_measure.sys_faces[0]);
+    }
+    MeasureSizedFont *f = ok ? ui_measure_get_sized_locked(ff, px_q4) : NULL;
+    StopsCtx sx = { .m = { .f = f, .text = text, .len = (uint32_t)text_len, .px_q4 = px_q4 }, .adv = adv };
+    if (f) ui_runs_shape(g_measure.buf, text, (uint32_t)text_len, face < 4u ? face : 0u, &sx, ui_stops_font_at, ui_stops_glyph);
+    pthread_mutex_unlock(&g_measure_mu);
+    ok = f && !sx.back;
+    // A glyph for several characters, such as a ligature, is shared out evenly between their bytes.
+    double x = 0.0;
+    uint64_t at = 0;
+    for (uint64_t i = 0; ok && i < count; i++) {
+        uint64_t want = bytes[i];
+        if (want > text_len || (i > 0 && want <= bytes[i - 1])) { ok = false; break; }
+        while (at < want) {
+            uint64_t next = at + 1u;
+            while (next < text_len && adv[next] == 0.0f) next++;
+            if (next > want) break;
+            x += (double)adv[at];
+            at = next;
+        }
+        double part = 0.0;
+        if (at < want) {
+            uint64_t next = at + 1u;
+            while (next < text_len && adv[next] == 0.0f) next++;
+            part = (double)adv[at] * (double)(want - at) / (double)(next - at);
+        }
+        out[i] = (float)((x + part) / (double)sc);
+    }
+    free(adv);
+    return ok;
+}
+
 // Single-pass non-rasterizing HarfBuzz width measurement: never calls ui_text_shape or
 // ui_text_begin_frame, so it never writes to or wipes the live glyph atlas.
 float ui_text_measure(

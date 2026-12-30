@@ -1,0 +1,138 @@
+/// Drawing the text area.
+namespace editor
+
+fn ink(tone: syntax.Tone, look: kit.Palette) -> ui.Color {
+    let t = look.colors()
+    // Dark and light shades that read well on the matching background.
+    let (d, l): (u32, u32) = match tone {
+        .Keyword => (0xc792ea, 0x7b2fb5)
+        .StringLit => (0xa5d68a, 0x2f7015)
+        .Comment | .Info => (0x9099a2, 0x5f6b76)
+        .Number | .Constant => (0xf5a97f, 0xa64700)
+        .Type => (0x7fd1d8, 0x00707a)
+        .Function => (0x82aaff, 0x1f55c4)
+        .Property | .Parameter | .Variable => (0xe6c384, 0x7a5400)
+        .Addition => (0xa5d68a, 0x2f7015)
+        .Deletion => (0xff9a9a, 0xb3261e)
+        _ => return t.text
+    }
+    ui.Color.from_rgb(if look.dark { d } else { l }, 1.0)
+}
+
+/// The rectangles that cover a stretch of a row.
+fn cover(r: Row, from: u64, to: u64) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    if !r.mixed && !r.rtl { out.push((r.x_of(from), r.x_of(to))); return out }
+    for i in 0..r.stops.len() - 1 {
+        if r.stops[i] < from || r.stops[i] >= to { continue }
+        let lo = std.num.min<f32>(r.xs[i], r.xs[i + 1])
+        let hi = std.num.max<f32>(r.xs[i], r.xs[i + 1])
+        // Neighbours at a change of direction stand far apart; what is between them is not selected.
+        if hi - lo < 40.0 { out.push((lo, hi)) }
+    }
+    out
+}
+
+/// The text for screen readers with the selection in it: everything, or the lines around the caret.
+fn Area.spoken(a: Area) -> (str, u64, u64) {
+    let c = a.buf.caret.line
+    let from: u64 = 0
+    let to = a.buf.lines.len()
+    if to > 200 { from = if c > 80 { c - 80 } else { 0 }; to = std.num.min<u64>(c + 80, to) }
+    let out = ""
+    let caret: u64 = 0
+    let anchor: u64 = 0
+    for i in from..to {
+        if i == c { caret = out.len() + a.buf.caret.at }
+        if i == a.buf.anchor.line { anchor = out.len() + a.buf.anchor.at }
+        out.push(a.buf.lines[i])
+        if i + 1 < to { out.push("\n") }
+    }
+    if a.buf.anchor.line >= to { anchor = out.len() }
+    (out, anchor, caret)
+}
+
+pub fn Area.draw<Msg>(a: Area, mut v: ui.View<Msg>, key: str, label: str, look: kit.Palette, focused: bool, send: |move Act| -> Msg) {
+    let t = look.colors()
+    let ground = v.style(ui.Style { bg: .Some(t.bg), clip_children: true, direction: .LeftToRight })
+    let gutter = a.gutter()
+    let font = ui.Font.sized(a.size, FACE)
+    let small = ui.Font.aligned(a.size * 0.85, FACE, .Right)
+    let (from, to) = a.buf.selection()
+    let caret_box = ui.Rect.new(gutter, 0.0, 2.0, a.line_h)
+    v.stack(key, ui.Box { style: ground, w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h } }) { mut v =>
+        let sel = ui.Color { a: 0.35, ..look.accent }
+        let mark = ui.Color.from_rgb(if look.dark { 0x6b5a14 } else { 0xffe27a }, 1.0)
+        let here = ui.Color.over_srgb(t.bg, t.text, 0.05)
+        for r in a.rows {
+            let x0 = a.row_x(r)
+            if r.line == a.buf.caret.line && from == to { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, r.y, a.w, a.line_h), fill: here }) }
+            if a.search != "" {
+                for m in a.buf.matches(r.line, a.search, a.search_exact) {
+                    let lo = std.num.max<u64>(m, r.from)
+                    let hi = std.num.min<u64>(m + a.search.len(), r.to)
+                    if lo < hi { for (l, h) in cover(r, lo, hi) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 + l, r.y + 1.0, h - l, a.line_h - 2.0), fill: mark, radius: 2.0 }) } }
+                }
+            }
+            if from != to && r.line >= from.line && r.line <= to.line {
+                let lo = if r.line == from.line { std.num.max<u64>(from.at, r.from) } else { r.from }
+                let hi = if r.line == to.line { std.num.min<u64>(to.at, r.to) } else { r.to }
+                if lo < hi { for (l, h) in cover(r, lo, hi) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 + l, r.y, h - l, a.line_h), fill: sel }) } }
+                // A little more shows that the line end is selected too.
+                if r.line < to.line && r.to == a.buf.lines[r.line].len() && !r.rtl { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 + r.width, r.y, a.size * 0.5, a.line_h), fill: sel }) }
+            }
+        }
+        for r in a.rows {
+            let x0 = a.row_x(r)
+            let text = a.buf.lines[r.line]
+            for p in r.pieces {
+                if x0 + p.x > a.w || x0 + p.x + p.w < 0.0 || p.tone == .Space { continue }
+                let _ = v.paint_text(text[p.from..p.to].clone(), ui.PaintText { at: ui.Rect.new(x0 + p.x, r.y, p.w + 4.0, a.line_h), color: ink(p.tone, look), font })
+            }
+        }
+        if a.numbers {
+            // Covers what scrolled under the line numbers.
+            if a.left > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, gutter - 4.0, a.h), fill: t.bg }) }
+            for r in a.rows {
+                if r.from == 0 { let _ = v.paint_text("${r.line + 1}", ui.PaintText { at: ui.Rect.new(0.0, r.y, gutter - 12.0, a.line_h), color: if r.line == a.buf.caret.line { t.text } else { t.muted }, font: small }) }
+            }
+        }
+        if a.caret_at() is .Some((x, y)) {
+            let after = x
+            if a.compose != "" {
+                // Words an input method is working on stand over the text, underlined.
+                let cw = std.text.grapheme_width(a.compose).to_f32() * a.size * 0.6
+                for c in a.compose.chars() { let u: u32 = c; cw += if u >= 0x2e80 { a.size } else { a.size * 0.62 } }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, cw, a.line_h), fill: t.surface })
+                let _ = v.paint_text(a.compose, ui.PaintText { at: ui.Rect.new(x, y, cw + 8.0, a.line_h), color: t.text, font })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + a.line_h - 2.0, cw, 2.0), fill: look.accent })
+                after = x + cw
+            }
+            if focused { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(after - 1.0, y + 1.0, 2.0, a.line_h - 2.0), fill: t.text }) }
+            caret_box = ui.Rect.new(x, y, 2.0, a.line_h)
+        }
+        // The scroll bar shows which part of the lines is in view.
+        let n = a.buf.lines.len()
+        let seen = a.rows.len()
+        if seen > 0 && (a.top > 0 || a.rows[seen - 1].line + 1 < n || a.rows[seen - 1].y + a.line_h > a.h) {
+            let share = std.num.clamp<f32>(seen.to_f32() / (n + seen).to_f32(), 0.0, 1.0)
+            let bar = std.num.max<f32>(a.h * share, 24.0)
+            let y = (a.h - bar) * a.top.to_f32() / std.num.max<u64>(n - 1, 1).to_f32()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.w - 8.0, y, 6.0, bar), fill: ui.Color.over_srgb(t.bg, t.text, 0.35), radius: 3.0 })
+        }
+    }
+    let (text, anchor, caret) = a.spoken()
+    v.edit_surface(label, text, anchor, caret, caret_box)
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key).with(.Text).with(.Composing)) { move e =>
+        match e.kind {
+            .Down { button, clicks } => if button is .Left { .Send(send(.Down { x: e.x, y: e.y, clicks, extend: e.mods.shift })) } else { .Pass }
+            .Move => if a.drag == .None { .Pass } else { .Send(send(.Drag { x: e.x, y: e.y })) }
+            .Up { .. } | .Cancel => .Send(send(.Up))
+            .Wheel { dx, dy, precise } => .Send(send(.Wheel { dx, dy, precise }))
+            .Key { key, .. } => if takes(key, e.mods) { .Send(send(.Key { key, mods: e.mods })) } else { .Pass }
+            .Text { text } => .Send(send(.Text(text)))
+            .Composing { text, .. } => .Send(send(.Composing(text)))
+            _ => .Pass
+        }
+    }
+}

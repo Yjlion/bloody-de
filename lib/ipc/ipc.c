@@ -6,11 +6,13 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -223,4 +225,35 @@ int64_t bloody_ipc_watch_drain(int32_t fd) {
     int64_t all = 0;
     for (ssize_t n; (n = read(fd, buf, sizeof buf)) > 0;) all += n;
     return all;
+}
+
+// Puts new contents in the place of a file, all at once, and keeps its permissions and owner. The caller
+// resolves links first. Returns 0 or -errno; -EPERM means that the owner or group cannot be kept, or that
+// the file has more than one name, and nothing was done.
+int32_t bloody_ipc_replace(const uint8_t *path, size_t len, const uint8_t *data, size_t size) {
+    char p[4096], tmp[4160];
+    struct stat st;
+    if (len >= sizeof p) return -ENAMETOOLONG;
+    memcpy(p, path, len);
+    p[len] = 0;
+    if (lstat(p, &st) < 0) return -errno;
+    if (!S_ISREG(st.st_mode) || st.st_nlink > 1) return -EPERM;
+    char *slash = strrchr(p, '/');
+    int dir_len = slash ? (int)(slash - p) + 1 : 0;
+    snprintf(tmp, sizeof tmp, "%.*s.bloody-XXXXXX", dir_len, p);
+    int fd = mkostemp(tmp, O_CLOEXEC);
+    if (fd < 0) return -errno;
+    int e = 0;
+    if ((st.st_uid != geteuid() || st.st_gid != getegid()) && fchown(fd, st.st_uid, st.st_gid) < 0) e = EPERM;
+    if (!e && fchmod(fd, st.st_mode & 07777) < 0) e = errno;
+    for (size_t at = 0; !e && at < size;) {
+        ssize_t n = write(fd, data + at, size - at);
+        if (n < 0 && errno != EINTR) e = errno;
+        if (n > 0) at += (size_t)n;
+    }
+    if (!e && fsync(fd) < 0) e = errno;
+    if (close(fd) < 0 && !e) e = errno;
+    if (!e && rename(tmp, p) < 0) e = errno;
+    if (e) unlink(tmp);
+    return -e;
 }

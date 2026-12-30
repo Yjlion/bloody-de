@@ -1,0 +1,12 @@
+/// `folder`: what is in a folder, how it is shown, and the dialog for opening and saving files.
+Package {
+    name: "folder"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "shell" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

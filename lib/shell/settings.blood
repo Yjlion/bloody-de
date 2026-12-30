@@ -30,6 +30,10 @@ pub struct Settings {
     pub screen_reader: bool = false
     pub show_hidden: bool = false
     pub calc_scientific: bool = false
+    pub edit_wrap: bool = true
+    pub edit_numbers: bool = true
+    /// Size of the text in the editor, in points.
+    pub edit_size: f64 = 14.0
 }
 
 /// The fit's name in the settings file.
@@ -107,6 +111,10 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
     t = table(doc, "calculator")
     if t.get_bool("scientific") is .Some(v) { s.calc_scientific = v }
+    t = table(doc, "editor")
+    if t.get_bool("wrap") is .Some(v) { s.edit_wrap = v }
+    if t.get_bool("line_numbers") is .Some(v) { s.edit_numbers = v }
+    if number(t, "size") is .Some(v) { s.edit_size = std.num.clamp(v, 8.0, 40.0) }
 }
 
 /// Only characters XKB names use, so that a value can go into a configuration file unquoted.

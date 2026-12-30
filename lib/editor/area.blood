@@ -1,0 +1,631 @@
+/// The text area: which lines show, where each character stands, and what keys and the mouse do.
+/// Only the lines in view are measured, so the length of the file does not matter.
+namespace editor
+
+/// A stretch of one row that is drawn in one colour.
+struct Piece { from: u64, to: u64, x: f32, w: f32, tone: syntax.Tone }
+
+/// One row on screen: a line, or a part of one that was wrapped.
+struct Row {
+    line: u64
+    from: u64
+    to: u64
+    y: f32 = 0.0
+    /// Byte offsets in the line where the caret can stand, and their places from the row's left edge.
+    stops: Vec<u64> = []
+    xs: Vec<f32> = []
+    width: f32 = 0.0
+    /// The row reads from right to left, so it starts at the right.
+    rtl: bool = false
+    /// The right-to-left and left-to-right parts are mixed.
+    mixed: bool = false
+    pieces: Vec<Piece> = []
+}
+
+/// What happened in the text area. `Area.act` takes it.
+pub enum Act {
+    Down { x: f32, y: f32, clicks: u32, extend: bool }
+    Drag { x: f32, y: f32 }
+    Up
+    Wheel { dx: f32, dy: f32, precise: bool }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text(str)
+    /// Text an input method is still working on.
+    Composing(str)
+}
+
+pub struct Area {
+    pub buf: Buffer
+    pub size: f32 = 14.0
+    pub wrap: bool = true
+    pub numbers: bool = true
+    priv language: syntax.Lang = .Plain
+    pub language_name: str = ""
+    /// Marks every match of this.
+    pub search: str = ""
+    pub search_exact: bool = false
+    /// The window, for measuring text and the clipboard. 0 measures roughly, for tests.
+    pub host: u64 = 0
+    priv w: f32 = 600.0
+    priv h: f32 = 400.0
+    priv line_h: f32 = 20.0
+    priv rows: Vec<Row> = []
+    priv rows_rev: u64 = 0
+    priv rows_key: str = ""
+    priv top: u64 = 0
+    /// How far the top line is scrolled out, in points.
+    priv shift: f32 = 0.0
+    priv left: f32 = 0.0
+    /// Where moving up and down aims.
+    priv goal: Option<f32> = .None
+    priv drag: Drag = .None
+    priv compose: str = ""
+    /// The lexer as it is before each line; as many as are known.
+    priv lexers: Vec<syntax.Lexer> = []
+    priv lexed_rev: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum Drag { None, Text, Bar }
+
+const PAD: f32 = 8.0
+const BAR: f32 = 12.0
+const FACE: u8 = ui.FACE_MONO
+
+pub fn Area.new(text: str) -> Area { Area { buf: Buffer.new(text) } }
+
+/// Shows another text and forgets the scroll position.
+pub fn Area.load(mut a: Area, text: str) {
+    a.buf = Buffer.new(text)
+    a.rows.clear(); a.lexers.clear(); a.top = 0; a.shift = 0.0; a.left = 0.0; a.goal = .None; a.compose = ""
+}
+
+fn Area.gutter(a: Area) -> f32 {
+    if !a.numbers { return PAD }
+    let digits: u64 = 1
+    let n = a.buf.lines.len()
+    while n >= 10 { n = n / 10; digits += 1 }
+    std.num.max<u64>(digits, 2).to_f32() * a.size * 0.62 + 18.0
+}
+
+/// Room for a row between the line numbers and the scroll bar.
+fn Area.room(a: Area) -> f32 { std.num.max<f32>(a.w - a.gutter() - PAD - BAR, 40.0) }
+
+/// Measures a stretch of a line. Tabs reach to the next multiple of four spaces.
+fn Area.measure(a: Area, text: str, from: u64, to: u64) -> (Vec<u64>, Vec<f32>, f32, bool) needs { ui.WindowHost } {
+    let stops: Vec<u64> = [from]
+    let xs: Vec<f32> = [0.0]
+    let width: f32 = 0.0
+    let mixed = false
+    let tab = a.size * 0.6 * 4.0
+    let at = from
+    while at < to {
+        if text.byte(at) == '\t' {
+            width = (std.f32.floor(width / tab + 0.01) + 1.0) * tab
+            at += 1
+            stops.push(at); xs.push(width)
+            continue
+        }
+        let end = at
+        while end < to && text.byte(end) != '\t' { end += 1 }
+        let part = text[at..end].clone()
+        let marks: Vec<u64> = [0]
+        let i: u64 = 0
+        while i < part.len() { i = part.next_grapheme(i); marks.push(i) }
+        let got: Vec<f32> = []
+        let far: f32 = 0.0
+        if ui.host_field_offsets(a.host, std.bytes.of_str(part), a.size, ui.Font.sized(a.size, FACE).measure_key().to_u64(), marks, mut got) == marks.len() {
+            for n in 0..got.len() { if got[n] > far { far = got[n] }; if n > 0 && got[n] < got[n - 1] { mixed = true } }
+        } else {
+            got.clear()
+            got.push(0.0)
+            for n in 1..marks.len() { far += std.text.grapheme_width(part[marks[n - 1]..marks[n]]).to_f32() * a.size * 0.6; got.push(far) }
+        }
+        // A right-to-left stretch begins at its right end.
+        if got[0] != 0.0 { let last = xs.len() - 1; xs[last] = width + got[0] }
+        for n in 1..marks.len() { stops.push(at + marks[n]); xs.push(width + got[n]) }
+        width += far
+        at = end
+    }
+    (stops, xs, width, mixed)
+}
+
+/// Whether the first letter with a direction is a right-to-left one.
+fn reads_left(text: str) -> bool {
+    let n: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        if (u >= 0x590 && u <= 0x8ff) || (u >= 0xfb1d && u <= 0xfefc) { return true }
+        if (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= 0xc0 && u < 0x590) || (u >= 0x3000 && u < 0xfb00) { return false }
+        n += 1
+        if n > 200 { return false }
+    }
+    false
+}
+
+/// The rows of one line, from the top.
+fn Area.layout(a: Area, line: u64) -> Vec<Row> needs { ui.WindowHost } {
+    let text = a.buf.lines[line]
+    let out: Vec<Row> = []
+    let rtl = reads_left(text)
+    let (stops, xs, width, mixed) = a.measure(text, 0, text.len())
+    let room = a.room()
+    if !a.wrap || width <= room {
+        out.push(Row { line, from: 0, to: text.len(), stops: move stops, xs: move xs, width, rtl, mixed })
+        return out
+    }
+    let first: u64 = 0
+    let n = stops.len()
+    while first + 1 < n {
+        let used: f32 = 0.0
+        let i = first
+        // The stop after the last space that fits.
+        let space: Option<u64> = .None
+        while i + 1 < n {
+            let step = std.f32.abs(xs[i + 1] - xs[i])
+            let blank = text.byte(stops[i]) == ' '
+            // Changes of direction make one stop look far away; such a step counts as a letter.
+            used += if mixed { std.num.min<f32>(step, a.size * 1.1) } else { step }
+            if used > room && !blank && i > first { break }
+            i += 1
+            if blank || (step > a.size * 0.9 && text.byte(stops[i - 1]) >= 0xe3) { space = .Some(i) }
+        }
+        if i + 1 < n && space is .Some(s) { i = s }
+        let from = stops[first]
+        let to = stops[i]
+        if mixed || rtl {
+            let (ps, px, pw, pm) = a.measure(text, from, to)
+            out.push(Row { line, from, to, stops: move ps, xs: move px, width: pw, rtl, mixed: pm })
+        } else {
+            let ps: Vec<u64> = []
+            let px: Vec<f32> = []
+            for k in first..i + 1 { ps.push(stops[k]); px.push(xs[k] - xs[first]) }
+            out.push(Row { line, from, to, width: px[px.len() - 1], stops: move ps, xs: move px, rtl })
+        }
+        first = i
+    }
+    out
+}
+
+/// Cuts a row into pieces: at tabs, and where the colour changes.
+fn Area.color(a: Area, mut r: Row, spans: [syntax.Span]) {
+    let text = a.buf.lines[r.line]
+    r.pieces.clear()
+    let i: u64 = 0
+    let s: u64 = 0
+    let last = r.stops.len() - 1
+    while i < last {
+        let from = i
+        if text.byte(r.stops[i]) == '\t' { i += 1; continue }
+        // Mixed directions are drawn whole, because their characters do not stand in order.
+        let tone: syntax.Tone = .Plain
+        let limit = r.to
+        if !r.mixed && !r.rtl {
+            while s < spans.len() && spans[s].end <= r.stops[i] { s += 1 }
+            if s < spans.len() { if spans[s].start <= r.stops[i] { tone = spans[s].tone; limit = spans[s].end } else { limit = spans[s].start } }
+        }
+        while i < last && r.stops[i] < limit && text.byte(r.stops[i]) != '\t' { i += 1 }
+        if i == from { i += 1 }
+        let lo = r.xs[from]
+        let hi = lo
+        if r.mixed || r.rtl { lo = 0.0; hi = r.width; for k in from..i + 1 { if r.xs[k] > hi { hi = r.xs[k] } } } else { hi = r.xs[i] }
+        r.pieces.push(Piece { from: r.stops[from], to: r.stops[i], x: lo, w: hi - lo, tone })
+    }
+}
+
+fn Area.height_of(a: Area, line: u64) -> f32 needs { ui.WindowHost } {
+    if !a.wrap { return a.line_h }
+    a.layout(line).len().to_f32() * a.line_h
+}
+
+fn Area.scroll_by(mut a: Area, dy: f32) needs { ui.WindowHost } {
+    a.shift += dy
+    while a.shift < 0.0 {
+        if a.top == 0 { a.shift = 0.0; return }
+        a.top -= 1
+        a.shift += a.height_of(a.top)
+    }
+    loop {
+        let h = a.height_of(a.top)
+        // The last line can go up to the top edge, but not out of view.
+        if a.top + 1 >= a.buf.lines.len() { a.shift = std.num.min<f32>(a.shift, h - a.line_h); return }
+        if a.shift < h { return }
+        a.shift -= h
+        a.top += 1
+    }
+}
+
+/// Works out the rows in view. Call it after anything changed, before drawing.
+pub fn Area.arrange(mut a: Area, w: f32, h: f32) needs { ui.WindowHost } {
+    a.w = w
+    a.h = h
+    a.line_h = std.f32.floor(a.size * 1.5 + 0.5)
+    a.top = std.num.min<u64>(a.top, a.buf.lines.len() - 1)
+    let key = "${a.host} ${a.size} ${a.wrap} ${a.room()} ${a.language_name}"
+    let same = key == a.rows_key && a.rows_rev == a.buf.rev
+    let kept = std.mem.replace(mut a.rows, [])
+    a.rows_key = key
+    a.rows_rev = a.buf.rev
+    let y = 0.0 - a.shift
+    let line = a.top
+    let k: u64 = 0
+    while y < h && line < a.buf.lines.len() {
+        while k < kept.len() && kept[k].line < line { k += 1 }
+        let found = false
+        if same && k < kept.len() && kept[k].line == line && kept[k].from == 0 {
+            let whole = k
+            while whole < kept.len() && kept[whole].line == line { whole += 1 }
+            // The last line in view may not have all its rows.
+            if whole < kept.len() {
+                while k < whole { let r = std.mem.replace(mut kept[k], Row { line: 0, from: 0, to: 0 }); r.y = y; y += a.line_h; a.rows.push(move r); k += 1 }
+                found = true
+            }
+        }
+        if !found {
+            let spans = a.spans(line)
+            for r in a.layout(line) {
+                let row = r.clone()
+                row.y = y
+                a.color(mut row, spans)
+                y += a.line_h
+                a.rows.push(move row)
+            }
+        }
+        line += 1
+    }
+}
+
+/// The colours of one line. What came before decides, for instance inside a long comment.
+fn Area.spans(mut a: Area, line: u64) -> Vec<syntax.Span> {
+    let out: Vec<syntax.Span> = []
+    if a.language == .Plain { return out }
+    if a.lexers.len() == 0 { a.lexers.push(a.first_lexer()) }
+    let sink: Vec<syntax.Span> = []
+    while a.lexers.len() <= line {
+        let i = a.lexers.len() - 1
+        let lex = a.lexers[i]
+        sink.clear()
+        syntax.lex_line(mut lex, a.buf.lines[i], mut sink)
+        a.lexers.push(lex)
+    }
+    let lex = a.lexers[line]
+    syntax.lex_line(mut lex, a.buf.lines[line], mut out)
+    out
+}
+
+/// Forgets the colours from a line on, after it changed.
+fn Area.stale(mut a: Area, line: u64) { if a.lexers.len() > line + 1 { a.lexers.truncate(line + 1) } }
+
+pub fn Area.set_language(mut a: Area, name: str) {
+    a.language = syntax.lang_from_name(name)
+    a.language_name = name.clone()
+    a.lexers.clear()
+    a.rows_key = ""
+}
+
+fn Area.first_lexer(a: Area) -> syntax.Lexer { syntax.start(a.language_name) }
+
+/// Where the row starts, from the left edge of the text area.
+fn Area.row_x(a: Area, r: Row) -> f32 {
+    let x = a.gutter() - a.left
+    if r.rtl && a.wrap { x + std.num.max<f32>(a.room() - r.width, 0.0) } else { x }
+}
+
+fn Row.x_of(r: Row, at: u64) -> f32 {
+    let lo: u64 = 0
+    let hi = r.stops.len()
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if r.stops[mid] <= at { lo = mid } else { hi = mid } }
+    r.xs[lo]
+}
+
+/// The row a place is on, if it is in view. At a wrap the later row has it.
+fn Area.row_of(a: Area, p: Pos) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..a.rows.len() { if a.rows[i].line == p.line && p.at >= a.rows[i].from && p.at <= a.rows[i].to { best = .Some(i) } }
+    best
+}
+
+/// Where the caret stands, if it is in view.
+fn Area.caret_at(a: Area) -> Option<(f32, f32)> {
+    let i = a.row_of(a.buf.caret)?
+    let r = a.rows[i]
+    .Some((a.row_x(r) + r.x_of(a.buf.caret.at), r.y))
+}
+
+fn Area.nearest(a: Area, r: Row, x: f32) -> u64 {
+    let want = x - a.row_x(r)
+    let best: u64 = 0
+    for i in 1..r.stops.len() { if std.f32.abs(r.xs[i] - want) < std.f32.abs(r.xs[best] - want) { best = i } }
+    let at = r.stops[best]
+    // The end of a wrapped row is the start of the next; stay on this one.
+    if best > 0 && best + 1 == r.stops.len() && at < a.buf.lines[r.line].len() { r.stops[best - 1] } else { at }
+}
+
+/// The place under a point.
+fn Area.hit(a: Area, x: f32, y: f32) -> Pos {
+    if a.rows.len() == 0 { return Pos {} }
+    let i: u64 = 0
+    while i + 1 < a.rows.len() && a.rows[i + 1].y <= y { i += 1 }
+    let r = a.rows[i]
+    if y >= r.y + a.line_h && r.line + 1 == a.buf.lines.len() { return a.buf.end() }
+    Pos { line: r.line, at: a.nearest(r, x) }
+}
+
+/// Scrolls until the caret is in view.
+pub fn Area.reveal(mut a: Area) needs { ui.WindowHost } {
+    let w = a.w
+    let h = a.h
+    a.arrange(w, h)
+    if a.row_of(a.buf.caret) is .None {
+        let above = a.buf.caret.line < a.top
+        let near = a.buf.caret.line + 2 >= a.top && a.buf.caret.line <= a.top + a.rows.len() + 1
+        a.top = a.buf.caret.line
+        a.shift = 0.0
+        // A caret just out of view moves in at the edge, a far one in the middle.
+        if !above || !near { a.scroll_by(0.0 - (if near { h - a.line_h } else { h * 0.5 })) }
+        a.arrange(w, h)
+    }
+    if a.caret_at() is .Some((x, y)) {
+        if y < 0.0 { a.scroll_by(y) } else if y + a.line_h > h { a.scroll_by(y + a.line_h - h) }
+        if !a.wrap {
+            let edge = a.gutter()
+            if x < edge { a.left = std.num.max<f32>(a.left - (edge - x) - 40.0, 0.0) } else if x > a.w - BAR - PAD { a.left += x - (a.w - BAR - PAD) + 40.0 }
+        } else { a.left = 0.0 }
+    }
+    a.arrange(w, h)
+}
+
+fn Area.go(mut a: Area, p: Pos, extend: bool) {
+    a.buf.settle()
+    a.buf.caret = p
+    if !extend { a.buf.anchor = p }
+}
+
+/// Moves by rows, keeping the distance from the edge.
+fn Area.vertical(mut a: Area, rows: i64, extend: bool) needs { ui.WindowHost } {
+    a.reveal()
+    let Some(at) = a.caret_at() else { return }
+    let goal = a.goal ?? at.0
+    let Some(from) = a.row_of(a.buf.caret) else { return }
+    let line = a.buf.caret.line
+    let own = a.layout(line)
+    // The row within its line.
+    let i = from
+    let sub: i64 = 0
+    while i > 0 && a.rows[i - 1].line == line { i -= 1; sub += 1 }
+    if a.rows[i].from != 0 { sub = 0; for k in 0..own.len() { if own[k].from == a.rows[from].from { sub = k.to_i64() } } }
+    let left = rows
+    let count = own.len().to_i64()
+    loop {
+        let want = sub + left
+        if want >= 0 && want < count { sub = want; break }
+        if want < 0 {
+            if line == 0 { a.go(Pos {}, extend); a.goal = .Some(goal); return }
+            left = want + (if a.wrap { a.layout(line - 1).len().to_i64() } else { 1 })
+            line -= 1
+            count = if a.wrap { a.layout(line).len().to_i64() } else { 1 }
+            sub = 0
+        } else {
+            if line + 1 >= a.buf.lines.len() { let e = a.buf.end(); a.go(e, extend); a.goal = .Some(goal); return }
+            left = want - count
+            line += 1
+            count = if a.wrap { a.layout(line).len().to_i64() } else { 1 }
+            sub = 0
+        }
+    }
+    let target = a.layout(line)
+    let p = Pos { line, at: a.nearest(target[sub.to_u64()], goal) }
+    a.go(p, extend)
+    a.goal = .Some(goal)
+}
+
+/// Whether `act` has a use for this key. The others are left to the window.
+pub fn takes(key: ui.KeyIn, m: ui.Mods) -> bool {
+    if m.opt || m.ctrl { return false }
+    match key {
+        .Left | .Right | .Home | .End | .Backspace | .Delete | .Up | .Down | .PageUp | .PageDown | .Insert => true
+        .Enter | .Space => !m.cmd
+        .Tab => !m.cmd
+        .Char { ch } => m.cmd && !m.shift && (ch == 'a' || ch == 'c' || ch == 'x' || ch == 'v' || ch == 'z' || ch == 'y') || m.cmd && m.shift && ch == 'z'
+        _ => false
+    }
+}
+
+/// Copies the selection to the clipboard.
+pub fn Area.put_away(a: Area) needs { ui.WindowHost } { if a.buf.has_selection() { let _ = ui.engine.host_clipboard_write(a.host, a.buf.selected()) } }
+
+pub fn Area.cut(mut a: Area) needs { ui.WindowHost } { if a.buf.has_selection() { a.put_away(); a.edit("") } }
+
+pub fn Area.paste(mut a: Area) needs { ui.WindowHost } { if ui.engine.host_clipboard_read(a.host) is .Some(t) { let (f, to) = a.buf.selection(); a.stale(f.line); a.buf.replace(f, to, t); a.reveal() } }
+
+/// Types over the selection.
+pub fn Area.edit(mut a: Area, text: str) needs { ui.WindowHost } {
+    let (from, _) = a.buf.selection()
+    a.stale(from.line)
+    a.buf.insert(text)
+    a.goal = .None
+    a.reveal()
+}
+
+/// Takes back or repeats a step. Which lines it touches is not known, so all colours are worked out again.
+pub fn Area.undo(mut a: Area) needs { ui.WindowHost } { a.lexers.clear(); let _ = a.buf.undo(); a.reveal() }
+pub fn Area.redo(mut a: Area) needs { ui.WindowHost } { a.lexers.clear(); let _ = a.buf.redo(); a.reveal() }
+
+/// Selects the next or previous match. Returns false if there is none.
+pub fn Area.find(mut a: Area, forward: bool) -> bool needs { ui.WindowHost } {
+    let Some(hit) = a.buf.find(a.search, a.search_exact, forward) else { return false }
+    let (from, to) = hit
+    a.buf.settle()
+    a.buf.anchor = from
+    a.buf.caret = to
+    a.goal = .None
+    a.reveal()
+    true
+}
+
+/// Replaces the selected match and goes to the next.
+pub fn Area.replace_one(mut a: Area, with: str) needs { ui.WindowHost } {
+    let got = a.buf.selected()
+    if got != "" && (got == a.search || (!a.search_exact && got.lower() == a.search.lower())) { let (f, t) = a.buf.selection(); a.stale(f.line); a.buf.replace(f, t, with) }
+    let _ = a.find(true)
+}
+
+pub fn Area.replace_all(mut a: Area, with: str) -> u64 needs { ui.WindowHost } {
+    a.lexers.clear()
+    let n = a.buf.replace_all(a.search, with, a.search_exact)
+    a.reveal()
+    n
+}
+
+fn Area.key(mut a: Area, key: ui.KeyIn, m: ui.Mods) needs { ui.WindowHost } {
+    let c = a.buf.caret
+    let page = std.num.max<i64>((a.h / a.line_h).to_i64() - 2, 1)
+    match key {
+        .Up => { if m.cmd { a.scroll_by(0.0 - a.line_h) } else { a.vertical(-1, m.shift); a.reveal() }; return }
+        .Down => { if m.cmd { a.scroll_by(a.line_h) } else { a.vertical(1, m.shift); a.reveal() }; return }
+        .PageUp => { a.vertical(0 - page, m.shift); a.reveal(); return }
+        .PageDown => { a.vertical(page, m.shift); a.reveal(); return }
+        .Left | .Right => {
+            // Arrows follow the direction in which the line reads.
+            let forward = (key is .Right) != reads_left(a.buf.lines[c.line])
+            if a.buf.has_selection() && !m.shift && !m.cmd { let (f, t) = a.buf.selection(); a.go(if forward { t } else { f }, false) }
+            else { let p = if m.cmd { a.buf.word(c, forward) } else { a.buf.beside(c, forward) }; a.go(p, m.shift) }
+        }
+        .Home => {
+            if m.cmd { a.go(Pos {}, m.shift) } else {
+                let from: u64 = if a.row_of(c) is .Some(i) { a.rows[i].from } else { 0 }
+                // Once to the first letter, again to the edge.
+                let first = std.num.max<u64>(lead(a.buf.lines[c.line]), from)
+                a.go(Pos { line: c.line, at: if c.at == first { from } else { first } }, m.shift)
+            }
+        }
+        .End => {
+            if m.cmd { let e = a.buf.end(); a.go(e, m.shift) } else {
+                let n = a.buf.lines[c.line].len()
+                let to = if a.row_of(c) is .Some(i) { a.rows[i].to } else { n }
+                let at = if to < n { ui.doc.boundary(a.buf.lines[c.line], to - 1, .Before) } else { n }
+                a.go(Pos { line: c.line, at }, m.shift)
+            }
+        }
+        .Backspace => { let (f, _) = a.buf.selection(); a.stale(if f.line > 0 { f.line - 1 } else { 0 }); a.buf.delete(false, m.cmd) }
+        .Delete => if m.shift { a.cut() } else { let (f, _) = a.buf.selection(); a.stale(f.line); a.buf.delete(true, m.cmd) }
+        .Insert => if m.shift { a.paste() } else if m.cmd { a.put_away() }
+        .Enter => { let (f, _) = a.buf.selection(); a.stale(f.line); a.buf.new_line() }
+        .Space => { a.edit(" "); return }
+        .Tab => { let (f, _) = a.buf.selection(); a.stale(f.line); a.buf.indent(!m.shift) }
+        .Char { ch } => {
+            if ch == 'a' { a.buf.select_all(); return }
+            if ch == 'c' { a.put_away(); return }
+            if ch == 'x' { a.cut() } else if ch == 'v' { a.paste() } else if ch == 'y' || m.shift { a.redo() } else if ch == 'z' { a.undo() }
+        }
+        _ => return
+    }
+    a.goal = .None
+    a.reveal()
+}
+
+fn Area.bar_to(mut a: Area, y: f32) {
+    let n = a.buf.lines.len()
+    let share = std.num.clamp<f32>(y / std.num.max<f32>(a.h, 1.0), 0.0, 1.0)
+    a.top = std.num.min<u64>((share * n.to_f32()).to_u64(), n - 1)
+    a.shift = 0.0
+}
+
+/// Takes in what the user did.
+pub fn Area.act(mut a: Area, move what: Act) needs { ui.WindowHost } {
+    match what {
+        .Down { x, y, clicks, extend } => {
+            a.goal = .None
+            if x > a.w - BAR { a.drag = .Bar; a.bar_to(y) } else {
+                let p = a.hit(x, y)
+                a.drag = .Text
+                if clicks == 2 { a.buf.select_word(p); a.drag = .None }
+                else if clicks >= 3 { a.buf.settle(); a.buf.anchor = Pos { line: p.line, at: 0 }; a.buf.caret = if p.line + 1 < a.buf.lines.len() { Pos { line: p.line + 1, at: 0 } } else { a.buf.end() }; a.drag = .None }
+                else { a.go(p, extend) }
+            }
+        }
+        .Drag { x, y } => match a.drag {
+            .Bar => a.bar_to(y)
+            .Text => {
+                if y < 0.0 { a.scroll_by(0.0 - a.line_h) } else if y > a.h { a.scroll_by(a.line_h) }
+                let w = a.w; let h = a.h
+                a.arrange(w, h)
+                let p = a.hit(x, std.num.clamp<f32>(y, 0.0, a.h))
+                a.buf.caret = p
+            }
+            .None => return
+        }
+        .Up => { a.drag = .None; return }
+        .Wheel { dx, dy, precise } => {
+            let step: f32 = if precise { 1.0 } else { a.line_h * 3.0 }
+            a.scroll_by(if precise { dy } else if dy > 0.0 { step } else if dy < 0.0 { 0.0 - step } else { 0.0 })
+            if !a.wrap { a.left = std.num.max<f32>(a.left + (if precise { dx } else { dx * 40.0 }), 0.0) }
+        }
+        .Key { key, mods } => a.key(key, mods)
+        .Text(t) => { a.compose = ""; a.edit(t); return }
+        .Composing(t) => a.compose = t
+    }
+    let w = a.w; let h = a.h
+    a.arrange(w, h)
+}
+
+fn open(text: str, w: f32) -> Area needs { ui.WindowHost } {
+    let a = Area.new(text)
+    a.size = 10.0
+    a.numbers = false
+    a.arrange(w, 150.0)
+    a
+}
+
+
+
+const NONE: ui.Mods = ui.Mods {}
+
+test "long lines wrap at spaces and the caret follows rows" {
+    provide { ui.WindowHost } {
+        // Characters are 6 points wide without a window: 20 of them fit.
+        let a = open("one two three four five six seven\nend", 148.0)
+        assert a.rows.len() == 3 && a.rows[0].to == 19 && a.rows[1].from == 19 && a.rows[2].line == 1
+        a.act(.Down { x: 8.0 + 6.0 * 4.0, y: 3.0, clicks: 1, extend: false })
+        a.act(.Up)
+        assert at(a.buf) == "0:4"
+        a.act(.Key { key: .Down, mods: NONE }); assert at(a.buf) == "0:23"
+        a.act(.Key { key: .Down, mods: NONE }); assert at(a.buf) == "1:3"
+        a.act(.Key { key: .Up, mods: NONE }); assert at(a.buf) == "0:23"
+        a.act(.Key { key: .Home, mods: NONE }); assert at(a.buf) == "0:19"
+        a.act(.Key { key: .Up, mods: ui.Mods { shift: true } }); assert a.buf.selected() == "one two three four "
+        a.act(.Text("x")); assert a.buf.lines[0] == "xfive six seven" && a.rows.len() == 2
+        a.wrap = false
+        a.act(.Key { key: .End, mods: NONE }); assert a.rows.len() == 2 && at(a.buf) == "0:15"
+    }
+}
+
+test "a long text scrolls to the caret" {
+    provide { ui.WindowHost } {
+        let text = ""
+        for i in 0u64..500u64 { text.push("line $i\n") }
+        let a = open(text, 300.0)
+        assert a.rows.len() == 10
+        a.act(.Key { key: .End, mods: ui.Mods { cmd: true } })
+        assert at(a.buf) == "500:0" && a.caret_at() is .Some(_)
+        a.act(.Key { key: .PageUp, mods: NONE }); assert at(a.buf) == "492:0"
+        a.act(.Wheel { dx: 0.0, dy: -99.0, precise: true })
+        assert a.rows.len() <= 11
+        a.buf.go_to(40); a.reveal(); assert a.caret_at() is .Some(_)
+        a.act(.Key { key: .Home, mods: ui.Mods { cmd: true } }); assert a.top == 0 && a.shift == 0.0
+        a.act(.Down { x: 298.0, y: 75.0, clicks: 1, extend: false }); assert a.top == 250
+    }
+}
+
+test "colours follow the lines before" {
+    provide { ui.WindowHost } {
+        let a = open("int a;\n/* start\nstill */ int b;\n\tif (a) return 1;", 400.0)
+        a.set_language("c")
+        a.arrange(400.0, 150.0)
+        assert a.rows[1].pieces[0].tone == .Comment && a.rows[2].pieces[0].tone == .Comment
+        assert a.rows[3].pieces[0].x == 24.0
+        a.buf.caret = Pos { line: 1, at: 0 }; a.buf.anchor = a.buf.caret
+        a.act(.Key { key: .Delete, mods: NONE }); a.act(.Key { key: .Delete, mods: NONE })
+        assert a.rows[2].pieces[0].tone != .Comment
+    }
+}
