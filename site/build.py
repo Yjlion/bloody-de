@@ -37,7 +37,7 @@ sudo pacman -Syu bloody-de"""
 GREETER = {"Debian": "sudo apt install bloody-de-greeter\nsudo bloody-greeter-setup\nsudo bloody-greeter-setup --undo",
            "Arch Linux": "sudo pacman -S bloody-de-greeter\nsudo bloody-greeter-setup\nsudo bloody-greeter-setup --undo"}
 REMOVE = {"Debian": "sudo apt purge 'bloody-de*'\nsudo apt autoremove\nsudo rm /etc/apt/sources.list.d/bloody-de.sources /etc/apt/keyrings/bloody-de.asc",
-          "Arch Linux": "sudo pacman -Rs $(pacman -Qq | grep '^bloody-de')"}
+          "Arch Linux": f"sudo pacman -Rs $(pacman -Qq | grep '^bloody-de')\nsudo sed -i '/^\\[bloody-de\\]/,+2d' /etc/pacman.conf\nsudo rm -f /var/lib/pacman/sync/bloody-de.*\nsudo pacman-key --delete {fingerprint}"}
 
 def page(code):
     raw = tomllib.loads((HERE / f"text/{code}.toml").read_text())
