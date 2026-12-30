@@ -1,4 +1,4 @@
-/// `bloody-panel [menu|status|calendar|power]`
+/// `bloody-panel [menu|status|network|bluetooth|calendar|power]`
 ///
 /// The first copy stays running and shows the bar; later ones open one of its menus.
 namespace panel
@@ -9,10 +9,13 @@ const BAR: f32 = 46.0
 enum Win { Bar, Popup }
 
 @derive(Copy, Eq)
-enum Popup { None, Menu, Status, Calendar, Power, Window(u64) }
+enum Popup { None, Menu, Status, Network, Bluetooth, Calendar, Power, Window(u64) }
 
 @derive(Copy, Eq)
 enum Leave { Logout, Sleep, Restart, Off }
+
+/// What the menus for networks and Bluetooth do.
+enum Wire { Wifi, Air, Join(u64), Vpn(u64), Blue, Gadget(u64), Page(str) }
 
 enum Msg {
     Clock, Settings, Command, Windows, Audio, System, Apps
@@ -45,6 +48,11 @@ enum Msg {
     Lock
     Leave(Leave)
     Sure
+    /// Reads the system's services again.
+    Due
+    Jobs
+    JobsRead
+    Wire(Wire)
 }
 
 struct State {
@@ -54,6 +62,17 @@ struct State {
     sound: audio.Audio
     system: Option<dbus.Bus>
     battery: Option<system.Battery> = .None
+    net: Option<system.Network> = .None
+    blue: Option<system.Bluetooth> = .None
+    /// The device that joins a saved network, and the network's name.
+    joining: Option<(str, str)> = .None
+    /// A call to a Bluetooth device whose answer matters.
+    asked: u32 = 0u32
+    trouble: str = ""
+    due: bool = false
+    /// Documents waiting to be printed.
+    jobs: u64 = 0
+    jobs_ask: system.Ask
     apps: Vec<xdg.App> = []
     apps_watch: ipc.Watch
     icons: shell.AppIcons
@@ -115,21 +134,23 @@ fn State.watch_apps(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
     for d in xdg.data_dirs() { let _ = s.apps_watch.add("$d/applications") }
 }
 
-fn State.show(mut s: State, p: Popup) needs { std.sys.Clock, std.sys.Fs } {
+fn State.show(mut s: State, p: Popup) needs { ipc.Sock, std.sys.Clock, std.sys.Fs } {
     s.popup = if s.popup == p { .None } else { p }
     s.fresh = true
     s.find = ""
     s.category = ""
     s.picked = 0
     s.leaving = .None
+    s.trouble = ""
+    if s.popup is .Network { s.scan() }
     s.now = shell.local_now()
     s.month = s.now.date
     s.lit = system.brightness()
     s.on_popup = shell.Pictures.new()
 }
 
-fn State.command(mut s: State, c: str) needs { std.sys.Clock, std.sys.Fs } {
-    match c { "menu" => s.show(.Menu), "status" => s.show(.Status), "calendar" => s.show(.Calendar), "power" => s.show(.Power), "quit" => s.done = true, _ => {} }
+fn State.command(mut s: State, c: str) needs { ipc.Sock, std.sys.Clock, std.sys.Fs } {
+    match c { "menu" => s.show(.Menu), "status" => s.show(.Status), "network" => s.show(.Network), "bluetooth" => if s.blue is .Some(_) { s.show(.Bluetooth) }, "calendar" => s.show(.Calendar), "power" => s.show(.Power), "quit" => s.done = true, _ => {} }
 }
 
 fn go(what: str) needs { ipc.Sock, std.sys.Env } { let _ = dbus.tell("org.bloody.Session", what) }
@@ -147,11 +168,11 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             .Command => for c in s.remote.commands()? { s.command(c) }
             .Windows => if std.mem.replace(mut s.windows, .None) is .Some(w) { let _ = w.refresh()?; s.windows = .Some(move w) }
             .Audio => { let _ = s.sound.refresh() }
-            .System => if std.mem.replace(mut s.system, .None) is .Some(b) {
-                loop { let .Some(_) = b.next(0)? else { break } }
-                s.battery = system.battery(mut b)
-                s.system = .Some(move b)
-            }
+            .System => s.news(mut cmds)?
+            .Due => { s.due = false; s.read_services() }
+            .Jobs => if s.jobs_ask.fd() < 0 { if system.has_cups() { s.jobs_ask.start(["lpstat", "-o"]) } else { s.jobs = 0 } }
+            .JobsRead => if s.jobs_ask.done() is .Some(text) { s.jobs = system.read_printing(text).jobs.len() }
+            .Wire(w) => s.wire(w, mut cmds)
             .Apps => if s.apps_watch.changed() { s.watch_apps() }
             .Open(p) => s.show(p)
             .Close => s.popup = .None
@@ -196,6 +217,8 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
                 match s.leaving { .Some(.Logout) => go("logout"), .Some(.Restart) => { let _ = system.power(.Restart, true) }, .Some(.Off) => { let _ = system.power(.Off, true) }, _ => {} }
             }
         }
+        // Calls put what came between them aside, where the bus's file does not wake us.
+        if s.system is .Some(b) && b.waiting() { s.news(mut cmds)? }
     } catch {
         dbus.Error { what, .. } => s.broken(what)
         wl.Error { what } => s.broken(what)
@@ -242,6 +265,8 @@ fn specs(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.windows is .Some(w) { sh.fd(w.client.conn.fd, .Windows) }
     if s.sound.fd() >= 0 { sh.fd(s.sound.fd(), .Audio) }
     if s.system is .Some(b) { sh.fd(b.conn.fd, .System) }
+    sh.every("jobs", std.time.millis(8000), .Jobs)
+    if s.jobs_ask.fd() >= 0 { sh.fd(s.jobs_ask.fd(), .JobsRead) }
 }
 
 /// Loads a few missing icons at a time, so that the menu opens at once. Returns whether some are left.
@@ -270,9 +295,9 @@ fn run(command: str) -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys
     let now = shell.local_now()
     let s = State {
         ctx: shell.Context.open(), remote, windows: open_windows(), sound: audio.Audio.open(), system: open_system(), apps_watch: ipc.Watch.open()
-        icons: shell.AppIcons.open(64), on_bar: shell.Pictures.new(), on_popup: shell.Pictures.new(), now, month: now.date
+        icons: shell.AppIcons.open(64), on_bar: shell.Pictures.new(), on_popup: shell.Pictures.new(), jobs_ask: system.Ask.new(), now, month: now.date
     }
-    if std.mem.replace(mut s.system, .None) is .Some(b) { s.battery = system.battery(mut b); s.system = .Some(move b) }
+    s.read_services()
     s.watch_apps()
     if command != "" { s.command(command) }
     let r = ui.app.Runner.open<Win, Msg>()
@@ -304,6 +329,8 @@ fn open_windows() -> Option<wl.Windows> needs { ipc.Sock, std.sys.Env } {
 fn open_system() -> Option<dbus.Bus> needs { ipc.Sock, std.sys.Env } {
     let b = dbus.Bus.system() catch { _ => return .None }
     system.watch_battery(mut b) catch { _ => {} }
+    system.watch_network(mut b) catch { _ => {} }
+    system.watch_bluetooth(mut b) catch { _ => {} }
     .Some(move b)
 }
 

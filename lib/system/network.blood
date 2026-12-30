@@ -1,0 +1,340 @@
+/// Networks through NetworkManager: what there is, joining, leaving and settings.
+namespace system
+
+pub const NM: str = "org.freedesktop.NetworkManager"
+const NM_PATH: str = "/org/freedesktop/NetworkManager"
+const NM_SETTINGS: str = "org.freedesktop.NetworkManager.Settings"
+const NM_PROFILE: str = "org.freedesktop.NetworkManager.Settings.Connection"
+const NM_DEVICE: str = "org.freedesktop.NetworkManager.Device"
+const NM_POINT: str = "org.freedesktop.NetworkManager.AccessPoint"
+const NM_ACTIVE: str = "org.freedesktop.NetworkManager.Connection.Active"
+
+/// How a wireless network is protected.
+@derive(Copy, Eq, Show)
+pub enum Guard { Open, Wep, Password, Sae, Company }
+
+/// A wireless network; access points with the same name are one.
+@derive(Eq, Show)
+pub struct Wifi { pub name: str, pub raw: Vec<u8>, pub point: str, pub device: str, pub strength: u64, pub guard: Guard, pub saved: str = "", pub active: str = "", pub joining: bool = false }
+
+/// A cable, or a wireless card.
+@derive(Eq, Show)
+pub struct Link { pub path: str, pub name: str, pub wifi: bool, pub state: u64, pub plugged: bool, pub address: str = "", pub active: str = "", pub profile: str = "" }
+
+/// A saved connection.
+@derive(Eq, Show)
+pub struct Profile { pub path: str, pub name: str, pub kind: str, pub raw: Vec<u8> = [], pub active: str = "", pub busy: bool = false }
+
+@derive(Eq, Show)
+pub struct Network {
+    pub wifi_on: bool = false
+    /// The hardware switch is not off.
+    pub wifi_allowed: bool = true
+    pub wifi: Vec<Wifi> = []
+    pub links: Vec<Link> = []
+    pub profiles: Vec<Profile> = []
+    /// 1 none, 2 a sign-in page, 3 limited, 4 full, 0 unknown.
+    pub reach: u64 = 0
+    /// The kind of the main connection, such as `802-3-ethernet`.
+    pub main_kind: str = ""
+}
+
+fn text_at(v: dbus.Value, key: str) -> str { if v.at(key) is .Some(x) { x.text() } else { "" } }
+fn num_at(v: dbus.Value, key: str) -> u64 { if v.at(key) is .Some(x) { std.num.max<i64>(x.int(), 0).to_u64() } else { 0 } }
+fn yes_at(v: dbus.Value, key: str) -> bool { if v.at(key) is .Some(x) { x.truthy() } else { false } }
+
+/// The guard from an access point's flags.
+fn guard_of(flags: u64, wpa: u64, rsn: u64) -> Guard {
+    let all = wpa | rsn
+    if all & 0x200 != 0 || all & 0x2000 != 0 { return .Company }
+    if all & 0x100 != 0 { return .Password }
+    if all & 0x400 != 0 { return .Sae }
+    if flags & 1 != 0 && all == 0 { return .Wep }
+    .Open
+}
+
+pub fn Network.has_wifi(n: Network) -> bool { for l in n.links { if l.wifi { return true } }; false }
+
+/// The wireless network in use.
+pub fn Network.joined(n: Network) -> Option<Wifi> { for w in n.wifi { if w.active != "" { return .Some(w.clone()) } }; .None }
+
+/// Whether anything is connected.
+pub fn Network.online(n: Network) -> bool { for l in n.links { if l.state == 100 { return true } }; false }
+
+/// The VPNs that are set up.
+pub fn Network.vpns(n: Network) -> Vec<Profile> {
+    let out: Vec<Profile> = []
+    for p in n.profiles { if p.kind == "vpn" || p.kind == "wireguard" { out.push(p.clone()) } }
+    out
+}
+
+/// Asks to be told about changes. Read `bus` until it is empty after each, then call `network` again.
+pub fn watch_network(mut b: dbus.Bus) needs { ipc.Sock } fails { dbus.Error } {
+    b.watch("type='signal',sender='$NM'")?
+    b.watch("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$NM'")?
+}
+
+/// Everything about the network, or nothing if NetworkManager does not run.
+pub fn network(mut b: dbus.Bus) -> Option<Network> needs { ipc.Sock } {
+    if !(b.has(NM) catch { _ => return .None }) { return .None }
+    let r = b.call(NM, "/org/freedesktop", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", [], 5000) catch { _ => return .None }
+    if r.len() == 0 { return .None }
+    let profiles: Vec<(str, dbus.Value)> = []
+    let known = b.call(NM, "$NM_PATH/Settings", NM_SETTINGS, "ListConnections", [], 5000) catch { _ => [] }
+    if known.len() > 0 {
+        for p in known[0].items() {
+            let got = b.call(NM, p.text(), NM_PROFILE, "GetSettings", [], 5000) catch { _ => continue }
+            if got.len() > 0 { profiles.push((p.text(), got[0].clone())) }
+        }
+    }
+    .Some(read_network(r[0], profiles))
+}
+
+fn read_network(objects: dbus.Value, profiles: [(str, dbus.Value)]) -> Network {
+    let n = Network {}
+    // Active connections first: devices and profiles refer to them.
+    let active: Vec<(str, str, u64)> = []
+    for e in objects.items() {
+        let kv = e.items()
+        if kv.len() == 2 && kv[1].at(NM_ACTIVE) is .Some(a) { active.push((kv[0].text(), text_at(a, "Connection"), num_at(a, "State"))) }
+    }
+    for (path, set) in profiles {
+        let Some(c) = set.at("connection") else { continue }
+        let p = Profile { path: path.clone(), name: text_at(c, "id"), kind: text_at(c, "type") }
+        if set.at("802-11-wireless") is .Some(w) && w.at("ssid") is .Some(x) { p.raw = x.raw() }
+        for (a, of, state) in active { if of == path && state <= 2 { p.active = a.clone(); p.busy = state < 2 } }
+        n.profiles.push(move p)
+    }
+    n.profiles.sort_by(|a: Profile, b: Profile| -> std.Ordering { a.name.lower().cmp(b.name.lower()) })
+    let main = objects.at(NM_PATH)
+    if main is .Some(o) && o.at(NM) is .Some(m) {
+        n.wifi_on = yes_at(m, "WirelessEnabled")
+        n.wifi_allowed = yes_at(m, "WirelessHardwareEnabled")
+        n.reach = num_at(m, "Connectivity")
+        n.main_kind = text_at(m, "PrimaryConnectionType")
+    }
+    for e in objects.items() {
+        let kv = e.items()
+        if kv.len() != 2 { continue }
+        let Some(d) = kv[1].at(NM_DEVICE) else { continue }
+        let kind = num_at(d, "DeviceType")
+        if kind != 1 && kind != 2 { continue }
+        let l = Link { path: kv[0].text(), name: text_at(d, "Interface"), wifi: kind == 2, state: num_at(d, "State"), plugged: true, active: text_at(d, "ActiveConnection") }
+        // Not managed, for example because the system's own scripts look after it.
+        if l.state == 10 && kind == 2 { continue }
+        if kv[1].at("$NM_DEVICE.Wired") is .Some(w) { l.plugged = yes_at(w, "Carrier") }
+        if l.active == "/" { l.active = "" }
+        for (a, of, _) in active { if a == l.active { l.profile = of.clone() } }
+        if objects.at(text_at(d, "Ip4Config")) is .Some(o) && o.at("$NM.IP4Config") is .Some(ip) && ip.at("AddressData") is .Some(list) {
+            for x in list.items() { if l.address == "" { l.address = text_at(x, "address") } }
+        }
+        if l.wifi && kv[1].at("$NM_DEVICE.Wireless") is .Some(w) { n.add_points(objects, w, l) }
+        n.links.push(move l)
+    }
+    n.links.sort_by(|a: Link, b: Link| -> std.Ordering { a.name.cmp(b.name) })
+    n.wifi.sort_by(|a: Wifi, b: Wifi| -> std.Ordering {
+        let x = a.active != "" || a.joining
+        let y = b.active != "" || b.joining
+        if x != y { return if x { .Less } else { .Greater } }
+        // Steps of a bar, so that the list does not jump about all the time.
+        let o = (b.strength / 25).cmp(a.strength / 25)
+        if o is .Equal { a.name.lower().cmp(b.name.lower()) } else { o }
+    })
+    n
+}
+
+fn Network.add_points(mut n: Network, objects: dbus.Value, w: dbus.Value, l: Link) {
+    let now = text_at(w, "ActiveAccessPoint")
+    let Some(points) = w.at("AccessPoints") else { return }
+    for p in points.items() {
+        let path = p.text()
+        let Some(o) = objects.at(path) else { continue }
+        let Some(a) = o.at(NM_POINT) else { continue }
+        let raw = if a.at("Ssid") is .Some(x) { x.raw() } else { [] }
+        if raw.len() == 0 { continue }
+        let one = Wifi { name: std.text.from_utf8_lossy(raw), raw, point: path.clone(), device: l.path.clone(), strength: num_at(a, "Strength"), guard: guard_of(num_at(a, "Flags"), num_at(a, "WpaFlags"), num_at(a, "RsnFlags")) }
+        for s in n.profiles { if s.kind == "802-11-wireless" && s.raw == one.raw { one.saved = s.path.clone() } }
+        if path == now { if l.state == 100 { one.active = l.active.clone() } else if l.state >= 40 && l.state < 100 { one.joining = true } }
+        let known = false
+        for i in 0..n.wifi.len() {
+            if n.wifi[i].raw != one.raw { continue }
+            known = true
+            if one.active != "" || one.joining || (one.strength > n.wifi[i].strength && n.wifi[i].active == "" && !n.wifi[i].joining) { n.wifi[i] = one.clone() }
+        }
+        if !known { n.wifi.push(move one) }
+    }
+}
+
+pub fn set_wifi(mut b: dbus.Bus, on: bool) needs { ipc.Sock } fails { dbus.Error } { b.set(NM, NM_PATH, NM, "WirelessEnabled", dbus.Value.Bool(on))? }
+
+/// Looks for wireless networks. NetworkManager refuses when it has just done so.
+pub fn scan_wifi(mut b: dbus.Bus, device: str) needs { ipc.Sock } { let _ = b.call(NM, device, "$NM_DEVICE.Wireless", "RequestScan", [dbus.dict([])], 5000) catch { _ => return } }
+
+/// An object path; nothing is `/`.
+fn path_of(x: str) -> dbus.Value { dbus.Value.Path(if x == "" { "/" } else { x.clone() }) }
+
+/// The bytes of a network name.
+pub fn raw_name(name: str) -> Vec<u8> { let out: Vec<u8> = []; for b in std.bytes.of_str(name) { out.push(b) }; out }
+
+/// Uses a saved connection. `device` and `point` may be empty.
+pub fn activate(mut b: dbus.Bus, profile: str, device: str, point: str) needs { ipc.Sock } fails { dbus.Error } {
+    let _ = b.call(NM, NM_PATH, NM, "ActivateConnection", [path_of(profile), path_of(device), path_of(point)])?
+}
+
+pub fn deactivate(mut b: dbus.Bus, active: str) needs { ipc.Sock } fails { dbus.Error } { let _ = b.call(NM, NM_PATH, NM, "DeactivateConnection", [dbus.Value.Path(active.clone())])? }
+
+pub fn forget(mut b: dbus.Bus, profile: str) needs { ipc.Sock } fails { dbus.Error } { let _ = b.call(NM, profile, NM_PROFILE, "Delete", [])? }
+
+/// The settings for a new wireless network that belongs to `user`, who then needs no administrator.
+fn wifi_settings(raw: [u8], guard: Guard, password: str, hidden: bool, user: str) -> dbus.Value {
+    let name = std.text.from_utf8_lossy(raw)
+    let own: Vec<(str, dbus.Value)> = [("id", dbus.s(name)), ("type", dbus.s("802-11-wireless"))]
+    if user != "" { own.push(("permissions", dbus.strings(["user:$user:"]))) }
+    let air: Vec<(str, dbus.Value)> = [("ssid", dbus.bytes(raw)), ("mode", dbus.s("infrastructure"))]
+    if hidden { air.push(("hidden", dbus.Value.Bool(true))) }
+    let all = dbus.groups().with("connection", dbus.dict(move own)).with("802-11-wireless", dbus.dict(move air))
+    let lock: Vec<(str, dbus.Value)> = match guard {
+        .Password => [("key-mgmt", dbus.s("wpa-psk")), ("psk", dbus.s(password))]
+        .Sae => [("key-mgmt", dbus.s("sae")), ("psk", dbus.s(password))]
+        .Wep => [("key-mgmt", dbus.s("none")), ("wep-key0", dbus.s(password))]
+        _ => []
+    }
+    if lock.len() > 0 { all = all.with("802-11-wireless-security", dbus.dict(move lock)) }
+    all
+}
+
+/// Joins a network for the first time and returns the path of what was saved.
+pub fn join_wifi(mut b: dbus.Bus, device: str, point: str, raw: [u8], guard: Guard, password: str, hidden: bool, user: str) -> str needs { ipc.Sock } fails { dbus.Error } {
+    let r = b.call(NM, NM_PATH, NM, "AddAndActivateConnection", [wifi_settings(raw, guard, password, hidden, user), dbus.Value.Path(device.clone()), dbus.Value.Path(if point == "" { "/" } else { point.clone() })])?
+    if r.len() > 0 { r[0].text() } else { "" }
+}
+
+/// Addresses of a connection: automatic, or typed in.
+@derive(Eq, Show)
+pub struct Address { pub manual: bool = false, pub address: str = "", pub prefix: str = "24", pub gateway: str = "", pub dns: str = "" }
+
+/// Whether this is an IPv4 address.
+pub fn is_ip4(x: str) -> bool {
+    let n: u64 = 0
+    for part in x.split(".") {
+        n += 1
+        if part == "" || part.len() > 3 { return false }
+        let v = std.num.parse_u64(part) catch { _ => return false }
+        if v > 255 { return false }
+    }
+    n == 4
+}
+
+/// The text field that is wrong, or nothing.
+pub fn Address.wrong(a: Address) -> str {
+    if a.manual {
+        if !is_ip4(a.address.trim()) { return "address" }
+        let p = std.num.parse_u64(a.prefix.trim()) catch { _ => return "prefix" }
+        if p == 0 || p > 32 { return "prefix" }
+        if a.gateway.trim() != "" && !is_ip4(a.gateway.trim()) { return "gateway" }
+    }
+    for d in a.dns_list() { if !is_ip4(d) { return "dns" } }
+    ""
+}
+
+fn Address.dns_list(a: Address) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in a.dns.replace(",", " ").split(" ") { if w.trim() != "" { out.push(w.trim().clone()) } }
+    out
+}
+
+fn read_address(set: dbus.Value) -> Address {
+    let a = Address {}
+    let Some(ip) = set.at("ipv4") else { return a }
+    a.manual = text_at(ip, "method") == "manual"
+    a.gateway = text_at(ip, "gateway")
+    if ip.at("address-data") is .Some(list) { for x in list.items() { if a.address == "" { a.address = text_at(x, "address"); a.prefix = "${num_at(x, "prefix")}" } } }
+    if ip.at("dns-data") is .Some(list) { for x in list.items() { if a.dns != "" { a.dns.push(", ") }; a.dns.push(x.text()) } }
+    a
+}
+
+/// The settings with other addresses. The older forms of the same values would win over ours.
+fn with_address(set: dbus.Value, a: Address) -> dbus.Value {
+    let ip = if set.at("ipv4") is .Some(x) { move x } else { dbus.dict([]) }
+    for old in ["addresses", "address-data", "gateway", "dns", "dns-data", "ignore-auto-dns", "method"] { ip = ip.without(old) }
+    ip = ip.with("method", dbus.variant(dbus.s(if a.manual { "manual" } else { "auto" })))
+    if a.manual {
+        let prefix = std.num.parse_u64(a.prefix.trim()) catch { _ => 24u64 }
+        ip = ip.with("address-data", dbus.variant(dbus.array("a{sv}", [dbus.dict([("address", dbus.s(a.address.trim())), ("prefix", dbus.Value.U32(prefix.to_u32()))])])))
+        if a.gateway.trim() != "" { ip = ip.with("gateway", dbus.variant(dbus.s(a.gateway.trim()))) }
+    }
+    let dns = a.dns_list()
+    if dns.len() > 0 { ip = ip.with("dns-data", dbus.variant(dbus.strings(dns))).with("ignore-auto-dns", dbus.variant(dbus.Value.Bool(!a.manual))) }
+    set.with("ipv4", move ip)
+}
+
+pub fn address_of(mut b: dbus.Bus, profile: str) -> Address needs { ipc.Sock } fails { dbus.Error } {
+    let r = b.call(NM, profile, NM_PROFILE, "GetSettings", [])?
+    if r.len() > 0 { read_address(r[0]) } else { Address {} }
+}
+
+/// The call that saves other addresses; it may have to wait for somebody to type a password.
+pub fn address_change(mut b: dbus.Bus, profile: str, a: Address) -> dbus.Message needs { ipc.Sock } fails { dbus.Error } {
+    let r = b.call(NM, profile, NM_PROFILE, "GetSettings", [])?
+    if r.len() == 0 { fail dbus.Error { name: "", what: "no settings" } }
+    let set = r[0].clone()
+    // Passwords are left out of the settings and would be lost.
+    for group in ["802-11-wireless-security", "802-1x", "vpn", "wireguard"] {
+        let Some(old) = set.at(group) else { continue }
+        let got = b.call(NM, profile, NM_PROFILE, "GetSecrets", [dbus.s(group)])?
+        if got.len() == 0 { continue }
+        let Some(secret) = got[0].at(group) else { continue }
+        let whole = move old
+        for e in secret.items() { let kv = e.items(); if kv.len() == 2 { whole = whole.with(kv[0].text(), kv[1].clone()) } }
+        set = set.with(group, move whole)
+    }
+    dbus.Message { kind: .Call, dest: NM, path: profile.clone(), iface: NM_PROFILE, member: "Update", body: [with_address(set, a)] }
+}
+
+/// What a signal says about a device: the new state and why, if it is one.
+pub fn device_news(m: dbus.Message) -> Option<(str, u64, u64)> {
+    if !m.names(NM_DEVICE, "StateChanged") { return .None }
+    .Some((m.path.clone(), std.num.max<i64>(m.arg(0).int(), 0).to_u64(), std.num.max<i64>(m.arg(2).int(), 0).to_u64()))
+}
+
+/// Whether a connection failed because of the password.
+pub fn bad_password(reason: u64) -> bool { reason >= 7 && reason <= 11 }
+
+fn object(path: str, iface: str, move props: dbus.Value) -> dbus.Value { dbus.Value.Struct([dbus.Value.Path(path.clone()), dbus.groups().with(iface, move props)]) }
+
+fn point(path: str, name: str, strength: u8, flags: u32) -> dbus.Value {
+    object(path, NM_POINT, dbus.dict([("Ssid", dbus.bytes(std.bytes.of_str(name))), ("Strength", dbus.Value.Byte(strength)), ("Flags", dbus.Value.U32(1)), ("WpaFlags", dbus.Value.U32(0)), ("RsnFlags", dbus.Value.U32(flags))]))
+}
+
+test "networks are read from NetworkManager's objects" {
+    let wifi = dbus.Value.Struct([path_of("/d/2"), dbus.groups()
+        .with(NM_DEVICE, dbus.dict([("DeviceType", dbus.Value.U32(2)), ("Interface", dbus.s("wlan0")), ("State", dbus.Value.U32(100)), ("ActiveConnection", path_of("/a/1")), ("Ip4Config", path_of("/i/1"))]))
+        .with("$NM_DEVICE.Wireless", dbus.dict([("ActiveAccessPoint", path_of("/p/1")), ("AccessPoints", dbus.array("o", [path_of("/p/1"), path_of("/p/2"), path_of("/p/3"), path_of("/p/4")]))]))])
+    let all = dbus.array("{oa{sa{sv}}}", [
+        object(NM_PATH, NM, dbus.dict([("WirelessEnabled", dbus.Value.Bool(true)), ("WirelessHardwareEnabled", dbus.Value.Bool(true)), ("Connectivity", dbus.Value.U32(4))]))
+        move wifi
+        point("/p/1", "Home", 40, 0x100), point("/p/2", "Home", 90, 0x100), point("/p/3", "Café", 60, 0x400), point("/p/4", "Office", 60, 0x200)
+        object("/a/1", NM_ACTIVE, dbus.dict([("Connection", path_of("/s/1")), ("State", dbus.Value.U32(2))]))
+        object("/i/1", "$NM.IP4Config", dbus.dict([("AddressData", dbus.array("a{sv}", [dbus.dict([("address", dbus.s("10.0.0.7")), ("prefix", dbus.Value.U32(24))])]))]))
+    ])
+    let home = wifi_settings(std.bytes.of_str("Home"), .Password, "secret", false, "ana")
+    let vpn = dbus.groups().with("connection", dbus.dict([("id", dbus.s("Work")), ("type", dbus.s("vpn"))]))
+    let n = read_network(all, [("/s/1", home.clone()), ("/s/2", move vpn)])
+    assert n.wifi_on && n.reach == 4 && n.wifi.len() == 3 && n.has_wifi() && n.online()
+    assert n.wifi[0].name == "Home" && n.wifi[0].active == "/a/1" && n.wifi[0].saved == "/s/1" && n.wifi[0].strength == 40 && n.wifi[0].guard is .Password
+    assert n.wifi[1].name == "Café" && n.wifi[1].guard is .Sae && n.wifi[1].saved == "" && n.wifi[2].guard is .Company
+    assert n.links.len() == 1 && n.links[0].address == "10.0.0.7" && n.links[0].profile == "/s/1"
+    assert n.vpns().len() == 1 && n.vpns()[0].name == "Work" && n.vpns()[0].active == ""
+}
+
+test "addresses replace the old ones" {
+    let a = Address { manual: true, address: "10.0.0.5", prefix: "16", gateway: "10.0.0.1", dns: "1.1.1.1, 9.9.9.9" }
+    assert a.wrong() == ""
+    let old = dbus.groups().with("ipv4", dbus.dict([("method", dbus.s("auto")), ("dns", dbus.array("u", [dbus.Value.U32(1)])), ("never-default", dbus.Value.Bool(true))]))
+    let set = with_address(old, a)
+    assert read_address(set) == a && set.signature() == "a{sa{sv}}"
+    let ip = set.at("ipv4") ?? dbus.s("")
+    assert ip.at("dns") is .None && yes_at(ip, "never-default")
+    assert !read_address(with_address(set, Address {})).manual
+    assert Address { manual: true, address: "10.0.0" }.wrong() == "address" && Address { dns: "x" }.wrong() == "dns" && !is_ip4("1.2.3.256") && !is_ip4("1.2.3.4.5")
+}

@@ -1,0 +1,158 @@
+/// The menus for networks and Bluetooth, and the sign that something is being printed.
+namespace panel
+
+/// Reads the services again soon: changes come in crowds.
+fn State.later(mut s: State, mut cmds: ui.Cmds<Msg>) { if !s.due { s.due = true; cmds.after(std.time.millis(400), .Due) } }
+
+fn State.read_services(mut s: State) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut s.system, .None) else { return }
+    s.battery = system.battery(mut b)
+    s.net = system.network(mut b)
+    s.blue = system.bluetooth(mut b)
+    s.system = .Some(move b)
+}
+
+/// Reads what the system bus has for us. Fails when the bus is gone.
+fn State.news(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } fails { dbus.Error } {
+    let Some(b) = std.mem.replace(mut s.system, .None) else { return }
+    loop {
+        let Some(m) = b.next(0)? else { break }
+        if m.reply_to != 0 {
+            if m.kind == dbus.Kind.Failure && m.reply_to == s.asked { s.trouble = s.ctx.t("settings.failed") }
+        } else if system.device_news(m) is .Some((path, state, _)) {
+            if s.joining is .Some((device, name)) && device == path {
+                if state == 120 { s.trouble = s.ctx.tr.f("net.failed", [("name", name.clone())]) }
+                if state == 120 || state == 100 { s.joining = .None }
+            }
+        }
+    }
+    s.system = .Some(move b)
+    s.later(mut cmds)
+}
+
+fn State.order(mut s: State, o: system.Order, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut s.system, .None) else { return }
+    s.trouble = ""
+    system.follow(mut b, o) catch { _ => s.trouble = s.ctx.t("settings.failed") }
+    s.system = .Some(move b)
+    s.later(mut cmds)
+}
+
+fn State.scan(mut s: State) needs { ipc.Sock } {
+    let list: Vec<str> = []
+    if s.net is .Some(n) && n.wifi_on { for l in n.links { if l.wifi { list.push(l.path.clone()) } } }
+    if std.mem.replace(mut s.system, .None) is .Some(b) { for d in list { system.scan_wifi(mut b, d) }; s.system = .Some(move b) }
+}
+
+fn State.settings(mut s: State, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    s.popup = .None
+    let argv: Vec<str> = ["bloody-settings"]
+    for a in args { argv.push(a.clone()) }
+    xdg.spawn(argv, xdg.home()) catch { _ => std.sys.Stdio.eprintln("bloody-panel: cannot start bloody-settings") }
+}
+
+fn State.wire(mut s: State, m: Wire, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match m {
+        .Wifi => if s.net is .Some(n) { let on = !n.wifi_on; s.order(.Wifi(on), mut cmds) }
+        .Air => {
+            let off = system.airborne(s.net, s.blue)
+            let adapter = if s.blue is .Some(b) { b.adapter.clone() } else { "" }
+            if s.net is .Some(_) { s.order(.Wifi(off), mut cmds) }
+            if adapter != "" { s.order(.Blue { adapter, on: off }, mut cmds) }
+        }
+        .Join(i) => if s.net is .Some(n) && i < n.wifi.len() {
+            let w = n.wifi[i].clone()
+            if w.active != "" { s.order(.Leave(w.active.clone()), mut cmds) }
+            else if w.saved != "" { s.joining = .Some((w.device.clone(), w.name.clone())); s.order(.Use { profile: w.saved.clone(), device: w.device.clone(), point: w.point.clone() }, mut cmds) }
+            // The settings ask for the password.
+            else { s.settings(["network", w.name.clone()]) }
+        }
+        .Vpn(i) => if s.net is .Some(n) { let all = n.vpns(); if i < all.len() { let p = all[i].clone(); s.order(if p.active == "" { .Use { profile: p.path.clone(), device: "", point: "" } } else { .Leave(p.active.clone()) }, mut cmds) } }
+        .Blue => if s.blue is .Some(b) { let on = !b.on; let adapter = b.adapter.clone(); s.order(.Blue { adapter, on }, mut cmds) }
+        .Gadget(i) => if s.blue is .Some(a) && i < a.gadgets.len() {
+            let call = system.gadget_call(a.gadgets[i].path, if a.gadgets[i].connected { "Disconnect" } else { "Connect" })
+            s.trouble = ""
+            // Headphones may take a while, so the answer comes later.
+            if std.mem.replace(mut s.system, .None) is .Some(b) { s.asked = b.send(move call) catch { _ => 0u32 }; s.system = .Some(move b) }
+        }
+        .Page(p) => s.settings([p.clone()])
+    }
+}
+
+/// The symbol and the words for the state of the network.
+fn State.net_sign(s: State) -> (str, str) {
+    let Some(n) = s.net else { return ("offline", s.ctx.t("net.disconnected")) }
+    if n.joined() is .Some(w) { return (w.symbol(), "${s.ctx.t("net.connected")}: ${w.name}") }
+    for w in n.wifi { if w.joining { return ("wifi-0", "${s.ctx.t("net.joining")} ${w.name}") } }
+    if n.online() { return ("wired", s.ctx.t("net.connected")) }
+    if system.airborne(s.net, s.blue) { return ("airplane", s.ctx.t("net.airplane")) }
+    (if n.has_wifi() { "wifi-off" } else { "offline" }, s.ctx.t("net.disconnected"))
+}
+
+/// The buttons in the bar.
+fn signs(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    if s.jobs > 0 { bar_icon(mut v, "printer", "printer", s.ctx.tr.n("panel.jobs", s.jobs, []), false, look, .Wire(.Page("printers"))) }
+    if s.blue is .Some(b) && b.on { bar_icon(mut v, "bluetooth", "bluetooth", s.ctx.t("settings.bluetooth"), s.popup is .Bluetooth, look, .Open(.Bluetooth)) }
+    if s.net is .Some(_) {
+        let (icon, text) = s.net_sign()
+        bar_icon(mut v, "network", icon, "${s.ctx.t("settings.network")}. $text", s.popup is .Network, look, .Open(.Network))
+    }
+}
+
+/// How much room they take.
+fn State.signs_width(s: State) -> f32 {
+    let w: f32 = 0.0
+    if s.jobs > 0 { w += 36.0 }
+    if s.blue is .Some(b) && b.on { w += 36.0 }
+    if s.net is .Some(_) { w += 36.0 }
+    w
+}
+
+fn note(mut v: ui.View<Msg>, s: State, key: str, text: str, bad: bool) {
+    let st = v.style(ui.Style { color: .Some(if bad { s.ctx.look.danger() } else { s.ctx.look.colors().muted }), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(4.0, 2.0) })
+    v.text(key, text, st)
+    if bad { v.describe_live_polite() }
+}
+
+fn networks(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let Some(n) = s.net else { note(mut v, s, "none", s.ctx.t("net.no_service"), false); return }
+    if s.trouble != "" { note(mut v, s, "trouble", s.trouble, true) }
+    if n.reach == 2 { note(mut v, s, "reach", s.ctx.t("net.portal"), false) }
+    if n.has_wifi() {
+        kit.switch(mut v, "wifi", s.ctx.t("net.wifi"), n.wifi_on, .Wire(.Wifi), look)
+        if n.wifi_on && n.wifi.len() > 0 {
+            let h = std.num.min<f32>(n.wifi.len().to_f32() * 36.0, std.num.max<f32>(v.height() - 330.0, 108.0))
+            v.scroll("list", ui.Box { h: .Fixed { pt: std.num.min<f32>(h, 288.0) }, gap: 2.0 }) { mut v =>
+                for i in 0..n.wifi.len() {
+                    let w = n.wifi[i]
+                    let state = s.ctx.t(if w.active != "" { "net.connected" } else if w.joining { "net.joining" } else if w.saved != "" { "net.saved" } else { match w.guard { .Open => "net.open", .Company => "net.for_company", _ => "net.protected" } })
+                    v.col_ix(i, ui.Box { h: .Hug }) { mut v => entry(mut v, "one", w.symbol(), if w.joining { "${w.name} – $state" } else { w.name.clone() }, w.active != "", look, .Wire(.Join(i)), "${w.name}: $state") }
+                }
+            }
+            v.describe_label(s.ctx.t("net.wifi"))
+        }
+    }
+    for l in n.links { if !l.wifi && l.plugged && l.state != 10 { note(mut v, s, "l-${l.name}", "${s.ctx.t("net.wired")}: ${if l.state == 100 { s.ctx.t("net.connected") } else { s.ctx.t("net.disconnected") }}", false) } }
+    let vpns = n.vpns()
+    for i in 0..vpns.len() { kit.switch(mut v, "vpn$i", "${s.ctx.t("net.vpn")}: ${vpns[i].name}", vpns[i].active != "", .Wire(.Vpn(i)), look) }
+    if n.has_wifi() || s.blue is .Some(_) { kit.switch(mut v, "air", s.ctx.t("net.airplane"), system.airborne(s.net, s.blue), .Wire(.Air), look) }
+    kit.divider_h(mut v, "line", look)
+    entry(mut v, "settings", "settings", s.ctx.t("net.advanced"), false, look, .Wire(.Page("network")))
+}
+
+fn gadgets(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let Some(b) = s.blue else { return }
+    if s.trouble != "" { note(mut v, s, "trouble", s.trouble, true) }
+    kit.switch(mut v, "on", s.ctx.t("settings.bluetooth"), b.on, .Wire(.Blue), look)
+    for i in 0..b.gadgets.len() {
+        let g = b.gadgets[i]
+        if !g.paired || !b.on { continue }
+        let label = if g.battery is .Some(x) { "${g.name} · ${s.ctx.tr.percent(x.to_f64() / 100.0)}" } else { g.name.clone() }
+        entry(mut v, "g$i", g.symbol(), label, g.connected, look, .Wire(.Gadget(i)), "$label: ${s.ctx.t(if g.connected { "net.connected" } else { "net.disconnected" })}")
+    }
+    kit.divider_h(mut v, "line", look)
+    entry(mut v, "settings", "settings", s.ctx.t("blue.add"), false, look, .Wire(.Page("bluetooth")))
+}

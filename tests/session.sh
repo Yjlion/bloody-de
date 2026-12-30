@@ -13,6 +13,7 @@ printf '[Desktop Entry]\nType=Application\nName=Marker\nExec=touch %s/autostarte
 printf '[Desktop Entry]\nType=Application\nName=No\nHidden=true\nExec=touch %s/hidden\n' "$HOME" > "$HOME/.config/autostart/b.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Zebra Tester\nCategories=Utility;\nIcon=utilities-terminal\nExec=touch %s/launched\n' "$HOME" > "$HOME/.local/share/applications/zebra.desktop"
 printf '[region]\nlanguage = "%s"\n[appearance]\nmode = "%s"\naccent = "%s"\n[keyboard]\nlayouts = ["us", "de"]\n' "${UI_LANG:-en}" "${MODE:-dark}" "${ACCENT:-#3584e4}" > "$HOME/.config/bloody-de/settings.toml"
+export LOGS=$out; . tests/system.sh; export sys
 exec dbus-run-session -- sh -c '
 set -u; out=$1; code=0
 fail() { echo "FAIL: $*"; code=1; }
@@ -50,6 +51,24 @@ if [ -z "${LOOK:-}" ]; then
   [ -e "$HOME/launched" ] || fail "the menu did not start a program"
 fi
 bloody-panel status; sleep 0.8; grim "$out/desk-status${TAG:-}.png"; python3 tests/a11y.py bloody-panel > "$out/panel-tree${TAG:-}.txt" || fail "panel tree"
+bloody-panel network; sleep 1.6; grim "$out/desk-network${TAG:-}.png"
+if [ -z "${LOOK:-}" ]; then
+  called() { grep -F -- "$1" "$sys/calls" > /dev/null || fail "the system was not asked for: $1"; }
+  shows() { python3 tests/a11y.py bloody-panel | grep -F -- "$1" > /dev/null || fail "the panel does not show $1"; }
+  press() { python3 tests/a11y.py "$@" || fail "pressing $*"; }
+  python3 tests/a11y.py bloody-panel > "$out/panel-network-tree.txt" || fail "network menu tree"
+  shows "Network. Connected"; shows "1 document waiting to be printed"
+  press bloody-panel --press "VPN: Work"; called "ActivateConnection"
+  press bloody-panel --press "Airplane mode"; called "Set WirelessEnabled False"; called "Set Powered False"; sleep 0.8; press bloody-panel --press "Airplane mode"
+  # Without a saved password the settings take over, with the question open.
+  sleep 0.8; press bloody-panel --press "Garden: Password"; sleep 1.8
+  $PROBE type "correct horse"; $PROBE keys w100 28 w1200; called "correct horse"; kill $(pidof bloody-settings); shows "Network. Connected: Garden"
+  bloody-panel network; sleep 0.8; press bloody-panel --press "Garden: Connected"; called DeactivateConnection
+fi
+bloody-panel bluetooth; sleep 0.8; grim "$out/desk-bluetooth${TAG:-}.png"
+if [ -z "${LOOK:-}" ]; then
+  press bloody-panel --press "Headphones · 70%: Not connected"; called "Connect []"; sleep 0.8; shows "Headphones · 70%: Connected"
+fi
 bloody-panel calendar; sleep 0.6; grim "$out/desk-calendar${TAG:-}.png"
 bloody-panel power; sleep 0.6; grim "$out/desk-power${TAG:-}.png"
 if [ -z "${LOOK:-}" ]; then

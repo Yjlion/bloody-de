@@ -1,0 +1,100 @@
+/// The displays, through wlr-randr.
+namespace system
+
+@derive(Copy, Eq, Show)
+pub struct Mode { pub w: u64, pub h: u64, pub hz: f64, pub now: bool = false, pub best: bool = false }
+
+@derive(Eq, Show)
+pub struct Display {
+    pub name: str
+    pub about: str = ""
+    pub on: bool = false
+    pub modes: Vec<Mode> = []
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub scale: f64 = 1.0
+    pub turn: str = "normal"
+}
+
+pub fn displays_command() -> Vec<str> { ["wlr-randr", "--json"] }
+
+pub fn Mode.text(m: Mode) -> str { if m.hz > 0.0 { "${m.w}x${m.h}@${((m.hz * 1000.0) + 0.5).to_u64().to_f64() / 1000.0}" } else { "${m.w}x${m.h}" } }
+
+/// The size the display takes up on the desktop.
+pub fn Display.size(d: Display) -> (u64, u64) {
+    for m in d.modes {
+        if !m.now { continue }
+        let w = (m.w.to_f64() / d.scale + 0.5).to_u64()
+        let h = (m.h.to_f64() / d.scale + 0.5).to_u64()
+        return if d.turn.ends_with("90") || d.turn.ends_with("270") { (h, w) } else { (w, h) }
+    }
+    (0, 0)
+}
+
+pub fn read_displays(text: str) -> Vec<Display> {
+    try { parse_displays(text)? } catch { _ => [] }
+}
+
+fn parse_displays(text: str) -> Vec<Display> fails { std.json.Bad } {
+    let out: Vec<Display> = []
+    let list = std.json.Cursor.new(std.bytes.of_str(text))
+    loop {
+        let .Some(o) = list.next_elem()? else { break }
+        let d = Display { name: o.str_or("name", "")?, on: o.opt_bool("enabled")? ?? false }
+        let make = o.str_or("make", "")?
+        let model = o.str_or("model", "")?
+        d.about = if make == "" || make == "Unknown" || make == "(null)" { model } else { "$make $model" }
+        d.turn = o.str_or("transform", "normal")?
+        if o.opt_field("scale")? is .Some(x) { d.scale = x.as_f64()? }
+        if o.opt_field("position")? is .Some(p) {
+            if p.opt_field("x")? is .Some(x) { d.x = x.as_f64()?.to_i64() }
+            if p.opt_field("y")? is .Some(y) { d.y = y.as_f64()?.to_i64() }
+        }
+        if o.opt_field("modes")? is .Some(all) {
+            let it = all
+            loop {
+                let .Some(m) = it.next_elem()? else { break }
+                let one = Mode { w: m.u64_or("width", 0)?, h: m.u64_or("height", 0)?, hz: 0.0, now: m.opt_bool("current")? ?? false, best: m.opt_bool("preferred")? ?? false }
+                if m.opt_field("refresh")? is .Some(r) { one.hz = r.as_f64()? }
+                d.modes.push(one)
+            }
+        }
+        out.push(move d)
+    }
+    out
+}
+
+/// The display's settings in one line for the settings file, such as `1920x1080@60 at 0,0 scale 1 turn normal`, or `off`.
+pub fn Display.line(d: Display) -> str {
+    if !d.on { return "off" }
+    let mode = ""
+    for m in d.modes { if m.now { mode = m.text() } }
+    "${if mode == "" { "preferred" } else { mode }} at ${d.x},${d.y} scale ${d.scale} turn ${d.turn}"
+}
+
+fn plain_word(w: str) -> bool { for c in w.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == ',' || c == '@' || c == '_') { return false } }; w != "" && !w.starts_with("--") }
+
+/// The arguments for wlr-randr that bring `line` about for the display `name`. Nothing for a line that makes no sense.
+pub fn display_args(name: str, line: str) -> Vec<str> {
+    if !plain_word(name) { return [] }
+    if line.trim() == "off" { return ["--output", name.clone(), "--off"] }
+    let w: Vec<str> = []
+    for x in line.split(" ") { if x != "" { if !plain_word(x) { return [] }; w.push(x.clone()) } }
+    if w.len() != 7 || w[1] != "at" || w[3] != "scale" || w[5] != "turn" { return [] }
+    let out: Vec<str> = ["--output", name.clone(), "--on"]
+    if w[0] == "preferred" { out.push("--preferred") } else { out.push("--mode"); out.push(w[0].clone()) }
+    for (a, b) in [("--pos", w[2].clone()), ("--scale", w[4].clone()), ("--transform", w[6].clone())] { out.push(a.clone()); out.push(b.clone()) }
+    out
+}
+
+test "displays are read and written" {
+    let d = read_displays("[{\"name\":\"DP-1\",\"description\":\"x\",\"make\":\"Dell\",\"model\":\"U27\",\"enabled\":true,\"modes\":[{\"width\":3840,\"height\":2160,\"refresh\":59.997002,\"preferred\":true,\"current\":true},{\"width\":1920,\"height\":1080,\"refresh\":60,\"preferred\":false,\"current\":false}],\"position\":{\"x\":-10,\"y\":0},\"transform\":\"90\",\"scale\":2.0}]")
+    assert d.len() == 1 && d[0].about == "Dell U27" && d[0].modes.len() == 2 && d[0].x == -10
+    let (w, h) = d[0].size()
+    assert w == 1080 && h == 1920
+    let line = d[0].line()
+    assert line == "3840x2160@59.997 at -10,0 scale 2 turn 90" || line == "3840x2160@59.997 at -10,0 scale 2.0 turn 90"
+    let a = display_args("DP-1", line)
+    assert a.len() == 11 && a[4] == "3840x2160@59.997"
+    assert display_args("DP-1", "off").len() == 3 && display_args("DP-1", "1 at 0,0 scale 1; rm turn x").len() == 0 && display_args("x y", "off").len() == 0
+}

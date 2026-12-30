@@ -1,0 +1,26 @@
+/// Things to be done at once by NetworkManager or BlueZ.
+namespace system
+
+pub enum Order { Wifi(bool), Use { profile: str, device: str, point: str }, Leave(str), Forget(str), Blue { adapter: str, on: bool }, Drop { adapter: str, path: str } }
+
+pub fn follow(mut b: dbus.Bus, o: Order) needs { ipc.Sock } fails { dbus.Error } {
+    match o {
+        .Wifi(on) => set_wifi(mut b, on)?
+        .Use { profile, device, point } => activate(mut b, profile, device, point)?
+        .Leave(active) => deactivate(mut b, active)?
+        .Forget(profile) => forget(mut b, profile)?
+        .Blue { adapter, on } => set_bluetooth(mut b, adapter, on)?
+        .Drop { adapter, path } => drop_gadget(mut b, adapter, path)?
+    }
+}
+
+/// Our symbol for the strength of a wireless network.
+pub fn Wifi.symbol(w: Wifi) -> str { if w.strength < 25 { "wifi-0" } else if w.strength < 50 { "wifi-1" } else if w.strength < 75 { "wifi-2" } else { "wifi-3" } }
+
+/// Whether everything wireless is off.
+pub fn airborne(n: Option<Network>, b: Option<Bluetooth>) -> bool {
+    let some = false
+    if n is .Some(x) && x.has_wifi() { if x.wifi_on { return false }; some = true }
+    if b is .Some(x) { if x.on { return false }; some = true }
+    some
+}

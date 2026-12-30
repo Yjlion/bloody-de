@@ -1,0 +1,31 @@
+/// Programs that are asked for something while the window stays alive.
+namespace system
+
+/// Collects what a program prints.
+pub struct Ask { priv conn: Option<ipc.Conn> = .None, priv spent: Option<ipc.Conn> = .None }
+
+pub fn Ask.new() -> Ask { Ask {} }
+
+/// Starts the program, with its messages in English so that they can be understood.
+pub fn Ask.start(mut a: Ask, args: [str]) needs { ipc.Sock } {
+    a.stop()
+    let argv: Vec<str> = ["env", "LC_ALL=C"]
+    for x in args { argv.push(x.clone()) }
+    let c = ipc.Conn.spawn(argv) catch { _ => return }
+    a.conn = .Some(move c)
+}
+
+/// Readable when there is news; -1 while nothing runs.
+pub fn Ask.fd(a: Ask) -> i32 { if a.conn is .Some(c) { c.fd } else { -1 } }
+
+/// Everything it printed, once it has ended.
+pub fn Ask.done(mut a: Ask) -> Option<str> needs { ipc.Sock } {
+    let Some(c) = std.mem.replace(mut a.conn, .None) else { return .None }
+    let more: bool = try { while c.fill(0)? {}; true } catch { _ => false }
+    if more { a.conn = .Some(move c); return .None }
+    let text = std.text.from_utf8_lossy(c.rx.view_of())
+    c.close()
+    .Some(text)
+}
+
+pub fn Ask.stop(mut a: Ask) needs { ipc.Sock } { if std.mem.replace(mut a.conn, .None) is .Some(c) { c.close() } }

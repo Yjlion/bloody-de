@@ -1,0 +1,326 @@
+/// What is on each page.
+namespace settings
+
+fn language(mut v: ui.View<Msg>, s: State) {
+    let name = s.t("looks.like_system")
+    for l in i18n.LANGS { if l.code == s.ctx.settings.language { name = l.name.clone() } }
+    group(mut v, s, "main", "") { mut v => choice(mut v, s, "language", s.t("settings.language"), name, .Choose(.Language), "globe") }
+    small(mut v, s, "note", s.t("settings.language_note"))
+}
+
+fn looks(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let set = s.ctx.settings
+    group(mut v, s, "colours", "") { mut v =>
+        line(mut v, s, "mode", s.t("looks.mode"), "", { mut v => kit.segments(mut v, "pick", [s.t("looks.light"), s.t("looks.dark")], if set.dark { 1 } else { 0 }, 200.0, look, { i => Msg.Text { key: "appearance.mode", text: if i == 1 { "dark" } else { "light" } } }) })
+        line(mut v, s, "accent", s.t("looks.accent"), "", { mut v =>
+            for (name, rgb) in kit.ACCENTS {
+                let on = rgb == set.accent
+                v.stack("a-$name", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 } }) { mut v =>
+                    let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), corners: .Circle, border_w: if on { 3.0 } else { 0.0 }, border: .Some(t.text), focus_for: v.scope_id().child("go") })
+                    v.button_box("go", "", .Fill, .Fill, st, .Text { key: "appearance.accent", text: shell.color_text(rgb) })
+                    v.describe_label(s.t("looks.$name"))
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        })
+        line(mut v, s, "own", s.t("looks.own_accent"), s.t("looks.color_hint"), { mut v => v.col("box", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug }) { mut v => kit.input(mut v, "color", s.t("looks.own_accent"), s.accent, look, { move x => Msg.Accent(x) }) } })
+    }
+    group(mut v, s, "size", "") { mut v => scale(mut v, s) }
+}
+
+fn scale(mut v: ui.View<Msg>, s: State) {
+    let sizes: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0]
+    let names: Vec<str> = []
+    let now: Option<u64> = .None
+    for i in 0..sizes.len() { names.push(s.ctx.tr.percent(sizes[i])); if sizes[i] == s.ctx.settings.scale { now = .Some(i) } }
+    steps(mut v, s, "scale", s.t("looks.size"), names, now, { i => Msg.Value { key: "appearance.scale", raw: ["1.0", "1.25", "1.5", "1.75", "2.0"][i].clone() } })
+}
+
+fn wallpaper(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let set = s.ctx.settings
+    let now = if set.wallpaper == "" { "${s.papers.len()}" } else { set.wallpaper.clone() }
+    let across = std.num.max<u64>(((s.w - NAV - 48.0) / 172.0).to_u64(), 1)
+    v.col("papers", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        for r in 0..(s.papers.len() + across - 1) / across {
+            v.row_ix(r, ui.Box { h: .Fixed { pt: 100.0 }, gap: 12.0 }) { mut v =>
+                for i in r * across..std.num.min<u64>((r + 1) * across, s.papers.len()) {
+                    let p = s.papers[i]
+                    let on = p == now || (set.wallpaper == "" && xdg.base(p).starts_with("default"))
+                    let edge = v.style(ui.Style { radius: 8.0, border_w: if on { 3.0 } else { 1.0 }, border: .Some(if on { look.accent } else { ui.Color.over_srgb(t.bg, t.text, 0.15) }), pad: ui.Insets.all(4.0), clip_children: true })
+                    v.stack_ix(i, ui.Box { style: edge, w: .Fixed { pt: 160.0 }, h: .Fill }) { mut v =>
+                        let _ = s.pics.draw(mut v, "picture", p, 152.0, 92.0)
+                        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.1)), focus_for: v.scope_id().child("go") })
+                        v.button_box("go", "", .Fill, .Fill, st, .Paper(p.clone()))
+                        v.describe_label(xdg.base(p))
+                        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    }
+                }
+            }
+        }
+    }
+    v.describe_label(s.t("settings.wallpaper"))
+    group(mut v, s, "more", "") { mut v =>
+        choice(mut v, s, "file", s.t("looks.choose"), "", .PaperFile, "open")
+        choice(mut v, s, "fit", s.t("looks.fit"), s.t("looks.fit_${shell.fit_name(set.wallpaper_fit)}"), .Choose(.Fit))
+        line(mut v, s, "ground", s.t("looks.ground"), s.t("looks.color_hint"), { mut v => v.col("box", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug }) { mut v => kit.input(mut v, "color", s.t("looks.ground"), s.paper_color, look, { move x => Msg.PaperColor(x) }) } })
+    }
+}
+
+fn access(mut v: ui.View<Msg>, s: State) {
+    let set = s.ctx.settings
+    group(mut v, s, "read", "") { mut v =>
+        toggle(mut v, s, "reader", s.t("auth.screen_reader"), set.screen_reader, .Flag { key: "accessibility.screen_reader", on: !set.screen_reader })
+        scale(mut v, s)
+    }
+    small(mut v, s, "note", s.t("access.reader_note"))
+    group(mut v, s, "type", s.t("auth.keyboard")) { mut v =>
+        toggle(mut v, s, "auto", s.t("access.osk_auto"), set.osk_auto, .Flag { key: "on_screen_keyboard.automatic", on: !set.osk_auto })
+        let now: u64 = if set.osk_size < 0.95 { 0 } else if set.osk_size < 1.15 { 1 } else { 2 }
+        line(mut v, s, "size", s.t("access.osk_size"), "", { mut v => kit.segments(mut v, "pick", [s.t("access.small"), s.t("access.medium"), s.t("access.large")], now, 260.0, s.ctx.look, { i => Msg.Value { key: "on_screen_keyboard.size", raw: ["0.8", "1.0", "1.3"][i].clone() } }) })
+    }
+}
+
+fn screens(mut v: ui.View<Msg>, s: State) {
+    if s.displays.len() == 0 { small(mut v, s, "none", s.t("screens.none")); return }
+    for i in 0..s.displays.len() {
+        let d = s.displays[i]
+        group(mut v, s, "d-${d.name}", if d.about.trim() == "" { d.name.clone() } else { "${d.about} (${d.name})" }) { mut v =>
+            if s.displays.len() > 1 { toggle(mut v, s, "on", s.t("screens.on"), d.on, .DisplayOn(i)) }
+            if d.on {
+                let mode = ""
+                for m in d.modes { if m.now { mode = mode_name(s, m) } }
+                choice(mut v, s, "mode", s.t("screens.mode"), mode, .Choose(.Mode(i)))
+                steps(mut v, s, "scale", s.t("screens.scale"), [s.ctx.tr.percent(1.0), s.ctx.tr.percent(2.0), s.ctx.tr.percent(3.0)], if d.scale == 1.0 { .Some(0) } else if d.scale == 2.0 { .Some(1) } else if d.scale == 3.0 { .Some(2) } else { .None }, { k => Msg.DisplayScale { i, scale: k + 1 } })
+                choice(mut v, s, "turn", s.t("screens.turn"), if s.ctx.tr.has("screens.turn_${d.turn}") { s.t("screens.turn_${d.turn}") } else { d.turn.clone() }, .Choose(.Turn(i)))
+                if i > 0 { line(mut v, s, "order", s.t("screens.order"), s.ctx.tr.f("screens.right_of", [("name", s.displays[i - 1].name.clone())]), { mut v => button(mut v, s, "left", s.t("screens.left"), .DisplayLeft(i)) }) }
+            }
+        }
+    }
+}
+
+fn keyboard(mut v: ui.View<Msg>, s: State) {
+    let set = s.ctx.settings
+    group(mut v, s, "layouts", s.t("keys.layouts")) { mut v =>
+        for i in 0..set.layouts.len() {
+            let code = set.layouts[i]
+            v.row(code, ui.Box { h: .Hug, align: .Center }) { mut v =>
+                v.col("use", ui.Box { h: .Hug }) { mut v => choice(mut v, s, "it", system.layout_name(s.layouts, code), if i == set.layout { s.t("keys.in_use") } else { "" }, .UseLayout(i), "keyboard", i == set.layout) }
+                if set.layouts.len() > 1 { kit.icon_button(mut v, "drop", "${s.t("settings.remove")}: ${system.layout_name(s.layouts, code)}", "trash", .Md, .Ghost, s.ctx.look, .DropLayout(i)); v.spacer("end", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 }) }
+            }
+        }
+        choice(mut v, s, "add", s.t("keys.add"), "", .Choose(.Layout), "plus")
+    }
+    small(mut v, s, "note", s.t("keys.note"))
+    group(mut v, s, "keys", s.t("keys.shortcuts")) { mut v =>
+        for (keys, key) in [("Super", "panel.menu"), ("Super+Space", "keys.switch"), ("Super+L", "power.lock"), ("Super+E", "panel.files"), ("Super+K", "auth.keyboard"), ("Super+Alt+S", "auth.screen_reader"), ("Super+←/→/↑/↓", "keys.place"), ("Alt+Tab", "keys.next_window"), ("Alt+F4", "keys.close_window"), ("Print", "keys.screenshot")] {
+            line(mut v, s, key, s.t(key), "", { mut v => kit.kbd(mut v, "keys", "\u{2066}$keys\u{2069}", s.ctx.look) })
+        }
+    }
+}
+
+fn sound(mut v: ui.View<Msg>, s: State) {
+    let Some(a) = s.sound else { return }
+    let any = false
+    for (role, key) in [(audio.Role.Output, "sound.out"), (audio.Role.Input, "sound.in"), (audio.Role.Playing, "sound.programs"), (audio.Role.Recording, "sound.recording")] {
+        let some = false
+        for n in a.nodes { if n.role == role { some = true } }
+        if !some { continue }
+        any = true
+        group(mut v, s, key, s.t(key)) { mut v =>
+            for n in a.nodes {
+                if n.role != role { continue }
+                let device = role is .Output || role is .Input
+                let main = n.name == (if role is .Output { a.output } else { a.input })
+                v.col_ix(n.id, ui.Box { h: .Hug }) { mut v =>
+                    if device {
+                        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 8.0, top: 4.0, bottom: 0.0 } })
+                        v.col("which", ui.Box { style: pad, h: .Hug }) { mut v => kit.radio_row(mut v, "main", n.label, main, .Device(n.id), s.ctx.look) }
+                    }
+                    let level = if s.slid is .Some((id, x)) && id == n.id { x } else { n.volume.to_f32() }
+                    line(mut v, s, "level", if device { s.t("panel.volume") } else { n.label.clone() }, "", { mut v =>
+                        kit.icon_button(mut v, "mute", s.t(if n.muted { "panel.unmute" } else { "panel.mute" }), if n.muted { "volume-mute" } else { "volume-2" }, .Md, .Ghost, s.ctx.look, .Mute(n.id))
+                        kit.slider(mut v, "volume", "${s.t("panel.volume")}: ${n.label}", level, kit.SliderSpec { width: 200.0, step: 0.05 }, s.ctx.look, { x => Msg.Volume { id: n.id, share: x } })
+                        v.text_box("n", s.ctx.tr.percent(level.to_f64()), .Fixed { pt: 48.0 }, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                    })
+                }
+            }
+        }
+    }
+    if !any { small(mut v, s, "none", s.t("panel.no_sound")) }
+}
+
+fn network(mut v: ui.View<Msg>, s: State) {
+    let set = s.ctx.settings
+    let Some(n) = s.net else { small(mut v, s, "none", s.t("net.no_service")); proxy(mut v, s); return }
+    if n.reach == 2 || (n.reach == 3 && n.online()) { small(mut v, s, "reach", s.t(if n.reach == 2 { "net.portal" } else { "net.limited" })) }
+    if n.has_wifi() {
+        group(mut v, s, "wifi", s.t("net.wifi")) { mut v =>
+            toggle(mut v, s, "on", s.t("net.wifi"), n.wifi_on, .Net(.Wifi))
+            if n.wifi_on {
+                for i in 0..n.wifi.len() {
+                    let w = n.wifi[i]
+                    let state = if w.active != "" { s.t("net.connected") } else if w.joining { s.t("net.joining") } else if w.saved != "" { s.t("net.saved") } else { s.t(match w.guard { .Open => "net.open", .Company => "net.for_company", _ => "net.protected" }) }
+                    v.col_ix(i, ui.Box { h: .Hug }) { mut v => choice(mut v, s, "one", w.name, state, .Wifi(i), w.symbol(), w.active != "") }
+                }
+                choice(mut v, s, "hidden", s.t("net.hidden"), "", .Net(.Hidden), "plus")
+            }
+        }
+    }
+    let cables: u64 = 0
+    for l in n.links { if !l.wifi { cables += 1 } }
+    if cables > 0 {
+        group(mut v, s, "wired", s.t("net.wired")) { mut v =>
+            for i in 0..n.links.len() {
+                let l = n.links[i]
+                if l.wifi { continue }
+                let state = if l.state == 100 { if l.address != "" { l.address.clone() } else { s.t("net.connected") } } else if l.state == 10 { s.t("net.unmanaged") } else if !l.plugged { s.t("net.unplugged") } else if l.state >= 40 { s.t("net.joining") } else { s.t("net.disconnected") }
+                v.col_ix(i, ui.Box { h: .Hug }) { mut v => choice(mut v, s, "one", l.name, state, .Link(i), "wired", l.state == 100) }
+            }
+        }
+    }
+    let vpns = n.vpns()
+    if vpns.len() > 0 {
+        group(mut v, s, "vpn", s.t("net.vpn")) { mut v => for i in 0..vpns.len() { v.col_ix(i, ui.Box { h: .Hug }) { mut v => toggle(mut v, s, "one", vpns[i].name, vpns[i].active != "", .Vpn(i)) } } }
+    }
+    group(mut v, s, "all", "") { mut v =>
+        if n.has_wifi() || s.air is .Some(_) { toggle(mut v, s, "air", s.t("net.airplane"), s.airborne(), .Net(.Air)) }
+        choice(mut v, s, "advanced", s.t("net.advanced"), "", .Net(.Advanced), "settings")
+    }
+    proxy(mut v, s)
+}
+
+fn proxy(mut v: ui.View<Msg>, s: State) {
+    let set = s.ctx.settings
+    group(mut v, s, "proxy", s.t("net.proxy")) { mut v =>
+        choice(mut v, s, "mode", s.t("net.proxy"), s.t("net.proxy_${set.proxy_mode}"), .Choose(.Proxy))
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(16.0, 6.0) })
+        if set.proxy_mode == "manual" {
+            v.col("fields", ui.Box { style: pad, h: .Hug, gap: 8.0 }) { mut v =>
+                field(mut v, s, "host", s.t("net.host"), set.proxy_host, { move x => Msg.ProxyField { key: "host", text: x } })
+                field(mut v, s, "port", s.t("net.port"), if set.proxy_port == 0 { "" } else { "${set.proxy_port}" }, { move x => Msg.ProxyField { key: "port", text: x } })
+            }
+        }
+        if set.proxy_mode == "auto" { v.col("fields", ui.Box { style: pad, h: .Hug }) { mut v => field(mut v, s, "url", s.t("net.proxy_url"), set.proxy_url, { move x => Msg.ProxyField { key: "url", text: x } }) } }
+    }
+}
+
+fn bluetooth(mut v: ui.View<Msg>, s: State) {
+    let Some(a) = s.air else { return }
+    group(mut v, s, "main", "") { mut v => toggle(mut v, s, "on", s.t("settings.bluetooth"), a.on, .BlueOn) }
+    if !a.on { return }
+    let new = false
+    for g in a.gadgets { if !g.paired { new = true } }
+    for paired in [true, false] {
+        let some = false
+        for g in a.gadgets { if g.paired == paired { some = true } }
+        if !some { continue }
+        group(mut v, s, if paired { "mine" } else { "near" }, s.t(if paired { "blue.mine" } else { "blue.near" })) { mut v =>
+            for i in 0..a.gadgets.len() {
+                let g = a.gadgets[i]
+                if g.paired != paired { continue }
+                let state = if g.connected { s.t("net.connected") } else if g.paired { "" } else { s.t("blue.pair") }
+                if g.battery is .Some(b) { let p = s.ctx.tr.percent(b.to_f64() / 100.0); state = if state == "" { p } else { "$state · $p" } }
+                v.row(g.path, ui.Box { h: .Hug, align: .Center }) { mut v =>
+                    v.col("use", ui.Box { h: .Hug }) { mut v => choice(mut v, s, "it", g.name, state, .Gadget(i), g.symbol(), g.connected) }
+                    if g.paired { kit.icon_button(mut v, "drop", "${s.t("settings.remove")}: ${g.name}", "trash", .Md, .Ghost, s.ctx.look, .DropGadget(i)); v.spacer("end", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 }) }
+                }
+            }
+        }
+    }
+    if a.looking && !new { small(mut v, s, "looking", s.t("blue.looking")) }
+}
+
+fn printers(mut v: ui.View<Msg>, s: State) {
+    if !s.cups { small(mut v, s, "none", s.t("print.no_service")); return }
+    let look = s.ctx.look
+    group(mut v, s, "all", "") { mut v =>
+        for i in 0..s.printing.printers.len() {
+            let p = s.printing.printers[i]
+            let state = if p.paused { s.t("print.paused") } else if p.printing { s.t("print.printing") } else if p.main { s.t("print.is_main") } else { "" }
+            v.col_ix(i, ui.Box { h: .Hug }) { mut v => choice(mut v, s, "one", p.label, state, .Printer(i), "printer", p.name == s.printer) }
+        }
+        choice(mut v, s, "add", s.t("print.add"), "", .Print(.Add), "plus")
+    }
+    if s.printer_now() is .Some(p) {
+        group(mut v, s, "this", p.label) { mut v =>
+            let st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
+            v.row("do", ui.Box { style: st, h: .Hug, gap: 8.0 }) { mut v =>
+                if !p.main { button(mut v, s, "main", s.t("print.main"), .Print(.Main)) }
+                button(mut v, s, "test", s.t("print.test"), .Print(.Test))
+                button(mut v, s, "pause", s.t(if p.paused { "print.resume" } else { "print.pause" }), .Print(.Pause))
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                kit.button(mut v, "drop", s.t("settings.remove"), .{ kind: .Danger }, look, .Print(.Drop))
+            }
+            for c in s.choices { choice(mut v, s, "c-${c.key}", if s.ctx.tr.has("print.${c.key.lower()}") { s.t("print.${c.key.lower()}") } else { c.label.clone() }, c.now, .Choose(.Printer(c.clone()))) }
+        }
+    }
+    if s.printing.jobs.len() > 0 {
+        group(mut v, s, "jobs", s.t("print.jobs")) { mut v =>
+            for j in s.printing.jobs { line(mut v, s, j.id, j.id, "${j.user} · ${s.ctx.tr.size(j.size)}", { mut v => button(mut v, s, "cancel", s.t("common.cancel"), .CancelJob(j.id.clone())) }) }
+        }
+    }
+}
+
+fn power(mut v: ui.View<Msg>, s: State) {
+    let set = s.ctx.settings
+    group(mut v, s, "main", "") { mut v =>
+        choice(mut v, s, "dark", s.t("saver.dark"), minutes(s, set.screen_off_after), .Choose(.Dark))
+        choice(mut v, s, "lock", s.t("saver.lock"), minutes(s, set.lock_after), .Choose(.Lock))
+        toggle(mut v, s, "sleep", s.t("saver.on_sleep"), set.lock_on_sleep, .Flag { key: "lock.on_sleep", on: !set.lock_on_sleep })
+    }
+}
+
+fn startup(mut v: ui.View<Msg>, s: State) {
+    group(mut v, s, "all", "") { mut v =>
+        for i in 0..s.starters.len() {
+            let a = s.starters[i]
+            v.row(a.id, ui.Box { h: .Hug, align: .Center }) { mut v =>
+                v.col("use", ui.Box { h: .Hug }) { mut v => toggle(mut v, s, "it", a.name, a.enabled && !a.hidden, .Startup(i)) }
+                if a.path.contains("/autostart/") && !a.path.starts_with("/etc/") { kit.icon_button(mut v, "drop", "${s.t("settings.remove")}: ${a.name}", "trash", .Md, .Ghost, s.ctx.look, .DropStartup(i)); v.spacer("end", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 }) }
+            }
+        }
+        choice(mut v, s, "add", s.t("startup.add"), "", .Choose(.Startup), "plus")
+    }
+    small(mut v, s, "note", s.t("startup.note"))
+}
+
+fn clock(mut v: ui.View<Msg>, s: State) {
+    group(mut v, s, "now", "") { mut v =>
+        line(mut v, s, "time", s.ctx.tr.date(s.now.date, "date.full"), "", { mut v => v.text("clock", s.ctx.tr.time(s.now), v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })) })
+        if s.time is .Some(t) {
+            choice(mut v, s, "zone", s.t("clock.zone"), t.zone.replace("_", " "), .Choose(.Zone), "globe")
+            if t.can_automatic { toggle(mut v, s, "auto", s.t("clock.automatic"), t.automatic, .Automatic) }
+            if !t.automatic {
+                line(mut v, s, "set", s.t("clock.set"), s.t("clock.hint"), { mut v =>
+                    v.col("day", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug }) { mut v => kit.input(mut v, "x", s.t("clock.day"), s.day, s.ctx.look, { move x => Msg.Day(x) }) }
+                    v.col("hour", ui.Box { w: .Fixed { pt: 70.0 }, h: .Hug }) { mut v => kit.input(mut v, "x", s.t("clock.hour"), s.hour, s.ctx.look, { move x => Msg.Hour(x) }); v.on_key(.Enter, ui.Mods {}, .SetClock) }
+                    button(mut v, s, "go", s.t("clock.apply"), .SetClock)
+                })
+            }
+        }
+    }
+}
+
+fn programs(mut v: ui.View<Msg>, s: State) {
+    group(mut v, s, "all", "") { mut v =>
+        for i in 0..KINDS.len() {
+            let name = ""
+            if i < s.defaults.len() { for a in s.apps { if a.id == s.defaults[i] { name = a.name.clone() } } }
+            v.col_ix(i, ui.Box { h: .Hug }) { mut v => choice(mut v, s, "one", s.t("defaults.${KINDS[i].0}"), if name == "" { s.t("defaults.none") } else { name }, .Choose(.Program(i))) }
+        }
+    }
+}
+
+fn about(mut v: ui.View<Msg>, s: State) {
+    group(mut v, s, "all", "") { mut v =>
+        for (key, value) in s.facts {
+            if value == "" { continue }
+            line(mut v, s, key, s.t(key), "", { mut v => v.text("value", value, v.style(ui.Style { color: .Some(s.ctx.look.colors().muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })) })
+        }
+    }
+    small(mut v, s, "note", s.t("about.text"))
+}

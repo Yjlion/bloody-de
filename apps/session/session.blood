@@ -105,6 +105,20 @@ fn dress_others(s: shell.Settings) needs { std.sys.Process } {
     quietly("gsettings", ["set", on.clone(), "gtk-theme", if s.dark { "Adwaita-dark" } else { "Adwaita" }])
     quietly("gsettings", ["set", on.clone(), "accent-color", accent_name(s.accent)])
     quietly("gsettings", ["set", on.clone(), "text-scaling-factor", "${s.scale}"])
+    let net = "org.gnome.system.proxy"
+    quietly("gsettings", ["set", net.clone(), "mode", s.proxy_mode.clone()])
+    if s.proxy_mode == "manual" {
+        for kind in ["http", "https"] {
+            quietly("gsettings", ["set", "$net.$kind", "host", s.proxy_host.clone()])
+            quietly("gsettings", ["set", "$net.$kind", "port", "${s.proxy_port}"])
+        }
+    }
+    if s.proxy_mode == "auto" { quietly("gsettings", ["set", net.clone(), "autoconfig-url", s.proxy_url.clone()]) }
+}
+
+/// Sets the displays up as they were left in the settings. One that is not connected must not keep the others from changing.
+fn dress_displays(s: shell.Settings) needs { std.sys.Process } {
+    for (name, line) in s.displays { let args = system.display_args(name, line); if args.len() > 0 { quietly("wlr-randr", args) } }
 }
 
 fn Session.watch_idle(mut s: Session) needs { ipc.Sock, std.sys.Env } {
@@ -183,11 +197,7 @@ fn Session.command(mut s: Session, c: str) needs { ipc.Sock, std.sys.Clock, std.
             quietly("grim", ["$dir/$name"])
         }
         "brighter" | "darker" => if system.brightness() is .Some(b) { let _ = system.set_brightness(if c == "brighter" { b + 0.05 } else { b - 0.05 }) }
-        "terminal" => {
-            for t in ["xdg-terminal-exec", "foot", "kitty", "alacritty", "konsole", "gnome-terminal", "xterm"] {
-                if std.sys.which(t, .BinaryOnly) is .Some(_) { xdg.spawn([t.clone()], xdg.home()) catch { _ => {} }; break }
-            }
-        }
+        "terminal" => { let _ = shell.terminal(xdg.home()) }
         _ => {}
     }
 }
@@ -246,6 +256,7 @@ fn inside() -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.
     export_env()
     let Some(remote) = dbus.Remote.open(BUS_NAME)? else { say("a session is already running"); return 1 }
     let s = Session { ctx: shell.Context.open(), remote }
+    dress_displays(s.ctx.settings)
     dress_others(s.ctx.settings)
     s.join_logind()
     s.watch_idle()

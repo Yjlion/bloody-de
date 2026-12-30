@@ -1,0 +1,35 @@
+/// The keyboard layouts the system knows.
+namespace system
+
+/// Layouts as `(us(dvorak), English (Dvorak))`, sorted by name.
+pub fn keyboard_layouts() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let text = ""
+    for path in ["/usr/share/X11/xkb/rules/evdev.lst", "/usr/share/xkeyboard-config-2/rules/evdev.lst"] { if text == "" { text = std.sys.Fs.read_text(path) catch { _ => "" } } }
+    read_layouts(text)
+}
+
+fn read_layouts(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let part = ""
+    for line in text.split("\n") {
+        if line.starts_with("!") { part = line[1..line.len()].trim().clone(); continue }
+        if part != "layout" && part != "variant" { continue }
+        let l = line.trim()
+        let gap = l.find(" ") catch { _ => continue }
+        let code = l[0..gap].clone()
+        let name = l[gap..l.len()].trim().clone()
+        if part == "layout" { if code != "custom" { out.push((code, name)) }; continue }
+        let at = name.find(": ") catch { _ => continue }
+        out.push(("${name[0..at]}($code)", name[at + 2..name.len()].clone()))
+    }
+    out.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering { a.1.cmp(b.1) })
+    out
+}
+
+/// What people call a layout.
+pub fn layout_name(all: [(str, str)], code: str) -> str { for (c, n) in all { if c == code { return n.clone() } }; code.clone() }
+
+test "layouts come from the rules list" {
+    let l = read_layouts("! model\n  pc105 Generic\n\n! layout\n  us              English (US)\n  de              German\n\n! variant\n  neo             de: German (Neo 2)\n\n! option\n  grp  Switching\n")
+    assert l.len() == 3 && l[0].0 == "us" && l[2].0 == "de(neo)" && layout_name(l, "de(neo)") == "German (Neo 2)" && layout_name(l, "xx") == "xx"
+}

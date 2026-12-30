@@ -444,7 +444,7 @@ fn State.perform(mut s: State, what: Do, mut cmds: ui.Cmds<Msg>) needs { ipc.Soc
         .NewFolder => if !s.in_trash() { s.name = s.ctx.t("files.new_folder"); s.dialog = .NewFolder; cmds.focus(field_id()) }
         .NewFile => if !s.in_trash() { s.name = "${s.ctx.t("edit.untitled")}.txt"; s.dialog = .NewFile; cmds.focus(field_id()) }
         .All => s.list.pick_all()
-        .Terminal => if !s.in_trash() { xdg.spawn(["bloody-session", "terminal"], s.list.dir) catch { _ => s.say(s.ctx.tr.f("files.failed", [("names", "bloody-session")]), mut cmds) } }
+        .Terminal => if !s.in_trash() { if !shell.terminal(s.list.dir) { s.say(s.ctx.t("files.no_terminal"), mut cmds) } }
         .Info => if !(s.in_trash() && picked.len() == 0) { s.dialog = .Info(s.facts()); cmds.focus(button_id("cancel")) }
         .Restore => if s.in_trash() { s.restore(mut cmds) }
         .Empty => if s.list.items.len() > 0 { s.dialog = .Empty; cmds.focus(button_id("cancel")) }

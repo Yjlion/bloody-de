@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a9c8e2"/><stop offset="1" stop-color="#f8e7d4"/></linearGradient>
+    <linearGradient id="m0" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c9d8e4"/><stop offset="1" stop-color="#e3ddd8"/></linearGradient>
+    <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9db8cb"/><stop offset="1" stop-color="#c4cbd0"/></linearGradient>
+    <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6f94ad"/><stop offset="1" stop-color="#97a9b4"/></linearGradient>
+    <linearGradient id="m3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#456c86"/><stop offset="1" stop-color="#5f7c8c"/></linearGradient>
+    <linearGradient id="m4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#234a60"/><stop offset="1" stop-color="#2f5263"/></linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <circle cx="520" cy="330" r="80" fill="#fff6e6" fill-opacity="0.9"/>
+  <path d="M0 547 C154 547 230 562 384 562 C538 562 614 450 768 450 C922 450 998 548 1152 548 C1306 548 1382 561 1536 561 C1690 561 1766 450 1920 450 V1080 H0 Z" fill="url(#m0)"/>
+  <path d="M0 690 C154 690 230 579 384 579 C538 579 614 636 768 636 C922 636 998 690 1152 690 C1306 690 1382 579 1536 579 C1690 579 1766 637 1920 637 V1080 H0 Z" fill="url(#m1)"/>
+  <path d="M0 715 C154 715 230 728 384 728 C538 728 614 807 768 807 C922 807 998 714 1152 714 C1306 714 1382 729 1536 729 C1690 729 1766 807 1920 807 V1080 H0 Z" fill="url(#m2)"/>
+  <path d="M0 828 C154 828 230 915 384 915 C538 915 614 851 768 851 C922 851 998 829 1152 829 C1306 829 1382 916 1536 916 C1690 916 1766 850 1920 850 V1080 H0 Z" fill="url(#m3)"/>
+  <path d="M0 1017 C154 1017 230 986 384 986 C538 986 614 938 768 938 C922 938 998 1017 1152 1017 C1306 1017 1382 985 1536 985 C1690 985 1766 938 1920 938 V1080 H0 Z" fill="url(#m4)"/>
+</svg>

@@ -1,0 +1,137 @@
+/// Bluetooth through BlueZ, if it is installed and there is an adapter.
+namespace system
+
+const BLUEZ: str = "org.bluez"
+const BLUEZ_DEVICE: str = "org.bluez.Device1"
+const BLUEZ_ADAPTER: str = "org.bluez.Adapter1"
+const AGENT: str = "/org/bloody/agent"
+
+@derive(Eq, Show)
+pub struct Gadget { pub path: str, pub name: str, pub icon: str, pub paired: bool, pub connected: bool, pub battery: Option<u64> = .None, pub near: bool = false }
+
+@derive(Eq, Show)
+pub struct Bluetooth { pub adapter: str, pub on: bool, pub looking: bool, pub gadgets: Vec<Gadget> = [] }
+
+pub fn watch_bluetooth(mut b: dbus.Bus) needs { ipc.Sock } fails { dbus.Error } {
+    b.watch("type='signal',sender='$BLUEZ'")?
+    b.watch("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$BLUEZ'")?
+}
+
+/// The first adapter and its devices, or nothing without BlueZ or an adapter.
+pub fn bluetooth(mut b: dbus.Bus) -> Option<Bluetooth> needs { ipc.Sock } {
+    if !(b.has(BLUEZ) catch { _ => return .None }) { return .None }
+    let r = b.call(BLUEZ, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", [], 5000) catch { _ => return .None }
+    if r.len() == 0 { return .None }
+    read_bluetooth(r[0])
+}
+
+fn read_bluetooth(objects: dbus.Value) -> Option<Bluetooth> {
+    let found: Option<Bluetooth> = .None
+    for e in objects.items() {
+        let kv = e.items()
+        if found is .None && kv.len() == 2 && kv[1].at(BLUEZ_ADAPTER) is .Some(a) { found = .Some(Bluetooth { adapter: kv[0].text(), on: yes_at(a, "Powered"), looking: yes_at(a, "Discovering") }) }
+    }
+    let Some(b) = found else { return .None }
+    let out = move b
+    for e in objects.items() {
+        let kv = e.items()
+        if kv.len() != 2 { continue }
+        let Some(d) = kv[1].at(BLUEZ_DEVICE) else { continue }
+        if text_at(d, "Adapter") != out.adapter { continue }
+        let g = Gadget { path: kv[0].text(), name: text_at(d, "Alias"), icon: text_at(d, "Icon"), paired: yes_at(d, "Paired"), connected: yes_at(d, "Connected"), near: d.at("RSSI") is .Some(_) }
+        // Devices without a name only have their address for one, which helps nobody.
+        if !g.paired && d.at("Name") is .None { continue }
+        if kv[1].at("org.bluez.Battery1") is .Some(x) { g.battery = .Some(num_at(x, "Percentage")) }
+        out.gadgets.push(move g)
+    }
+    out.gadgets.sort_by(|a: Gadget, b: Gadget| -> std.Ordering {
+        let o = a.rank().cmp(b.rank())
+        if o is .Equal { a.name.lower().cmp(b.name.lower()) } else { o }
+    })
+    .Some(move out)
+}
+
+fn Gadget.rank(g: Gadget) -> u64 { if g.connected { 0 } else if g.paired { 1 } else { 2 } }
+
+/// Our symbol for a device.
+pub fn Gadget.symbol(g: Gadget) -> str {
+    for (start, name) in [("audio-", "speaker"), ("input-keyboard", "keyboard"), ("input-", "app"), ("phone", "app"), ("computer", "desktop"), ("printer", "printer"), ("camera", "picture")] { if g.icon.starts_with(start) { return name.clone() } }
+    "bluetooth"
+}
+
+pub fn set_bluetooth(mut b: dbus.Bus, adapter: str, on: bool) needs { ipc.Sock } fails { dbus.Error } { b.set(BLUEZ, adapter, BLUEZ_ADAPTER, "Powered", dbus.Value.Bool(on))? }
+
+/// Looks for new devices until it is told to stop or `b` is closed.
+pub fn look_around(mut b: dbus.Bus, adapter: str, on: bool) needs { ipc.Sock } { let _ = b.call(BLUEZ, adapter, BLUEZ_ADAPTER, if on { "StartDiscovery" } else { "StopDiscovery" }, [], 5000) catch { _ => return } }
+
+/// A call to a device: `Pair`, `Connect` or `Disconnect`. Send it and wait for the answer among the messages, because questions come first.
+pub fn gadget_call(path: str, what: str) -> dbus.Message { dbus.Message { kind: .Call, dest: BLUEZ, path: path.clone(), iface: BLUEZ_DEVICE, member: what.clone() } }
+
+/// Lets a paired device connect by itself from now on.
+pub fn trust(mut b: dbus.Bus, path: str) needs { ipc.Sock } { b.set(BLUEZ, path, BLUEZ_DEVICE, "Trusted", dbus.Value.Bool(true)) catch { _ => {} } }
+
+pub fn drop_gadget(mut b: dbus.Bus, adapter: str, path: str) needs { ipc.Sock } fails { dbus.Error } { let _ = b.call(BLUEZ, adapter, BLUEZ_ADAPTER, "RemoveDevice", [dbus.Value.Path(path.clone())])? }
+
+/// Offers to answer questions while pairing. They arrive as calls; see `question`.
+pub fn offer_agent(mut b: dbus.Bus) needs { ipc.Sock } {
+    let _ = b.call(BLUEZ, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent", [dbus.Value.Path(AGENT), dbus.s("KeyboardDisplay")], 5000) catch { _ => return }
+    let _ = b.call(BLUEZ, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent", [dbus.Value.Path(AGENT)], 5000) catch { _ => return }
+}
+
+/// What a device asks while pairing.
+@derive(Eq, Show)
+pub enum Question {
+    /// Do both show this number?
+    Same(str)
+    /// Type this on the device.
+    Type(str)
+    /// The device has a code to be typed here; true if it is a number.
+    Code(bool)
+    /// May it pair, or use a service?
+    Allow
+    /// The question is no longer open.
+    Over
+}
+
+fn six(n: i64) -> str { let t = "$n"; while t.len() < 6 { t = "0$t" }; t }
+
+/// The question in a message to our agent.
+pub fn question(m: dbus.Message) -> Option<Question> {
+    if m.iface != "org.bluez.Agent1" || m.kind != dbus.Kind.Call { return .None }
+    match m.member {
+        "RequestConfirmation" => .Some(.Same(six(m.arg(1).int())))
+        "DisplayPasskey" => .Some(.Type(six(m.arg(1).int())))
+        "DisplayPinCode" => .Some(.Type(m.arg(1).text()))
+        "RequestPinCode" => .Some(.Code(false))
+        "RequestPasskey" => .Some(.Code(true))
+        "RequestAuthorization" | "AuthorizeService" => .Some(.Allow)
+        "Cancel" | "Release" => .Some(.Over)
+        _ => .None
+    }
+}
+
+/// Answers a question; `code` is what was typed for `Code`.
+pub fn answer(mut b: dbus.Bus, m: dbus.Message, yes: bool, code: str) needs { ipc.Sock } {
+    try {
+        if !yes { b.refuse(m, "org.bluez.Error.Rejected", "Rejected")?; return }
+        let args: Vec<dbus.Value> = match m.member {
+            "RequestPinCode" => [dbus.s(code)]
+            "RequestPasskey" => [dbus.Value.U32((std.num.parse_u64(code.trim()) catch { _ => 0u64 }).to_u32())]
+            _ => []
+        }
+        b.reply(m, move args)?
+    } catch { _ => {} }
+}
+
+fn device(path: str, name: str, paired: bool, connected: bool) -> dbus.Value {
+    object(path, BLUEZ_DEVICE, dbus.dict([("Adapter", dbus.Value.Path("/h")), ("Alias", dbus.s(name)), ("Name", dbus.s(name)), ("Icon", dbus.s("audio-headset")), ("Paired", dbus.Value.Bool(paired)), ("Connected", dbus.Value.Bool(connected))]))
+}
+
+test "Bluetooth devices are read from BlueZ's objects" {
+    assert read_bluetooth(dbus.array("{oa{sa{sv}}}", [])) is .None
+    let nameless = object("/h/9", BLUEZ_DEVICE, dbus.dict([("Adapter", dbus.Value.Path("/h")), ("Alias", dbus.s("AA-BB"))]))
+    let got = read_bluetooth(dbus.array("{oa{sa{sv}}}", [device("/h/1", "New", false, false), move nameless, device("/h/2", "Old", true, false), device("/h/3", "Zed", true, true), object("/h", BLUEZ_ADAPTER, dbus.dict([("Powered", dbus.Value.Bool(true))]))]))
+    let Some(b) = got else { assert false; return }
+    assert b.on && b.adapter == "/h" && b.gadgets.len() == 3 && b.gadgets[0].name == "Zed" && b.gadgets[1].name == "Old" && b.gadgets[2].symbol() == "speaker"
+    assert question(dbus.Message { kind: .Call, iface: "org.bluez.Agent1", member: "RequestConfirmation", body: [dbus.Value.Path("/h/1"), dbus.Value.U32(42)] }) == .Some(.Same("000042"))
+}

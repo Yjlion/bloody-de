@@ -1,0 +1,141 @@
+/// Printers and print jobs. CUPS is asked with its own programs; what needs an administrator goes
+/// through cups-pk-helper, which asks for the password by way of polkit.
+namespace system
+
+pub const CUPS_HELPER: str = "org.opensuse.CupsPkHelper.Mechanism"
+
+@derive(Eq, Show)
+pub struct Printer { pub name: str, pub label: str = "", pub place: str = "", pub uri: str = "", pub paused: bool = false, pub printing: bool = false, pub main: bool = false }
+
+@derive(Eq, Show)
+pub struct Job { pub id: str, pub printer: str, pub user: str, pub size: u64 }
+
+@derive(Eq, Show)
+pub struct Printing { pub printers: Vec<Printer> = [], pub jobs: Vec<Job> = [] }
+
+/// A printer that could be added.
+@derive(Eq, Show)
+pub struct Found { pub uri: str, pub name: str }
+
+/// Something that can be chosen for a printer, such as the paper.
+@derive(Eq, Show)
+pub struct Choice { pub key: str, pub label: str, pub values: Vec<str> = [], pub now: str = "" }
+
+/// Prints what `read_printing` understands.
+pub fn printing_command() -> Vec<str> { ["lpstat", "-d", "-v", "-o", "-l", "-p"] }
+
+/// Whether the print service runs here.
+pub fn has_cups() -> bool needs { std.sys.Env, std.sys.Fs } { (xdg.exists("/run/cups/cups.sock") || std.sys.Env.var_non_empty("CUPS_SERVER") is .Some(_)) && std.sys.which("lpstat", .BinaryOnly) is .Some(_) }
+
+fn after(line: str, start: str) -> Option<str> { if line.starts_with(start) { .Some(line[start.len()..line.len()].clone()) } else { .None } }
+
+pub fn read_printing(text: str) -> Printing {
+    let p = Printing {}
+    let main = ""
+    let uris: Vec<(str, str)> = []
+    for line in text.split("\n") {
+        if after(line, "system default destination: ") is .Some(x) { main = x.trim().clone(); continue }
+        if after(line, "device for ") is .Some(x) {
+            let at = x.find(": ") catch { _ => continue }
+            uris.push((x[0..at].clone(), x[at + 2..x.len()].trim().clone()))
+            continue
+        }
+        if after(line, "printer ") is .Some(x) {
+            let at = x.find(" ") catch { _ => continue }
+            let rest = x[at..x.len()].clone()
+            p.printers.push(Printer { name: x[0..at].clone(), paused: rest.starts_with(" disabled"), printing: rest.starts_with(" now printing") })
+            continue
+        }
+        if line.starts_with("\t") || line.starts_with(" ") {
+            let n = p.printers.len()
+            if n == 0 { continue }
+            if after(line.trim(), "Description:") is .Some(x) { p.printers[n - 1].label = x.trim().clone() }
+            if after(line.trim(), "Location:") is .Some(x) { p.printers[n - 1].place = x.trim().clone() }
+            continue
+        }
+        // `Name-12   user   1024   Tue 01 Jan ...`
+        let words: Vec<str> = []
+        for w in line.split(" ") { if w != "" { words.push(w.clone()) } }
+        if words.len() < 4 { continue }
+        let size = std.num.parse_u64(words[2]) catch { _ => continue }
+        let dash: Option<u64> = .None
+        for i in 0..words[0].len() { if words[0].byte(i) == '-' { dash = .Some(i) } }
+        if dash is .Some(i) { p.jobs.push(Job { id: words[0].clone(), printer: words[0][0..i].clone(), user: words[1].clone(), size }) }
+    }
+    for i in 0..p.printers.len() {
+        let name = p.printers[i].name.clone()
+        p.printers[i].main = name == main
+        for (n, u) in uris { if n == name { p.printers[i].uri = u.clone() } }
+        if p.printers[i].label == "" { p.printers[i].label = name }
+    }
+    p
+}
+
+/// `lpoptions -l`: `PageSize/Media Size: A4 *Letter`.
+pub fn read_choices(text: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for line in text.split("\n") {
+        let slash = line.find("/") catch { _ => continue }
+        let colon = line.find(": ") catch { _ => continue }
+        if slash > colon { continue }
+        let c = Choice { key: line[0..slash].clone(), label: line[slash + 1..colon].clone() }
+        let list = line[colon + 2..line.len()].clone()
+        for w in list.split(" ") {
+            if w == "" || w.starts_with("Custom.") { continue }
+            if w.starts_with("*") { c.now = w[1..w.len()].clone(); c.values.push(w[1..w.len()].clone()) } else { c.values.push(w.clone()) }
+        }
+        if c.values.len() > 1 { out.push(move c) }
+    }
+    out
+}
+
+/// A test page that comes with CUPS.
+pub fn test_page() -> Option<str> needs { std.sys.Fs } {
+    for p in ["/usr/share/cups/data/default-testpage.pdf", "/usr/share/cups/data/testprint", "/usr/share/cups/data/testprint.ps"] { if xdg.exists(p) { return .Some(p.clone()) } }
+    .None
+}
+
+/// A call to the helper. It answers with a text that is empty when all went well.
+pub fn printer_call(what: str, move args: Vec<dbus.Value>) -> dbus.Message { dbus.Message { kind: .Call, dest: CUPS_HELPER, path: "/", iface: CUPS_HELPER, member: what.clone(), body: move args } }
+
+/// Looks for printers for `seconds`.
+pub fn find_printers(seconds: i32) -> dbus.Message { printer_call("DevicesGet", [dbus.Value.I32(seconds), dbus.Value.I32(0), dbus.strings([]), dbus.strings([])]) }
+
+/// The printers in the helper's answer: entries such as `device-uri:0`.
+pub fn read_found(m: dbus.Message) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let all = m.arg(1)
+    for i in 0u64..200u64 {
+        let Some(uri) = all.at("device-uri:$i") else { break }
+        // Plain names of connection types come without an address.
+        if !uri.text().contains(":") { continue }
+        let name = text_at(all, "device-info:$i")
+        if name == "" || name == "Unknown" { name = text_at(all, "device-make-and-model:$i") }
+        out.push(Found { uri: uri.text(), name: if name == "" { uri.text() } else { name } })
+    }
+    out
+}
+
+/// Names of queues may not have spaces and the like.
+pub fn queue_name(label: str) -> str {
+    let out = ""
+    for c in label.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push_char(c) } else if out != "" && !out.ends_with("_") { out.push("_") }
+    }
+    if out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    if out == "" { "Printer" } else if out.len() > 100 { out[0..100].clone() } else { out }
+}
+
+test "printers and jobs are read from lpstat" {
+    let p = read_printing("system default destination: Office_Laser\ndevice for Home: ipp://home.local/ipp/print\ndevice for Office_Laser: usb://HP/Laser%20Jet\nHome-7                  ana             1024   Tue 01 Dec 2026 10:00:00 AM UTC\nprinter Home is idle.  enabled since Tue 01 Dec 2026\n\tForm mounted:\n\tDescription: At home\n\tLocation: Desk\nprinter Office_Laser disabled since Tue 01 Dec 2026 -\n\tPaused\n")
+    assert p.printers.len() == 2 && p.printers[0].label == "At home" && p.printers[0].place == "Desk" && !p.printers[0].paused && !p.printers[0].main
+    assert p.printers[1].main && p.printers[1].paused && p.printers[1].label == "Office_Laser" && p.printers[1].uri == "usb://HP/Laser%20Jet"
+    assert p.jobs.len() == 1 && p.jobs[0].id == "Home-7" && p.jobs[0].printer == "Home" && p.jobs[0].size == 1024
+    assert read_printing("no system default destination\nlpstat: No destinations added.\n").printers.len() == 0
+}
+
+test "choices and names" {
+    let c = read_choices("PageSize/Media Size: A4 *Letter Custom.WIDTHxHEIGHT\nDuplex/2-Sided Printing: *None DuplexNoTumble\nOne/One: *x\n")
+    assert c.len() == 2 && c[0].key == "PageSize" && c[0].label == "Media Size" && c[0].now == "Letter" && c[0].values.len() == 2
+    assert queue_name("HP LaserJet (2nd floor)") == "HP_LaserJet_2nd_floor" && queue_name("プリンター") == "Printer"
+}

@@ -1,23 +1,23 @@
 /// Themed one-line inputs: plain text and passwords.
 namespace kit
 
-fn input_style<Msg>(mut v: ui.View<Msg>, key: str, theme: Palette) -> ui.StyleId {
+fn input_style<Msg>(mut v: ui.View<Msg>, key: str, theme: Palette, empty: bool = false) -> ui.StyleId {
     let t = kit_theme(theme)
     v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: v.scope_id().child(key)
-        bg: .Some(t.bg), color: .Some(t.text), border_w: 1.0, border: .Some(t.border)
+        bg: .Some(t.bg), color: .Some(if empty { theme.colors().muted } else { t.text }), border_w: 1.0, border: .Some(t.border)
     })
 }
 
-/// A text input bound to a plain `str`. Sends the whole new value on every change.
+/// A text input bound to a plain `str`. An empty one shows its label, paler than a value. Sends the whole new value on every change.
 pub fn input<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, theme: Palette, send: |move str| -> Msg) {
-    let style = input_style(mut v, key, theme)
+    let style = input_style(mut v, key, theme, value == "")
     v.field(key, label, value, ui.FieldSpec { style }, { move x => send(move x) })
 }
 
 /// Like `input`, with text of `size` points.
 pub fn input_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, size: f32, theme: Palette, send: |move str| -> Msg) {
-    let style = input_style(mut v, key, theme)
+    let style = input_style(mut v, key, theme, value == "")
     v.field(key, label, value, ui.FieldSpec { style, font: .Some(ui.Font.sized(size, ui.FACE_REGULAR)), h: .Fixed { pt: size * 1.4 + 14.0 } }, { move x => send(move x) })
 }
 

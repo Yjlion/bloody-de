@@ -175,6 +175,55 @@ files() {
     "$BIN/bloody-files" --choose-program "$dir/arrived.txt" & p=$!; sleep 1.5; has bloody-files Tester; tree bloody-files; shot files-with; kill $p
 }
 
-for app in ${APPS:-calc view edit files}; do $app; done
+press() { python3 tests/a11y.py bloody-settings --press "$@" || fail "pressing $*"; }
+called() { grep -F -- "$1" "$sys/calls" > /dev/null || fail "the system was not asked for: $1"; }
+holds() { grep -Fx -- "$1" "$settings" > /dev/null || fail "the settings do not hold $1"; }
+
+settings() {
+    . tests/system.sh; mkdir -p "$XDG_CONFIG_HOME/autostart" "$XDG_DATA_HOME/applications"
+    printf '[Desktop Entry]\nType=Application\nName=Notes\nExec=true\nMimeType=text/plain;\n' > "$XDG_DATA_HOME/applications/notes.desktop"
+    printf '[Desktop Entry]\nType=Application\nName=Surfer\nExec=true\nMimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n' > "$XDG_DATA_HOME/applications/surfer.desktop"
+    sed 's/Surfer/Diver/' "$XDG_DATA_HOME/applications/surfer.desktop" > "$XDG_DATA_HOME/applications/diver.desktop"
+    printf '[Desktop Entry]\nType=Application\nName=Backup\nExec=true\n' > "$XDG_CONFIG_HOME/autostart/backup.desktop"
+    if [ -n "${LOOK:-}" ]; then
+        for page in ${PAGES:-network bluetooth looks wallpaper screens sound printers keyboard language access power clock startup programs about}; do
+            "$BIN/bloody-settings" $page & p=$!; sleep 1.7; shot "settings-$page"; kill $p; wait $p 2>/dev/null
+        done
+        kill $mock; return
+    fi
+    "$BIN/bloody-settings" network & p=$!; sleep 1.5; tree bloody-settings; has bloody-settings "Garden: Password"; has bloody-settings "enp1s0: 192.168.1.20"
+    # A wrong password, then the right one; other addresses keep the password.
+    press "Garden: Password"; $PROBE type 'wrong horse'; keys w100 28 w900; has bloody-settings "The password does not work"; shot settings-password
+    $PROBE type 'correct horse'; keys w100 28 w900; has bloody-settings "Garden: Connected"
+    press "Garden: Connected" "Get the address automatically"; shot settings-link
+    keys 15 w50 15 w50; $PROBE type '10.0.0.300'; press Save; has bloody-settings "Please check: Address"; keys 1 w200
+    press "Garden: Connected" Save; called "'psk': 'correct horse'}, 'ipv4': {'method': 'auto'"
+    press Work; called "ActivateConnection ['/org/freedesktop/NetworkManager/Settings/2'"
+    press "Airplane mode"; called "Set WirelessEnabled False"; called "Set Powered False"; press "Airplane mode"
+    press Bluetooth "Keyboard K3: Pair"; has bloody-settings "'004711'"; shot settings-pair; press Pair; called "pairing confirmed"; called "Connect []"; has bloody-settings "Keyboard K3: Connected"
+    press Appearance Dark Green; holds 'mode = "dark"'; holds 'accent = "#3a944a"'; press Light
+    press Wallpaper sea.svg; grep "^wallpaper = .*/sea.svg" "$settings" > /dev/null || fail "the wallpaper was not kept"
+    press Keyboard "Add a layout"; $PROBE type german; sleep 0.3; shot settings-chooser; keys 28 w400; holds 'layouts = ["us", "de"]'; press "German"; holds "current = 1"; press "Remove: English (US)"; holds 'layouts = ["de"]'
+    # A display turned the wrong way comes back by itself or with Escape, and stays when somebody says so.
+    turned() { wlr-randr | grep "Transform: $1" > /dev/null || fail "the display is not turned: $1"; }
+    press Displays "Rotation: None"; keys 108 w200 108 w200 28 w900; has bloody-settings "Keep these settings?"; turned 180; keys 1 w600; turned normal
+    press "Rotation: None" "180°"; sleep 0.5; press Keep; turned 180; grep "^HEADLESS-1 = .*180" "$settings" > /dev/null || fail "the display's settings were not kept"
+    press "Rotation: 180°" None; sleep 0.5; press Keep
+    press Printers Pause; called "PrinterSetEnabled ['Office', False]"; has bloody-settings "Office Laser: Paused"; press Cancel; called "cancel Office-7"
+    press "Both sides: None" DuplexNoTumble; called "lpoptions -p Office -o Duplex=DuplexNoTumble"
+    press "Add a printer"; sleep 0.4; press "Hall Printer"; shot settings-printer; keys 28 w600; called "PrinterAdd ['Hall_Printer', 'ipp://hall.local/ipp/print', 'everywhere', 'Hall Printer', '']"; has bloody-settings "Hall Printer"
+    press Remove; has bloody-settings "Remove the printer?"; press Cancel
+    press "Lock and power" "Lock the screen after: 10 minutes" "5 minutes"; holds "after_minutes = 5"
+    press "Date and time" "Time zone: Europe/Berlin"; $PROBE type tokyo; keys w200 28 w500; called "SetTimezone ['Asia/Tokyo', True]"
+    press "Set the time automatically"; sleep 0.3; called "SetNTP [False, True]"; press Set; called "SetTime ["
+    press "Startup programs" Backup; grep "^X-GNOME-Autostart-enabled=false" "$XDG_CONFIG_HOME/autostart/backup.desktop" > /dev/null || fail "Backup still starts"
+    press "Add a program" Notes; [ -e "$XDG_CONFIG_HOME/autostart/notes.desktop" ] || fail "Notes was not added"; press "Remove: Notes"; [ ! -e "$XDG_CONFIG_HOME/autostart/notes.desktop" ] || fail "Notes was not removed"
+    press "Default programs" "Web pages: Diver" Surfer; has bloody-settings "Web pages: Surfer"; grep "^x-scheme-handler/https=surfer.desktop" "$XDG_CONFIG_HOME/mimeapps.list" > /dev/null || fail "the browser was not changed"
+    press Language "Language: English" Français; sleep 0.5; holds 'language = "fr"'; has bloody-settings "Langue: Français"; shot settings-french; tree bloody-settings
+    grep ERROR "$sys/calls" && fail "the services were called wrongly"; cp "$sys/calls" "$out/settings-calls.txt"; cp "$settings" "$out/settings-kept.toml"
+    kill $p $mock
+}
+
+for app in ${APPS:-calc view edit files settings}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

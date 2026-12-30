@@ -31,6 +31,13 @@ pub struct Settings {
     pub show_hidden: bool = false
     pub files_grid: bool = false
     pub calc_scientific: bool = false
+    /// `none`, `manual` or `auto`.
+    pub proxy_mode: str = "none"
+    pub proxy_host: str = ""
+    pub proxy_port: u64 = 0
+    pub proxy_url: str = ""
+    /// What `system.display_args` understands, by the display's name.
+    pub displays: Vec<(str, str)> = []
     pub edit_wrap: bool = true
     pub edit_numbers: bool = true
     /// Size of the text in the editor, in points.
@@ -111,6 +118,14 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "files")
     if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
     if t.get_bool("grid") is .Some(v) { s.files_grid = v }
+    t = table(doc, "proxy")
+    if t.get_str("mode") is .Some(v) && (v == "none" || v == "manual" || v == "auto") { s.proxy_mode = v }
+    if t.get_str("host") is .Some(v) { s.proxy_host = v }
+    if t.get_int("port") is .Some(n) && n >= 0 && n < 65536 { s.proxy_port = n.to_u64() }
+    if t.get_str("url") is .Some(v) { s.proxy_url = v }
+    if table(doc, "displays") is .Table { entries } {
+        for e in entries { if e.value is .Str { v } { s.displays.retain(|d: (str, str)| -> bool { d.0 != e.key }); s.displays.push((e.key.clone(), v.clone())) } }
+    }
     t = table(doc, "calculator")
     if t.get_bool("scientific") is .Some(v) { s.calc_scientific = v }
     t = table(doc, "editor")

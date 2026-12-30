@@ -1,0 +1,47 @@
+/// The computer's clock and time zone, through systemd's timedated.
+namespace system
+
+const TIMEDATE: str = "org.freedesktop.timedate1"
+const TIMEDATE_PATH: str = "/org/freedesktop/timedate1"
+
+@derive(Eq, Show)
+pub struct Time { pub zone: str, pub automatic: bool, pub can_automatic: bool }
+
+pub fn watch_time(mut b: dbus.Bus) needs { ipc.Sock } fails { dbus.Error } { b.watch("type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='$TIMEDATE_PATH'")? }
+
+pub fn time_settings(mut b: dbus.Bus) -> Option<Time> needs { ipc.Sock } {
+    let p = b.get_all(TIMEDATE, TIMEDATE_PATH, TIMEDATE) catch { _ => return .None }
+    .Some(Time { zone: text_at(p, "Timezone"), automatic: yes_at(p, "NTP"), can_automatic: yes_at(p, "CanNTP") })
+}
+
+fn time_call(what: str, move args: Vec<dbus.Value>) -> dbus.Message { dbus.Message { kind: .Call, dest: TIMEDATE, path: TIMEDATE_PATH, iface: TIMEDATE, member: what.clone(), body: move args } }
+
+// These may wait for a password, so they are sent rather than called.
+pub fn zone_change(zone: str) -> dbus.Message { time_call("SetTimezone", [dbus.s(zone), dbus.Value.Bool(true)]) }
+pub fn automatic_change(on: bool) -> dbus.Message { time_call("SetNTP", [dbus.Value.Bool(on), dbus.Value.Bool(true)]) }
+pub fn clock_change(unix_seconds: i64) -> dbus.Message { time_call("SetTime", [dbus.Value.I64(unix_seconds * 1000000), dbus.Value.Bool(false), dbus.Value.Bool(true)]) }
+
+/// Every time zone, sorted.
+pub fn zones() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = ["UTC"]
+    let text = std.sys.Fs.read_text("/usr/share/zoneinfo/zone1970.tab") catch { _ => std.sys.Fs.read_text("/usr/share/zoneinfo/zone.tab") catch { _ => return out } }
+    for line in text.split("\n") {
+        if line.starts_with("#") { continue }
+        let parts: Vec<str> = []
+        for w in line.split("\t") { parts.push(w.clone()) }
+        if parts.len() >= 3 { out.push(parts[2].trim().clone()) }
+    }
+    // The table names one city for each set of rules; the links give people their own.
+    let links = std.sys.Fs.read_text("/usr/share/zoneinfo/tzdata.zi") catch { _ => "" }
+    for line in links.split("\n") {
+        if !line.starts_with("L ") { continue }
+        let parts: Vec<str> = []
+        for w in line.split(" ") { parts.push(w.clone()) }
+        if parts.len() < 3 || !parts[2].contains("/") { continue }
+        let known = false
+        for area in ["Africa/", "America/", "Antarctica/", "Asia/", "Atlantic/", "Australia/", "Europe/", "Indian/", "Pacific/"] { if parts[2].starts_with(area) { known = true } }
+        if known && !out.contains(parts[2]) { out.push(parts[2].clone()) }
+    }
+    out.sort()
+    out
+}

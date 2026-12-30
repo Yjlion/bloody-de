@@ -52,6 +52,7 @@ sources = {}
 for top in ("apps", "lib"):
     for f in (ROOT / top).rglob("*.blood"):
         if "_test" not in f.name: sources[f] = re.sub(r"^\s*//.*$", "", f.read_text("utf-8"), flags=re.M)
+shared = {w for g, t in sources.items() if g.parent.name in ("shell", "kit") for w in re.findall(r'"([a-z0-9_]+)"', t)} | {"pagesize", "duplex", "colormodel"}
 for f, text in sources.items():
     # Quotes nest inside ${...}, so this looks for quoted words rather than whole strings.
     for s in re.findall(r'"([a-z_]+(?:\.[a-z0-9_]+)+)"', text):
@@ -61,8 +62,10 @@ for f, text in sources.items():
     for s in re.findall(r'\.date\([^"()]*, "([a-z_.]+)"', text):
         if s not in known: bad.append(f"{f.relative_to(ROOT)}: no message {s}")
     words = {w for g, t in sources.items() if g.parent == f.parent for w in re.findall(r'"([a-z0-9_]+)"', t)}
-    for prefix in re.findall(r'"([a-z_]+(?:\.[a-z_]+)*)\.\$', text):
-        used |= {k for k in known if k.startswith(prefix + ".") and (k[len(prefix) + 1:] in words or k[len(prefix) + 1:].isdigit())}
+    # The accent and picture position names come from lib/kit and lib/shell, the printer options from CUPS.
+    words |= shared
+    for prefix in re.findall(r'"([a-z_]+(?:\.[a-z_]+)*[._])\$', text):
+        used |= {k for k in known if k.startswith(prefix) and (k[len(prefix):] in words or k[len(prefix):].isdigit())}
 for k in sorted(known - used): bad.append(f"en: {k} is not used by any program")
 print("\n".join(bad) if bad else f"ok: {len(all_texts)} catalogs with {len(plain) + len(plural)} messages each")
 sys.exit(bool(bad))

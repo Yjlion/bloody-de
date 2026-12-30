@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[es]=Configuración
+Name[fr]=Paramètres
+Name[de]=Einstellungen
+Name[pt_BR]=Configurações
+Name[ru]=Настройки
+Name[ar]=الإعدادات
+Name[he]=הגדרות
+Name[zh_CN]=设置
+Name[ja]=設定
+Exec=bloody-settings %U
+Icon=preferences-system
+Categories=Settings;DesktopSettings;
+Keywords=preferences;network;wifi;display;sound;printer;bluetooth;theme;

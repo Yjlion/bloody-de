@@ -10,13 +10,14 @@ fn bar(s: State, mut v: ui.View<Msg>) {
         bar_icon(mut v, "menu", "apps", s.ctx.t("panel.menu"), s.popup is .Menu, look, .Open(.Menu))
         v.row("tasks", ui.Box { gap: 4.0, w: .Fill, h: .Fixed { pt: 36.0 } }) { mut v =>
             if s.windows is .Some(ws) && ws.list.len() > 0 {
-                let each = std.num.clamp<f32>((w - 330.0) / ws.list.len().to_f32() - 4.0, 40.0, 190.0)
+                let each = std.num.clamp<f32>((w - 330.0 - s.signs_width()) / ws.list.len().to_f32() - 4.0, 40.0, 190.0)
                 for i in 0..ws.list.len() { task(mut v, s, i, ws.list[i], each) }
             }
         }
         if s.ctx.settings.layouts.len() > 1 {
             bar_text(mut v, "layout", layout_label(s.ctx.settings.layouts[s.ctx.settings.layout]), "${s.ctx.t("panel.layout")}: ${s.ctx.settings.layouts[s.ctx.settings.layout]}", false, look, .Layout)
         }
+        signs(mut v, s)
         status(mut v, s)
         bar_text(mut v, "clock", "${s.ctx.tr.date(s.now.date, "date.bar")}  ${s.ctx.tr.time(s.now)}", "${s.ctx.tr.time(s.now)}, ${s.ctx.tr.date(s.now.date, "date.full")}", s.popup is .Calendar, look, .Open(.Calendar))
         bar_icon(mut v, "power", "power", s.ctx.t("panel.power"), s.popup is .Power, look, .Open(.Power))
@@ -102,7 +103,7 @@ fn popup(s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Close)
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), direction: s.ctx.tr.direction() })
     v.stack("page", ui.Box { style: clear, h: .Fill }) { mut v =>
-        let (key, w, left) = match s.popup { .Menu => ("menu", 560.0f32, true), .Window(_) => ("window", 260.0f32, true), .Status => ("status", 340.0f32, false), .Calendar => ("calendar", 320.0f32, false), _ => ("power", 260.0f32, false) }
+        let (key, w, left) = match s.popup { .Menu => ("menu", 560.0f32, true), .Window(_) => ("window", 260.0f32, true), .Status => ("status", 340.0f32, false), .Network => ("network", 320.0f32, false), .Bluetooth => ("bluetooth", 320.0f32, false), .Calendar => ("calendar", 320.0f32, false), _ => ("power", 260.0f32, false) }
         // The page's own children decide the place: at the bottom, on the side of the button.
         let edge = v.style(ui.Style { pad: ui.Insets.all(8.0) })
         v.col("place", ui.Box { style: edge, h: .Fill, justify: .End, align: if left { .Start } else { .End } }) { mut v =>
@@ -111,6 +112,8 @@ fn popup(s: State, mut v: ui.View<Msg>) {
                 match s.popup {
                     .Menu => menu(mut v, s)
                     .Status => quick(mut v, s)
+                    .Network => networks(mut v, s)
+                    .Bluetooth => gadgets(mut v, s)
                     .Calendar => calendar(mut v, s)
                     .Window(i) => window_menu(mut v, s, i)
                     _ => power(mut v, s)
@@ -122,8 +125,8 @@ fn popup(s: State, mut v: ui.View<Msg>) {
     v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Send(.Close), _ => .Pass } }
 }
 
-fn entry(mut v: ui.View<Msg>, key: str, icon: str, label: str, on: bool, look: kit.Palette, move msg: Msg) {
-    kit.labelled_icon_button(mut v, key, icon, label, kit.ButtonStyle { kind: if on { .Primary } else { .Ghost }, fill: true }, look, move msg)
+fn entry(mut v: ui.View<Msg>, key: str, icon: str, label: str, on: bool, look: kit.Palette, move msg: Msg, spoken: str = "") {
+    kit.labelled_icon_button(mut v, key, icon, label, kit.ButtonStyle { kind: if on { .Primary } else { .Ghost }, fill: true }, look, move msg, spoken)
 }
 
 fn menu(mut v: ui.View<Msg>, s: State) {

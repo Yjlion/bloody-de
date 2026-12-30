@@ -68,6 +68,12 @@ def main():
             e = by_name(app, name).get_extents(Atspi.CoordType.WINDOW)
             print(f"{dx + e.x + e.width // 2},{dy + e.y + e.height // 2}")
         return
+    if "--press" in sys.argv:
+        # Does what a screen reader does to press a control.
+        for name in sys.argv[sys.argv.index("--press") + 1:]:
+            by_name(app, name, True).get_action_iface().do_action(0)
+            pump(0.4)
+        return
     unnamed = []
     for node, depth in walk(app):
         e = node.get_component_iface() and node.get_extents(Atspi.CoordType.WINDOW)
@@ -81,9 +87,9 @@ def main():
         exercise(app)
     print("ok: a11y")
 
-def by_name(app, name):
+def by_name(app, name, button=False):
     for node, _ in walk(app):
-        if node.get_name() == name:
+        if node.get_name() == name and (not button or node.get_action_iface()):
             return node
     sys.exit(f"FAIL: nothing is named {name!r}")
 

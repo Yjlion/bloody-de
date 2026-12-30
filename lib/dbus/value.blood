@@ -306,3 +306,55 @@ test "hostile signatures are refused" {
     deep.push("y")
     for sig in ["a", "(", "()", "(i", "{", "z", ")", deep] { assert (try decode(zeros, sig)).is_err() }
 }
+
+/// A dictionary with `key` set to `v`, which is stored as it is given.
+pub fn Value.with(d: Value, key: str, move v: Value) -> Value {
+    match d {
+        .Variant(x) => x[0].with(key, move v)
+        .Array { elem, items } => {
+            let out: Vec<Value> = []
+            for e in items { if e is .Struct(kv) && kv.len() == 2 && kv[0].text() == key { continue }; out.push(e.clone()) }
+            out.push(Value.Struct([s(key), move v]))
+            Value.Array { elem: elem.clone(), items: move out }
+        }
+        _ => d.clone()
+    }
+}
+
+/// A dictionary without `key`.
+pub fn Value.without(d: Value, key: str) -> Value {
+    match d {
+        .Variant(x) => x[0].without(key)
+        .Array { elem, items } => {
+            let out: Vec<Value> = []
+            for e in items { if e is .Struct(kv) && kv.len() == 2 && kv[0].text() == key { continue }; out.push(e.clone()) }
+            Value.Array { elem: elem.clone(), items: move out }
+        }
+        _ => d.clone()
+    }
+}
+
+/// An empty dictionary of dictionaries, `a{sa{sv}}`, for settings in groups.
+pub fn groups() -> Value { array("{sa{sv}}", []) }
+
+pub fn bytes(x: [u8]) -> Value {
+    let items: Vec<Value> = []
+    for b in x { items.push(Value.Byte(b)) }
+    array("y", move items)
+}
+
+/// The bytes of an `ay`.
+pub fn Value.raw(v: Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in v.items() { if b is .Byte(x) { out.push(x) } }
+    out
+}
+
+test "dictionaries change without touching the rest" {
+    let d = dict([("a", Value.U32(1)), ("b", s("x"))])
+    let e = d.with("a", variant(s("y"))).without("b")
+    assert e.items().len() == 1 && (e.at("a") ?? s("")).text() == "y" && e.signature() == "a{sv}"
+    let g = groups().with("ipv4", d.clone())
+    assert g.signature() == "a{sa{sv}}" && (if g.at("ipv4") is .Some(x) { (x.at("b") ?? s("")).text() } else { "" }) == "x"
+    assert bytes([1, 2]).raw().len() == 2
+}

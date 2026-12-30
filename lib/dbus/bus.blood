@@ -209,6 +209,9 @@ fn Bus.read(mut b: Bus, timeout_ms: i32) -> Option<Message> needs { ipc.Sock } f
     }
 }
 
+/// Whether messages arrived during a call and wait for `next`.
+pub fn Bus.waiting(b: Bus) -> bool { b.queue.len() > 0 }
+
 /// Calls a method and waits for its result. Other messages that arrive meanwhile are kept for `next`.
 pub fn Bus.call(mut b: Bus, dest: str, path: str, iface: str, member: str, move args: Vec<Value>, timeout_ms: i32 = 25000)
     -> Vec<Value> needs { ipc.Sock } fails { Error }

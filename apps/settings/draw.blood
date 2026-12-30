@@ -1,0 +1,261 @@
+/// How the settings look: the list of pages, the parts pages are made of, and the dialogs.
+namespace settings
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    s.ctx.root(mut v, 0.0) { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            if s.picker is .Some(p) { p.draw(mut v, "paper", s.ctx.tr, look, s.pics, { move a => Msg.PaperPick(move a) }) } else {
+                v.row("main", ui.Box { h: .Fill }) { mut v =>
+                    pages(mut v, s)
+                    v.col("side", ui.Box { h: .Fill }) { mut v =>
+                        page(mut v, s)
+                        if s.note != "" {
+                            let t = look.colors()
+                            let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.08)), pad: ui.Insets.xy(24.0, 10.0) })
+                            v.row("note", ui.Box { style: st, h: .Hug }) { mut v => v.text("text", s.note, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) })); v.describe_live_polite() }
+                        }
+                    }
+                }
+                if !(s.ask is .None) { dialogs(mut v, s) }
+            }
+        }
+        if s.picker is .None {
+            if !(s.ask is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
+            v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
+            v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+        }
+    }
+}
+
+fn pages(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.035)
+    let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets.all(8.0) })
+    v.scroll("nav", ui.Box { style: st, w: .Fixed { pt: NAV }, h: .Fill, gap: 2.0 }) { mut v =>
+        for (p, name, symbol) in PAGES {
+            // Bluetooth only shows where there is some.
+            if p is .Bluetooth && s.air is .None { continue }
+            let on = p == s.page
+            let bg = if on { ui.Color.over_srgb(ground, look.accent, 0.28) } else { ground }
+            v.stack(name, ui.Box { h: .Fixed { pt: 36.0 } }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.06)), color: .Some(t.text), radius: 6.0, font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets { left: 40.0, right: 8.0, top: 8.0, bottom: 8.0 } })
+                v.button_box("go", s.t("settings.$name"), .Fill, .Fill, face, .Page(p))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                let pad = v.style(ui.Style { pad: ui.Insets.xy(11.0, 9.0) })
+                v.row("mark", ui.Box { style: pad, h: .Fill, align: .Center }) { mut v => v.decorative(); kit.icon(mut v, "icon", symbol, 18.0, if on { look.accent_text() } else { t.muted }) }
+            }
+        }
+    }
+    v.describe_label(s.t("settings.pages"))
+}
+
+fn page(mut v: ui.View<Msg>, s: State) {
+    let title = ""
+    for (p, name, _) in PAGES { if p == s.page { title = s.t("settings.$name") } }
+    let st = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: 20.0, bottom: 24.0 } })
+    v.scroll("page-$title", ui.Box { style: st, h: .Fill, gap: 8.0 }) { mut v =>
+        v.text("title", title, v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) }))
+        v.describe_heading()
+        match s.page {
+            .Language => language(mut v, s), .Looks => looks(mut v, s), .Wallpaper => wallpaper(mut v, s), .Access => access(mut v, s), .Screens => screens(mut v, s)
+            .Keyboard => keyboard(mut v, s), .Sound => sound(mut v, s), .Network => network(mut v, s), .Bluetooth => bluetooth(mut v, s), .Printers => printers(mut v, s)
+            .Power => power(mut v, s), .Startup => startup(mut v, s), .Clock => clock(mut v, s), .Programs => programs(mut v, s), .About => about(mut v, s)
+        }
+    }
+}
+
+// ---- Parts
+
+/// A heading over a card with lines.
+fn group(mut v: ui.View<Msg>, s: State, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.ctx.look.colors()
+    if title != "" {
+        v.spacer("above-$key", .Fill, .Fixed { pt: 6.0 })
+        v.text("head-$key", title, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+        v.describe_heading()
+    }
+    let st = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0, pad: ui.Insets.xy(1.0, 4.0), border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.1)) })
+    v.col(key, ui.Box { style: st, h: .Hug }) { mut v => body(mut v) }
+}
+
+fn small(mut v: ui.View<Msg>, s: State, key: str, text: str) {
+    v.text(key, text, v.style(ui.Style { color: .Some(s.ctx.look.colors().muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(4.0, 2.0) }))
+}
+
+/// A line with a name, perhaps a note under it, and controls at the end.
+fn line(mut v: ui.View<Msg>, s: State, key: str, label: str, note: str, controls: |mut ui.View<Msg>| -> ()) {
+    let t = s.ctx.look.colors()
+    let st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 7.0) })
+    v.row(key, ui.Box { style: st, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.col("about", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+            if note != "" { v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })) }
+        }
+        v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => controls(mut v) }
+    }
+}
+
+/// A line that is one button: a name, a value at the end, and perhaps a symbol before.
+fn choice(mut v: ui.View<Msg>, s: State, key: str, label: str, value: str, move msg: Msg, symbol: str = "", strong: bool = false) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.stack(key, ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
+        let lead: f32 = if symbol == "" { 16.0 } else { 46.0 }
+        let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+        let w = std.num.min<f32>(v.measure_text(value, font) + 4.0, 260.0)
+        let face = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.05)), color: .Some(t.text), font: ui.Font.sized(13.0, if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), pad: ui.Insets { left: lead, right: w + 48.0, top: 12.0, bottom: 12.0 } })
+        v.button_box("go", label, .Fill, .Fill, face, move msg)
+        v.describe_label(if value == "" { label.clone() } else { "$label: $value" })
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0) })
+        v.row("over", ui.Box { style: pad, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.decorative()
+            if symbol != "" { kit.icon(mut v, "symbol", symbol, 20.0, if strong { look.accent_text() } else { t.muted }) }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            v.text_box("value", value, .Fixed { pt: w }, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.muted), font }))
+            kit.icon(mut v, "more", if v.rtl() { "chevron-left" } else { "chevron-right" }, 14.0, t.muted)
+        }
+    }
+}
+
+fn toggle(mut v: ui.View<Msg>, s: State, key: str, label: str, on: bool, move msg: Msg) { kit.switch(mut v, key, label, on, move msg, s.ctx.look) }
+
+fn button(mut v: ui.View<Msg>, s: State, key: str, label: str, move msg: Msg) { kit.button(mut v, key, label, .{ kind: .Secondary }, s.ctx.look, move msg) }
+
+/// Small numbers to choose from, such as sizes, next to each other.
+fn steps(mut v: ui.View<Msg>, s: State, key: str, label: str, names: [str], now: Option<u64>, pick: |u64| -> Msg) {
+    line(mut v, s, key, label, "", { mut v => kit.segments(mut v, "pick", names, now ?? 99, names.len().to_f32() * 62.0, s.ctx.look, pick); v.describe_label(label) })
+}
+
+/// A field with its name before it.
+fn field(mut v: ui.View<Msg>, s: State, key: str, label: str, value: str, send: |move str| -> Msg) {
+    v.row("row-$key", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed { pt: 130.0 }, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+        kit.input(mut v, key, "", value, s.ctx.look, send)
+        v.describe_label(label)
+    }
+}
+
+// ---- Dialogs
+
+fn say(mut v: ui.View<Msg>, key: str, text: str) { v.text(key, text, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) })) }
+
+fn bad(mut v: ui.View<Msg>, s: State, text: str) { v.text("wrong", text, v.style(ui.Style { color: .Some(s.ctx.look.danger()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })); v.describe_live_polite() }
+
+fn ends(mut v: ui.View<Msg>, s: State, no: str, yes: str, kind: kit.ButtonKind, move msg: Msg) {
+    v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        kit.button(mut v, "no", s.t(no), .{ kind: .Secondary }, s.ctx.look, .Shut)
+        if yes != "" { kit.button(mut v, "yes", s.t(yes), .{ kind }, s.ctx.look, move msg) }
+    }
+}
+
+fn dialogs(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let title = match s.ask {
+        .None => "", .Choose(c) => c.title.clone(), .Password { .. } => s.t("net.password"), .Hidden { .. } => s.t("net.hidden"), .Link(w) => w.title.clone(), .Question { name, .. } => name.clone()
+        .Keep(_) => s.t("screens.keep_title"), .NewPrinter(_) => s.t("print.add"), .DropPrinter(_) => s.t("print.drop_title")
+    }
+    kit.dialog(mut v, "ask", true, title, look, Msg.Shut, { mut v =>
+        match s.ask {
+            .None => {}
+            .Choose(c) => chooser(mut v, s, c)
+            .Password { wifi, wrong } => {
+                say(mut v, "what", s.ctx.tr.f("net.password_for", [("name", wifi.name.clone())]))
+                kit.secret_input(mut v, "password", s.t("net.password"), s.secret, look, { move c => Msg.Secret(move c) })
+                v.on_key(.Enter, ui.Mods {}, .Net(.Join))
+                if wrong { bad(mut v, s, s.t("net.wrong_password")) }
+                ends(mut v, s, "common.cancel", "net.connect", .Primary, .Net(.Join))
+            }
+            .Hidden { open } => {
+                kit.input(mut v, "name", s.t("net.name"), s.name, look, { move x => Msg.Name(x) })
+                kit.checkbox(mut v, "open", s.t("net.no_password"), if open { .Checked } else { .Unchecked }, .HiddenOpen(!open), look)
+                if !open { kit.secret_input(mut v, "password", s.t("net.password"), s.secret, look, { move c => Msg.Secret(move c) }); v.on_key(.Enter, ui.Mods {}, .Net(.HiddenGo)) }
+                ends(mut v, s, "common.cancel", "net.connect", .Primary, .Net(.HiddenGo))
+            }
+            .Link(w) => wire(mut v, s, w)
+            .Question { name, what, .. } => {
+                match what {
+                    .Same(code) => { say(mut v, "what", s.ctx.tr.f("blue.same", [("name", name.clone())])); code_text(mut v, code) }
+                    .Type(code) => { say(mut v, "what", s.ctx.tr.f("blue.type", [("name", name.clone())])); code_text(mut v, code) }
+                    .Code(_) => { say(mut v, "what", s.ctx.tr.f("blue.code", [("name", name.clone())])); kit.input(mut v, "code", s.t("blue.code_label"), s.name, look, { move x => Msg.Name(x) }); v.on_key(.Enter, ui.Mods {}, .Yes) }
+                    _ => say(mut v, "what", s.ctx.tr.f("blue.allow", [("name", name.clone())]))
+                }
+                ends(mut v, s, "common.cancel", if what is .Type(_) { "common.close" } else { "blue.pair" }, .Primary, .Yes)
+            }
+            .Keep(n) => { say(mut v, "what", s.ctx.tr.n("screens.keep", n, [])); ends(mut v, s, "screens.back", "screens.yes", .Primary, .Keep) }
+            .NewPrinter(a) => {
+                say(mut v, "what", s.t(if a.looking { "print.looking" } else if a.found.len() == 0 { "print.none_found" } else { "print.found" }))
+                v.describe_live_polite()
+                if a.found.len() > 0 {
+                    v.scroll("found", ui.Box { h: .Fixed { pt: std.num.min<f32>(a.found.len().to_f32() * 36.0, 160.0) }, gap: 2.0 }) { mut v =>
+                        for i in 0..a.found.len() { v.col_ix(i, ui.Box { h: .Hug }) { mut v => kit.labelled_icon_button(mut v, "take", "printer", a.found[i].name, kit.ButtonStyle { kind: if a.found[i].uri == a.uri { .Primary } else { .Ghost }, fill: true }, look, .PrinterFound(i)) } }
+                    }
+                }
+                small(mut v, s, "uri-label", s.t("print.address"))
+                kit.input(mut v, "uri", s.t("print.address"), a.uri, look, { move x => Msg.Field { which: "uri", text: x } })
+                small(mut v, s, "name-label", s.t("print.name"))
+                kit.input(mut v, "name", s.t("print.name"), a.name, look, { move x => Msg.Name(x) })
+                v.on_key(.Enter, ui.Mods {}, .Print(.Go))
+                ends(mut v, s, "common.cancel", "print.add", .Primary, .Print(.Go))
+            }
+            .DropPrinter(name) => { say(mut v, "what", s.ctx.tr.f("print.drop_text", [("name", name.clone())])); ends(mut v, s, "common.cancel", "settings.remove", .Danger, .Print(.DropSure)) }
+        }
+    })
+}
+
+fn code_text(mut v: ui.View<Msg>, code: str) { v.text("code", code, v.style(ui.Style { font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })) }
+
+fn chooser(mut v: ui.View<Msg>, s: State, c: Chooser) {
+    let look = s.ctx.look
+    let t = look.colors()
+    if c.all.len() > 12 {
+        kit.input(mut v, "find", s.t("settings.find"), c.find, look, { move x => Msg.Find(x) })
+        v.on_key(.Enter, ui.Mods {}, .Take)
+        v.on_key(.Down, ui.Mods {}, .Move(1))
+        v.on_key(.Up, ui.Mods {}, .Move(-1))
+    }
+    let found = c.found()
+    if found.len() == 0 { small(mut v, s, "none", s.t("settings.nothing")) }
+    // A long list is cut around the entry in question: nobody scrolls through four hundred cities.
+    let at: u64 = 0
+    for i in 0..found.len() { if found[i] == c.at { at = i } }
+    let from = if found.len() <= 40 || at < 8 { 0 } else { at - 8 }
+    let to = std.num.min<u64>(from + 40, found.len())
+    v.scroll("list", ui.Box { h: .Fixed { pt: std.num.clamp<f32>((to - from).to_f32() * 34.0, 34.0, std.num.max<f32>(s.h - 260.0, 100.0)) }, gap: 0.0 }) { mut v =>
+        for k in from..to {
+            let i = found[k]
+            let (id, name) = c.all[i]
+            let on = i == c.at
+            let st = v.style(ui.Style { bg: .Some(if on { ui.Color.over_srgb(t.surface, look.accent, 0.3) } else { t.surface }), radius: 6.0 })
+            v.col_ix(i, ui.Box { style: st, h: .Fixed { pt: 34.0 } }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), color: .Some(t.text), radius: 6.0, font: ui.Font.sized(14.0, if id == c.now { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), pad: ui.Insets.xy(10.0, 7.0) })
+                v.button_box("action", name, .Fill, .Fill, face, .Pick(i))
+                v.on_key(.Down, ui.Mods {}, .Step { from: i, by: 1 })
+                v.on_key(.Up, ui.Mods {}, .Step { from: i, by: -1 })
+                v.describe(if id == c.now { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+    v.describe_label(c.title)
+    ends(mut v, s, "common.cancel", "", .Primary, .Shut)
+}
+
+/// A connection: use it, forget it, and its addresses.
+fn wire(mut v: ui.View<Msg>, s: State, w: Wire) {
+    let look = s.ctx.look
+    let a = w.address
+    kit.checkbox(mut v, "auto", s.t("net.automatic"), if a.manual { .Unchecked } else { .Checked }, .Net(.Manual), look)
+    if a.manual {
+        for (key, value) in [("address", a.address.clone()), ("prefix", a.prefix.clone()), ("gateway", a.gateway.clone())] { field(mut v, s, key, s.t("net.$key"), value, { move x => Msg.Field { which: key.clone(), text: x } }) }
+    }
+    field(mut v, s, "dns", s.t("net.dns"), a.dns, { move x => Msg.Field { which: "dns", text: x } })
+    if w.wrong != "" { bad(mut v, s, s.ctx.tr.f("net.bad_field", [("name", s.t("net.${w.wrong}"))])) }
+    v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        if w.wifi { kit.button(mut v, "forget", s.t("net.forget"), .{ kind: .Danger }, look, .Net(.Forget)) }
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        button(mut v, s, "save", s.t("settings.save"), .Net(.Save))
+        if w.active == "" { kit.button(mut v, "use", s.t("net.connect"), .{ kind: .Primary }, look, .Net(.Use)) } else { kit.button(mut v, "use", s.t("net.disconnect"), .{ kind: .Primary }, look, .Net(.Leave)) }
+    }
+}

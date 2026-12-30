@@ -305,3 +305,37 @@ pub fn spawn(argv: [str], dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
         program: "setsid", args, cwd: dir.clone(), stdout: .Null, stderr: .Inherit, timeout_ns: 5_000_000_000
     })?
 }
+
+/// The text of an entry with `key` in its main group set to `value`.
+pub fn with_key(text: str, key: str, value: str) -> str {
+    let out = ""
+    let inside = false
+    let done = false
+    for line in text.trim_end().split("\n") {
+        if line.trim().starts_with("[") {
+            if inside && !done { out.push("$key=$value\n"); done = true }
+            inside = line.trim() == "[Desktop Entry]"
+        }
+        if inside && (line.starts_with("$key=") || line.starts_with("$key =")) { if !done { out.push("$key=$value\n"); done = true }; continue }
+        out.push(line); out.push("\n")
+    }
+    if !done { out.push("$key=$value\n") }
+    out
+}
+
+/// Switches a program that starts with the desktop on or off, in the user's own folder.
+pub fn set_autostart(a: App, on: bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(a.path) catch { _ => return }
+    let next = with_key(text, "X-GNOME-Autostart-enabled", if on { "true" } else { "false" })
+    if on && a.hidden { next = with_key(next, "Hidden", "false") }
+    write_text("${config_home()}/autostart/${a.id}", next)?
+}
+
+/// Makes an installed program start with the desktop.
+pub fn add_autostart(a: App) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(a.path) catch { _ => return }
+    write_text("${config_home()}/autostart/${a.id}", with_key(with_key(text, "X-GNOME-Autostart-enabled", "true"), "Hidden", "false"))?
+}
+
+/// Takes the user's entry away. One of the system's shows again, switched as the system has it.
+pub fn drop_autostart(a: App) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.remove("${config_home()}/autostart/${a.id}")? }

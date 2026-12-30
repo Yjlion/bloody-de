@@ -1,0 +1,884 @@
+/// `bloody-settings [PAGE]`: everything about the desktop that can be changed.
+///
+/// Most pages only write the settings file, which every part of the desktop follows by itself.
+/// The others talk to the system's services: see `lib/system`.
+namespace settings
+
+@derive(Copy, Eq)
+enum Page { Language, Looks, Wallpaper, Access, Screens, Keyboard, Sound, Network, Bluetooth, Printers, Power, Startup, Clock, Programs, About }
+
+/// The pages with their names in messages and on the command line, and their symbols.
+const PAGES: [(Page, str, str); 15] = [
+    (.Network, "network", "wifi-3"), (.Bluetooth, "bluetooth", "bluetooth"), (.Looks, "looks", "palette"), (.Wallpaper, "wallpaper", "picture"), (.Screens, "screens", "desktop")
+    (.Sound, "sound", "volume-2"), (.Printers, "printers", "printer"), (.Keyboard, "keyboard", "keyboard"), (.Language, "language", "globe"), (.Access, "access", "access")
+    (.Power, "power", "lock"), (.Clock, "clock", "clock"), (.Startup, "startup", "play"), (.Programs, "programs", "apps"), (.About, "about", "info")
+]
+
+/// What a list of choices is for.
+enum What { Language, Layout, Zone, Mode(u64), Turn(u64), Fit, Lock, Dark, Program(u64), Startup, Proxy, Printer(system.Choice) }
+
+struct Chooser { what: What, title: str, all: Vec<(str, str)>, now: str, find: str = "", at: u64 = 0 }
+
+/// The window's one dialog.
+enum Ask {
+    None
+    Choose(Chooser)
+    /// The password of a wireless network.
+    Password { wifi: system.Wifi, wrong: bool }
+    Hidden { open: bool }
+    /// A connection: use it, forget it, change its addresses.
+    Link(Wire)
+    Question { from: dbus.Message, name: str, what: system.Question }
+    /// Do the new display settings show? Goes back by itself after some seconds.
+    Keep(u64)
+    NewPrinter(Adding)
+    DropPrinter(str)
+}
+
+struct Wire { title: str, profile: str, device: str, point: str, active: str, wifi: bool, address: system.Address, wrong: str = "" }
+
+struct Adding { found: Vec<system.Found> = [], looking: bool = true, uri: str = "", name: str = "" }
+
+/// What an answer from the system bus is about.
+enum Wait { Pair(str), Connect(str), Address { profile: str, device: str }, Found, Printer, Other }
+
+/// A wireless network being joined for the first time: what to forget if it fails.
+struct Joining { wifi: system.Wifi, device: str, profile: str }
+
+@derive(Copy, Eq)
+enum Net { Wifi, Air, Hidden, HiddenGo, Join, Use, Leave, Forget, Save, Manual, Advanced }
+
+@derive(Copy, Eq)
+enum Print { Add, Again, Go, Main, Test, Pause, Drop, DropSure }
+
+enum Msg {
+    Settings
+    Window(ui.WindowInfo)
+    Page(Page)
+    Shut
+    Quit
+    Quiet
+    // Values in the settings file.
+    Flag { key: str, on: bool }
+    Value { key: str, raw: str }
+    Text { key: str, text: str }
+    Accent(str)
+    PaperColor(str)
+    // Lists of choices.
+    Choose(What)
+    Find(str)
+    Move(i64)
+    /// From one entry of a chooser to its neighbour.
+    Step { from: u64, by: i64 }
+    Reach
+    Take
+    Pick(u64)
+    // Wallpaper.
+    Paper(str)
+    PaperFile
+    PaperPick(folder.PickAct)
+    Preview
+    // Keyboard layouts.
+    DropLayout(u64)
+    UseLayout(u64)
+    // Displays.
+    DisplaysRead
+    DisplayOn(u64)
+    DisplayScale { i: u64, scale: u64 }
+    DisplayLeft(u64)
+    Tick
+    Keep
+    // Sound.
+    Audio
+    Volume { id: u64, share: f32 }
+    Slide
+    Mute(u64)
+    Device(u64)
+    // Everything on the system bus.
+    System
+    Due
+    Wifi(u64)
+    Link(u64)
+    Vpn(u64)
+    Net(Net)
+    Secret(ui.FieldChange)
+    Name(str)
+    HiddenOpen(bool)
+    Field { which: str, text: str }
+    ProxyField { key: str, text: str }
+    BlueOn
+    Gadget(u64)
+    DropGadget(u64)
+    Yes
+    No
+    // Printers.
+    Printing
+    PrintingAgain
+    Printer(u64)
+    Print(Print)
+    PrinterFound(u64)
+    Options
+    CancelJob(str)
+    // Programs that start with the desktop.
+    Startup(u64)
+    DropStartup(u64)
+    // The clock.
+    Second
+    Automatic
+    Day(str)
+    Hour(str)
+    SetClock
+}
+
+struct State {
+    /// The network to join at the start.
+    wanted: str = ""
+    ctx: shell.Context
+    page: Page = .Looks
+    ask: Ask = .None
+    secret: kit.Secret
+    name: str = ""
+    note: str = ""
+    host: u64 = 0
+    w: f32 = 920.0
+    h: f32 = 660.0
+    // The system bus and what was asked there.
+    bus: Option<dbus.Bus> = .None
+    due: bool = false
+    waiting: Vec<(u32, Wait)> = []
+    net: Option<system.Network> = .None
+    joining: Option<Joining> = .None
+    air: Option<system.Bluetooth> = .None
+    /// The adapter this program looks for devices with.
+    looking: str = ""
+    time: Option<system.Time> = .None
+    now: std.time.DateTime
+    day: str = ""
+    hour: str = ""
+    // Sound.
+    sound: Option<audio.Audio> = .None
+    slid: Option<(u64, f32)> = .None
+    sliding: bool = false
+    // Displays.
+    displays: Vec<system.Display> = []
+    displays_ask: system.Ask
+    /// How they were before the change that waits to be kept.
+    before: Vec<(str, str)> = []
+    // Printing.
+    cups: bool = false
+    printing: system.Printing
+    printing_ask: system.Ask
+    printer: str = ""
+    choices: Vec<system.Choice> = []
+    choices_ask: system.Ask
+    // Lists.
+    layouts: Vec<(str, str)> = []
+    apps: Vec<xdg.App> = []
+    starters: Vec<xdg.App> = []
+    defaults: Vec<str> = []
+    accent: str = ""
+    paper_color: str = ""
+    papers: Vec<str> = []
+    picker: Option<folder.Picker> = .None
+    pics: shell.Pictures
+    facts: Vec<(str, str)> = []
+}
+
+/// Kinds of files and addresses with the message for each. The first kind stands for the others.
+const KINDS: [(str, str); 8] = [
+    ("web", "x-scheme-handler/https x-scheme-handler/http text/html"), ("mail", "x-scheme-handler/mailto")
+    ("folders", "inode/directory"), ("text", "text/plain"), ("pictures", "image/png image/jpeg image/webp image/gif image/bmp image/svg+xml")
+    ("music", "audio/mpeg audio/flac audio/ogg audio/x-wav audio/mp4"), ("films", "video/mp4 video/x-matroska video/webm video/quicktime"), ("documents", "application/pdf")
+]
+
+const NAV: f32 = 216.0
+
+fn at() -> ui.Id { ui.Id.root().child("root").child("all") }
+fn panel_id(key: str) -> ui.Id { at().child("ask").child("center").child("middle").child("panel").child(key) }
+fn button_id(key: str) -> ui.Id { panel_id("buttons").child(key) }
+fn paper_id() -> ui.Id { at().child("paper") }
+
+fn State.t(s: State, key: str) -> str { s.ctx.t(key) }
+
+/// Shows what went wrong for a while.
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(8000), .Quiet) }
+
+fn State.failed(mut s: State, why: str, mut cmds: ui.Cmds<Msg>) { s.say(if why == "" { s.t("settings.failed") } else { s.ctx.tr.f("settings.failed_why", [("why", why.clone())]) }, mut cmds) }
+
+fn save(path: str, raw: str) needs { std.sys.Env, std.sys.Fs } { let _ = shell.save_value(path, raw) }
+
+// ---- Lists of choices
+
+fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let all: Vec<(str, str)> = []
+    let now = ""
+    let title = ""
+    match what {
+        .Language => {
+            title = "settings.language"
+            all.push(("", s.t("looks.like_system")))
+            for l in i18n.LANGS { all.push((l.code.clone(), l.name.clone())) }
+            now = s.ctx.settings.language.clone()
+        }
+        .Layout => { title = "keys.add"; for (code, name) in s.layouts { all.push((code.clone(), name.clone())) } }
+        .Zone => { title = "clock.zone"; for z in system.zones() { all.push((z.clone(), z.replace("_", " ").replace("/", " / "))) }; if s.time is .Some(t) { now = t.zone.clone() } }
+        .Mode(i) => if i < s.displays.len() {
+            title = "screens.mode"
+            for m in s.displays[i].modes { let id = m.text(); let known = false; for (a, _) in all { if a == id { known = true } }; if !known { all.push((id, mode_name(s, m))) } }
+            now = mode_now(s.displays[i])
+        }
+        .Turn(i) => if i < s.displays.len() { title = "screens.turn"; for t in ["normal", "90", "180", "270"] { all.push((t.clone(), s.t("screens.turn_$t"))) }; now = s.displays[i].turn.clone() }
+        .Fit => { title = "looks.fit"; for f in ["fill", "contain", "center", "tile", "stretch"] { all.push((f.clone(), s.t("looks.fit_$f"))) }; now = shell.fit_name(s.ctx.settings.wallpaper_fit) }
+        .Lock | .Dark => {
+            let dark = what is .Dark
+            title = if dark { "saver.dark" } else { "saver.lock" }
+            for n in [1u64, 2, 3, 5, 10, 15, 20, 30, 45, 60, 0] { all.push(("$n", minutes(s, n))) }
+            now = "${if dark { s.ctx.settings.screen_off_after } else { s.ctx.settings.lock_after }}"
+        }
+        .Program(i) => if i < KINDS.len() {
+            title = "defaults.${KINDS[i].0}"
+            for a in fitting(s.apps, KINDS[i].1) { all.push((a.id.clone(), a.name.clone())) }
+            now = if i < s.defaults.len() { s.defaults[i].clone() } else { "" }
+        }
+        .Startup => { title = "startup.add"; for a in s.apps { if !a.no_display { all.push((a.id.clone(), a.name.clone())) } } }
+        .Proxy => { title = "net.proxy"; for p in ["none", "manual", "auto"] { all.push((p.clone(), s.t("net.proxy_$p"))) }; now = s.ctx.settings.proxy_mode.clone() }
+        .Printer(c) => { title = c.label.clone(); for x in c.values { all.push((x.clone(), x.clone())) }; now = c.now.clone() }
+    }
+    if all.len() == 0 { return }
+    let c = Chooser { what: move what, title: if s.ctx.tr.has(title) { s.t(title) } else { title }, all: move all, now: now.clone() }
+    for i in 0..c.all.len() { if c.all[i].0 == now { c.at = i } }
+    let long = c.all.len() > 12
+    let start = c.at
+    s.ask = .Choose(move c)
+    cmds.focus(if long { panel_id("find") } else { panel_id("list").index(start).child("action") })
+}
+
+/// The choices that match what was typed, as places in the whole list.
+fn Chooser.found(c: Chooser) -> Vec<u64> {
+    let want = c.find.trim().lower()
+    let out: Vec<u64> = []
+    for i in 0..c.all.len() { if want == "" || c.all[i].1.lower().contains(want) || c.all[i].0.lower().starts_with(want) { out.push(i) } }
+    out
+}
+
+fn State.pick(mut s: State, move what: What, id: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match what {
+        .Language => { let _ = shell.save_text("region.language", id) }
+        .Layout => if !s.ctx.settings.layouts.contains(id) { let l = s.ctx.settings.layouts.clone(); l.push(id.clone()); save_layouts(l, s.ctx.settings.layout) }
+        .Zone => s.send(system.zone_change(id), .Other)
+        .Mode(i) => if i < s.displays.len() { s.hold(); for k in 0..s.displays[i].modes.len() { s.displays[i].modes[k].now = s.displays[i].modes[k].text() == id }; s.arrange(mut cmds) }
+        .Turn(i) => if i < s.displays.len() { s.hold(); s.displays[i].turn = id.clone(); s.arrange(mut cmds) }
+        .Fit => { let _ = shell.save_text("appearance.wallpaper_fit", id) }
+        .Lock => save("lock.after_minutes", id)
+        .Dark => save("lock.screen_off_minutes", id)
+        .Program(i) => if i < KINDS.len() { for k in KINDS[i].1.split(" ") { xdg.set_default(k, id) catch { _ => s.failed("", mut cmds) } }; s.read_defaults() }
+        .Startup => { for a in s.apps { if a.id == id { xdg.add_autostart(a) catch { _ => s.failed("", mut cmds) } } }; s.read_starters() }
+        .Proxy => { let _ = shell.save_text("proxy.mode", id) }
+        .Printer(c) => { run_quietly(["lpoptions", "-p", s.printer.clone(), "-o", "${c.key}=$id"]); s.choices_ask.start(["lpoptions", "-p", s.printer.clone(), "-l"]) }
+    }
+}
+
+fn run_quietly(argv: [str]) needs { std.sys.Process } {
+    let args: Vec<str> = []
+    for i in 1..argv.len() { args.push(argv[i].clone()) }
+    let _ = std.sys.Process.run_status(std.sys.Command { program: argv[0].clone(), args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 5_000_000_000 }) catch { _ => return }
+}
+
+fn save_layouts(l: [str], now: u64) needs { std.sys.Env, std.sys.Fs } {
+    let out = "["
+    for i in 0..l.len() { if i > 0 { out.push(", ") }; out.push(shell.quoted(l[i])) }
+    out.push("]")
+    save("keyboard.layouts", out)
+    save("keyboard.current", "$now")
+}
+
+fn first_kind(kinds: str) -> str { let at = kinds.find(" ") catch { _ => return kinds.clone() }; kinds[0..at].clone() }
+
+/// The programs that open one of these kinds.
+fn fitting(apps: [xdg.App], kinds: str) -> Vec<xdg.App> {
+    let out: Vec<xdg.App> = []
+    let first = first_kind(kinds)
+    for a in apps { if a.mimes.contains(first) { out.push(a.clone()) } }
+    out
+}
+
+fn State.read_defaults(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    s.defaults.clear()
+    let d = xdg.load_defaults()
+    for (_, kinds) in KINDS { let l = d.apps_for(s.apps, first_kind(kinds)); s.defaults.push(if l.len() > 0 { l[0].id.clone() } else { "" }) }
+}
+
+fn State.read_starters(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    s.starters.clear()
+    let here = xdg.current_desktops()
+    for a in xdg.autostart_entries(s.ctx.tr.lang) { if a.exec != "" && !a.no_display && a.shown_in(here) { s.starters.push(a.clone()) } }
+    s.starters.sort_by(|a: xdg.App, b: xdg.App| -> std.Ordering { a.name.lower().cmp(b.name.lower()) })
+}
+
+fn minutes(s: State, n: u64) -> str { if n == 0 { s.t("saver.never") } else { s.ctx.tr.n("saver.minutes", n, []) } }
+
+// ---- Displays
+
+fn mode_name(s: State, m: system.Mode) -> str { "\u{2066}${m.w} × ${m.h}\u{2069}${if m.hz > 0.0 { ", ${s.ctx.tr.decimal("${(m.hz * 10.0 + 0.5).to_u64().to_f64() / 10.0}")} Hz" } else { "" }}${if m.best { " · ${s.t("screens.best")}" } else { "" }}" }
+fn mode_now(d: system.Display) -> str { for m in d.modes { if m.now { return m.text() } }; "" }
+
+/// Remembers the present state, to go back to.
+fn State.hold(mut s: State) { if s.before.len() == 0 { for d in s.displays { s.before.push((d.name.clone(), d.line())) } } }
+
+/// Puts the displays side by side in their order and shows the result, with a way back.
+fn State.arrange(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+    let x: i64 = 0
+    let lines: Vec<(str, str)> = []
+    for i in 0..s.displays.len() {
+        if s.displays[i].on { s.displays[i].x = x; s.displays[i].y = 0; x += s.displays[i].size().0.to_i64() }
+        lines.push((s.displays[i].name.clone(), s.displays[i].line()))
+    }
+    show_displays(lines)
+    s.ask = .Keep(15)
+    cmds.focus(button_id("no"))
+}
+
+fn show_displays(lines: [(str, str)]) needs { std.sys.Process } {
+    let argv: Vec<str> = ["wlr-randr"]
+    for (name, line) in lines { for a in system.display_args(name, line) { argv.push(a.clone()) } }
+    if argv.len() > 1 { run_quietly(argv) }
+}
+
+fn State.displays_back(mut s: State) needs { ipc.Sock, std.sys.Process } {
+    if s.before.len() > 0 { show_displays(s.before) }
+    s.before.clear()
+    s.ask = .None
+    s.displays_ask.start(system.displays_command())
+}
+
+// ---- The system bus
+
+fn State.send(mut s: State, move m: dbus.Message, move why: Wait) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+    let id = b.send(move m) catch { _ => { b.close(); return } }
+    s.waiting.push((id, move why))
+    s.bus = .Some(move b)
+}
+
+fn State.order(mut s: State, move o: system.Order, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+    let bad = try { system.follow(mut b, o)?; "" } catch { dbus.Error { name, what } => if what == "" { name } else { what } }
+    s.bus = .Some(move b)
+    if bad != "" { s.failed(bad, mut cmds) }
+    s.later(mut cmds)
+}
+
+/// Reads the services again soon: changes come in crowds.
+fn State.later(mut s: State, mut cmds: ui.Cmds<Msg>) { if !s.due { s.due = true; cmds.after(std.time.millis(250), .Due) } }
+
+fn State.read_services(mut s: State) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+    s.net = system.network(mut b)
+    s.air = system.bluetooth(mut b)
+    s.time = system.time_settings(mut b)
+    if s.page is .Bluetooth && s.air is .Some(a) && a.on && s.looking == "" { s.looking = a.adapter.clone(); system.offer_agent(mut b); system.look_around(mut b, a.adapter, true) }
+    s.bus = .Some(move b)
+}
+
+fn State.bus_fd(s: State) -> i32 { if s.bus is .Some(b) { b.conn.fd } else { -1 } }
+fn State.bus_waiting(s: State) -> bool { if s.bus is .Some(b) { b.waiting() } else { false } }
+
+fn State.news(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    loop {
+        let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+        // The service went away with the computer's bus; there is nothing left to ask.
+        let got = b.next(0) catch { _ => { b.close(); s.net = .None; s.air = .None; return } }
+        s.bus = .Some(move b)
+        let Some(m) = got else { return }
+        if m.reply_to != 0 { s.answered(m, mut cmds); continue }
+        if system.question(m) is .Some(q) { s.asked(move m, move q, mut cmds); continue }
+        if system.device_news(m) is .Some((path, state, reason)) { s.joined(path, state, reason, mut cmds) }
+        s.later(mut cmds)
+    }
+}
+
+/// A question from a Bluetooth device.
+fn State.asked(mut s: State, move m: dbus.Message, move q: system.Question, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    if q is .Over { if s.ask is .Question { .. } { s.ask = .None }; s.reply(m, true, ""); return }
+    let name = "?"
+    if s.air is .Some(a) { for g in a.gadgets { if g.path == m.arg(0).text() { name = g.name.clone() } } }
+    // Codes to type on the device are only shown; the device is told at once that they are.
+    if q is .Type(_) { s.reply(m, true, "") }
+    s.name = ""
+    let types = q is .Code(_)
+    s.ask = .Question { from: move m, name, what: move q }
+    cmds.focus(if types { panel_id("code") } else { button_id("yes") })
+}
+
+fn State.reply(mut s: State, m: dbus.Message, yes: bool, code: str) needs { ipc.Sock } {
+    if std.mem.replace(mut s.bus, .None) is .Some(b) { system.answer(mut b, m, yes, code); s.bus = .Some(move b) }
+}
+
+fn State.answered(mut s: State, m: dbus.Message, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    let found: Option<Wait> = .None
+    for i in 0..s.waiting.len() { if s.waiting[i].0 == m.reply_to { let (_, w) = s.waiting.remove(i) catch { _ => return }; found = .Some(move w); break } }
+    let Some(why) = found else { return }
+    let bad = m.kind == dbus.Kind.Failure
+    s.later(mut cmds)
+    match why {
+        .Pair(path) => {
+            if s.ask is .Question { .. } { s.ask = .None }
+            if bad { s.failed(m.arg(0).text(), mut cmds); return }
+            if std.mem.replace(mut s.bus, .None) is .Some(b) { system.trust(mut b, path); s.bus = .Some(move b) }
+            s.send(system.gadget_call(path, "Connect"), .Connect(path.clone()))
+        }
+        .Address { profile, device } => if bad { s.failed(m.arg(0).text(), mut cmds) } else { s.order(.Use { profile, device, point: "" }, mut cmds) }
+        .Found => {
+            s.adding({ mut a => a.looking = false; if !bad { a.found = system.read_found(m) } })
+            if bad { s.failed(m.arg(0).text(), mut cmds) }
+        }
+        .Printer => { let what = m.arg(0).text(); if what != "" { s.failed(what, mut cmds) }; s.read_printers() }
+        .Connect(_) | .Other => if bad { s.failed(m.arg(0).text(), mut cmds) }
+    }
+}
+
+// ---- Networks
+
+/// Follows a network that is being joined for the first time.
+fn State.joined(mut s: State, device: str, state: u64, reason: u64, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    let Some(j) = std.mem.replace(mut s.joining, .None) else { return }
+    if j.device != device || (state != 100 && state != 120) { s.joining = .Some(move j); return }
+    if state == 100 { return }
+    // A profile with a wrong password would only get in the way.
+    let profile = j.profile.clone()
+    s.order(.Forget(profile), mut cmds)
+    if system.bad_password(reason) && !(j.wifi.guard is .Open) { s.ask_password(j.wifi, true, mut cmds) } else { s.say(s.ctx.tr.f("net.failed", [("name", j.wifi.name.clone())]), mut cmds) }
+}
+
+fn State.ask_password(mut s: State, wifi: system.Wifi, wrong: bool, mut cmds: ui.Cmds<Msg>) {
+    s.secret.wipe()
+    s.secret = kit.Secret.new()
+    s.ask = .Password { wifi: wifi.clone(), wrong }
+    cmds.focus(panel_id("password"))
+}
+
+fn State.join(mut s: State, wifi: system.Wifi, password: str, hidden: bool, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env } {
+    let user = std.sys.Env.var_non_empty("USER") ?? ""
+    let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+    try { s.joining = .Some(Joining { wifi: wifi.clone(), device: wifi.device.clone(), profile: system.join_wifi(mut b, wifi.device, wifi.point, wifi.raw, wifi.guard, password, hidden, user)? }) }
+    catch { dbus.Error { what, .. } => s.failed(what, mut cmds) }
+    s.bus = .Some(move b)
+    s.later(mut cmds)
+}
+
+fn State.wifi_pressed(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env } {
+    let Some(n) = s.net else { return }
+    if i >= n.wifi.len() { return }
+    let w = n.wifi[i].clone()
+    if w.saved != "" { s.link_dialog(w.name, w.saved, w.device, w.point, w.active, true, mut cmds) }
+    else if w.guard is .Company { s.say(s.t("net.company"), mut cmds) }
+    else if w.guard is .Open { s.join(w, "", false, mut cmds) }
+    else { s.ask_password(w, false, mut cmds) }
+}
+
+fn State.link_dialog(mut s: State, title: str, profile: str, device: str, point: str, active: str, wifi: bool, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+    let address = system.address_of(mut b, profile) catch { _ => system.Address {} }
+    s.bus = .Some(move b)
+    s.ask = .Link(Wire { title: title.clone(), profile: profile.clone(), device: device.clone(), point: point.clone(), active: active.clone(), wifi, address: move address })
+    cmds.focus(button_id("use"))
+}
+
+fn State.net_do(mut s: State, what: Net, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match what {
+        .Wifi => { let on = if s.net is .Some(n) { n.wifi_on } else { false }; s.order(.Wifi(!on), mut cmds) }
+        .Air => {
+            let off = s.airborne()
+            let adapter = if s.air is .Some(a) { a.adapter.clone() } else { "" }
+            if s.net is .Some(_) { s.order(.Wifi(off), mut cmds) }
+            if adapter != "" { s.order(.Blue { adapter, on: off }, mut cmds) }
+        }
+        .Hidden => { s.secret.wipe(); s.secret = kit.Secret.new(); s.name = ""; s.ask = .Hidden { open: false }; cmds.focus(panel_id("name")) }
+        .HiddenGo => if s.ask is .Hidden { open } && s.name.trim() != "" {
+            let device = ""
+            if s.net is .Some(n) { for l in n.links { if l.wifi && device == "" { device = l.path.clone() } } }
+            let w = system.Wifi { name: s.name.clone(), raw: system.raw_name(s.name), point: "", device, strength: 0, guard: if open { .Open } else { .Password } }
+            let password = s.secret.reveal()
+            s.ask = .None
+            s.join(w, password, true, mut cmds)
+            s.secret.wipe()
+        }
+        .Join => if std.mem.replace(mut s.ask, .None) is .Password { wifi, wrong } {
+            let password = s.secret.reveal()
+            // WPA passwords have at least eight characters.
+            if password.len() < 8 && !(wifi.guard is .Wep) { s.ask = .Password { wifi, wrong: true } } else { s.join(wifi, password, false, mut cmds); s.secret.wipe() }
+        }
+        .Use => if s.wire() is .Some(w) { s.order(.Use { profile: w.profile.clone(), device: w.device.clone(), point: w.point.clone() }, mut cmds) }
+        .Leave => if s.wire() is .Some(w) { s.order(.Leave(w.active.clone()), mut cmds) }
+        .Forget => if s.wire() is .Some(w) { s.order(.Forget(w.profile.clone()), mut cmds) }
+        .Manual => if s.wire() is .Some(old) { let w = move old; w.address.manual = !w.address.manual; w.wrong = ""; s.ask = .Link(move w) }
+        .Save => if s.wire() is .Some(old) {
+            let w = move old
+            w.wrong = w.address.wrong()
+            if w.wrong != "" { s.ask = .Link(move w); return }
+            let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+            let change: Option<dbus.Message> = try { .Some(system.address_change(mut b, w.profile, w.address)?) } catch { _ => .None }
+            s.bus = .Some(move b)
+            if move change is .Some(m) { s.send(move m, .Address { profile: w.profile.clone(), device: w.device.clone() }) }
+        }
+        .Advanced => if !shell.start(["nm-connection-editor"]) { s.say(s.t("net.no_editor"), mut cmds) }
+    }
+}
+
+/// Closes the dialog about a connection and returns what was in it.
+fn State.wire(mut s: State) -> Option<Wire> { if std.mem.replace(mut s.ask, .None) is .Link(w) { .Some(move w) } else { .None } }
+
+/// Changes the dialog for adding a printer, if it is open.
+fn State.adding(mut s: State, change: |mut Adding| -> ()) {
+    if !(s.ask is .NewPrinter(_)) { return }
+    if std.mem.replace(mut s.ask, .None) is .NewPrinter(old) { let a = move old; change(mut a); s.ask = .NewPrinter(move a) }
+}
+
+/// Whether everything that sends is off.
+fn State.airborne(s: State) -> bool { system.airborne(s.net, s.air) }
+
+// ---- Printers
+
+fn State.read_printers(mut s: State) needs { ipc.Sock } { if s.cups { s.printing_ask.start(system.printing_command()) } }
+
+fn State.printer_now(s: State) -> Option<system.Printer> { for p in s.printing.printers { if p.name == s.printer { return .Some(p.clone()) } }; .None }
+
+fn State.print_do(mut s: State, what: Print, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Fs, std.sys.Process } {
+    match what {
+        .Add => { s.ask = .NewPrinter(Adding {}); s.send(system.find_printers(8), .Found); cmds.focus(panel_id("uri")) }
+        .Again => { s.adding({ mut a => a.looking = true; a.found.clear() }); s.send(system.find_printers(8), .Found) }
+        .Go => if s.ask is .NewPrinter(a) && a.uri.contains("://") {
+            let label = if a.name.trim() == "" { "Printer" } else { a.name.trim().clone() }
+            let uri = a.uri.trim().clone()
+            s.ask = .None
+            s.printer = system.queue_name(label)
+            s.send(system.printer_call("PrinterAdd", [dbus.s(s.printer), dbus.s(uri), dbus.s("everywhere"), dbus.s(label), dbus.s("")]), .Printer)
+        }
+        .Main => { run_quietly(["lpoptions", "-d", s.printer.clone()]); s.read_printers() }
+        .Test => {
+            let Some(page) = system.test_page() else { s.failed("", mut cmds); return }
+            run_quietly(["lp", "-d", s.printer.clone(), page])
+            s.read_printers()
+        }
+        .Pause => if s.printer_now() is .Some(p) { s.send(system.printer_call("PrinterSetEnabled", [dbus.s(p.name), dbus.Value.Bool(p.paused)]), .Printer) }
+        .Drop => { s.ask = .DropPrinter(s.printer.clone()); cmds.focus(button_id("no")) }
+        .DropSure => { s.ask = .None; s.send(system.printer_call("PrinterDelete", [dbus.s(s.printer)]), .Printer); s.printer = "" }
+    }
+}
+
+// ---- The clock
+
+/// `2026-12-30` and `9:05` as seconds since 1970, if it was UTC.
+fn typed_time(day: str, hour: str) -> Option<i64> {
+    let d: Vec<u64> = []
+    for x in day.trim().split("-") { d.push(std.num.parse_u64(x) catch { _ => return .None }) }
+    let h: Vec<u64> = []
+    for x in hour.trim().split(":") { h.push(std.num.parse_u64(x) catch { _ => return .None }) }
+    if d.len() != 3 || h.len() < 2 || h[0] > 23 || h[1] > 59 || d[0] < 1970 || d[0] > 2200 || d[1] < 1 || d[1] > 12 || d[2] < 1 || d[2] > 31 { return .None }
+    // Counts days from 1970, with years that start in March.
+    let y = if d[1] <= 2 { d[0] - 1 } else { d[0] }
+    let m = (d[1] + 9) % 12
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 306 + 5) / 10 + d[2] - 1
+    .Some((days.to_i64() - 719468) * 86400 + (h[0] * 3600 + h[1] * 60).to_i64())
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn State.read_clock(mut s: State) needs { std.sys.Clock } { s.now = shell.local_now() }
+
+/// Fills in the fields for setting the clock.
+fn State.fill_clock(mut s: State) {
+    let d = s.now.date
+    s.day = "${d.year}-${two(d.month.to_u64())}-${two(d.day.to_u64())}"
+    s.hour = "${two(s.now.time.hour.to_u64())}:${two(s.now.time.minute.to_u64())}"
+}
+
+// ---- Pages
+
+/// Gets what a page shows, when it is opened.
+fn State.enter(mut s: State, p: Page) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let left = s.page
+    s.page = p
+    s.note = ""
+    s.accent = shell.color_text(s.ctx.settings.accent)
+    s.paper_color = shell.color_text(s.ctx.settings.wallpaper_color)
+    if left is .Sound && !(p is .Sound) && std.mem.replace(mut s.sound, .None) is .Some(a) { a.close() }
+    if left is .Bluetooth && s.looking != "" {
+        let adapter = s.looking.clone()
+        s.looking = ""
+        if std.mem.replace(mut s.bus, .None) is .Some(b) { system.look_around(mut b, adapter, false); s.bus = .Some(move b) }
+    }
+    match p {
+        .Network => { s.read_services(); s.scan() }
+        .Bluetooth => s.read_services()
+        .Clock => { s.read_services(); s.read_clock(); s.fill_clock() }
+        .Screens => s.displays_ask.start(system.displays_command())
+        .Sound => if s.sound is .None { s.sound = .Some(audio.Audio.open()) }
+        .Printers => { s.cups = system.has_cups(); s.read_printers() }
+        .Keyboard => if s.layouts.len() == 0 { s.layouts = system.keyboard_layouts() }
+        .Startup => { s.apps = xdg.menu_apps(s.ctx.tr.lang); s.read_starters() }
+        .Programs => { s.apps = xdg.all_apps(s.ctx.tr.lang); s.read_defaults() }
+        .Wallpaper => s.find_papers()
+        .About => s.facts = facts(s)
+        _ => {}
+    }
+}
+
+fn State.scan(mut s: State) needs { ipc.Sock } {
+    let Some(n) = s.net else { return }
+    let list: Vec<str> = []
+    for l in n.links { if l.wifi && n.wifi_on { list.push(l.path.clone()) } }
+    if std.mem.replace(mut s.bus, .None) is .Some(b) { for d in list { system.scan_wifi(mut b, d) }; s.bus = .Some(move b) }
+}
+
+/// The wallpapers that came with the desktop, and the user's own if there is one.
+fn State.find_papers(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    s.papers.clear()
+    let dir = "${xdg.app_dir()}/wallpapers"
+    let list = std.sys.Fs.list(dir) catch { _ => [] }
+    for e in list { s.papers.push("$dir/${e.name}") }
+    s.papers.sort()
+    let own = s.ctx.settings.wallpaper
+    if own != "" && !s.papers.contains(own) && xdg.exists(own) { s.papers.push(own.clone()) }
+}
+
+fn State.missing_paper(s: State) -> Option<str> { for p in s.papers { if !s.pics.knows(p) { return .Some(p.clone()) } }; .None }
+
+fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+
+/// The value of `name = value` or `name: value` in a file with one a line.
+fn value_of(text: str, name: str, mark: str) -> str {
+    for l in text.split("\n") {
+        let at = l.find(mark) catch { _ => continue }
+        if l[0..at].trim() == name { return l[at + 1..l.len()].trim().replace("\"", "") }
+    }
+    ""
+}
+
+fn facts(s: State) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = [("about.version", { let v = read("${xdg.app_dir()}/version").trim().clone(); if v == "" { "0.1.0" } else { v } })]
+    out.push(("about.system", value_of(read("/etc/os-release"), "PRETTY_NAME", "=")))
+    out.push(("about.kernel", read("/proc/sys/kernel/osrelease").trim().clone()))
+    out.push(("about.name", read("/proc/sys/kernel/hostname").trim().clone()))
+    out.push(("about.processor", value_of(read("/proc/cpuinfo"), "model name", ":")))
+    let kb = std.num.parse_u64(value_of(read("/proc/meminfo"), "MemTotal", ":").replace(" kB", "").trim()) catch { _ => 0u64 }
+    if kb > 0 { out.push(("about.memory", s.ctx.tr.size(kb * 1024))) }
+    out
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    match m {
+        .Settings => if s.ctx.refresh() { let p = s.page; if p is .Startup || p is .Programs || p is .About || p is .Wallpaper { s.enter(p) }; s.accent = shell.color_text(s.ctx.settings.accent); s.paper_color = shell.color_text(s.ctx.settings.wallpaper_color) }
+        .Window(info) => {
+            s.w = info.w
+            s.h = info.h
+            // The panel names a network that somebody wants to join.
+            if s.wanted != "" && s.net is .Some(n) { let w = s.wanted.clone(); s.wanted = ""; for i in 0..n.wifi.len() { if n.wifi[i].name == w { cmds.send(.Wifi(i)) } } }
+        }
+        .Page(p) => if !(p == s.page) { s.ask = .None; s.enter(p) }
+        .Shut => {
+            if s.ask is .Keep(_) { s.displays_back(); return }
+            if std.mem.replace(mut s.ask, .None) is .Question { from, what, .. } && !(what is .Type(_)) { s.reply(from, false, "") }
+            s.secret.wipe()
+            s.focus_page(mut cmds)
+        }
+        .Quit => { if s.ask is .Keep(_) { s.displays_back() }; cmds.quit() }
+        .Quiet => s.note = ""
+        .Flag { key, on } => { let _ = shell.save_bool(key, on) }
+        .Value { key, raw } => save(key, raw)
+        .Text { key, text } => { let _ = shell.save_text(key, text) }
+        .Accent(t) => { s.accent = t; if shell.parse_color(s.accent) is .Some(_) { let _ = shell.save_text("appearance.accent", s.accent) } }
+        .PaperColor(t) => { s.paper_color = t; if shell.parse_color(s.paper_color) is .Some(_) { let _ = shell.save_text("appearance.wallpaper_color", s.paper_color) } }
+        .Choose(what) => s.choose(move what, mut cmds)
+        .Find(t) => if std.mem.replace(mut s.ask, .None) is .Choose(c) { let n = move c; n.find = t; let f = n.found(); n.at = if f.len() > 0 { f[0] } else { 0 }; s.ask = .Choose(move n) }
+        .Move(by) => if std.mem.replace(mut s.ask, .None) is .Choose(c) {
+            let n = move c
+            let f = n.found()
+            let k: i64 = 0
+            for i in 0..f.len() { if f[i] == n.at { k = i.to_i64() } }
+            if f.len() > 0 { n.at = f[std.num.clamp<i64>(k + by, 0, f.len().to_i64() - 1).to_u64()] }
+            s.ask = .Choose(move n)
+        }
+        .Step { from, by } => if std.mem.replace(mut s.ask, .None) is .Choose(c) {
+            let n = move c
+            n.at = from
+            s.ask = .Choose(move n)
+            cmds.send(.Move(by))
+            cmds.send(.Reach)
+        }
+        .Reach => if s.ask is .Choose(c) { cmds.focus(panel_id("list").index(c.at).child("action")) }
+        .Take => if s.ask is .Choose(c) { let f = c.found(); let i = c.at; if f.contains(i) { cmds.send(.Pick(i)) } }
+        .Pick(i) => if std.mem.replace(mut s.ask, .None) is .Choose(c) { if i < c.all.len() { let id = c.all[i].0.clone(); let Chooser { what, .. } = move c; s.pick(move what, id, mut cmds) }; if s.ask is .None { s.focus_page(mut cmds) } }
+        .Paper(p) => { let _ = shell.save_text("appearance.wallpaper", p) }
+        .PaperFile => {
+            let kinds: Vec<folder.Filter> = [folder.Filter { name: s.t("looks.pictures"), kinds: ["image/*"] }]
+            let p = folder.Picker.new(.Open, xdg.user_dir(.Pictures) ?? "", paper_id(), s.ctx.tr, "", kinds, true)
+            if p.wants is .Some(id) { cmds.focus(id) }
+            s.picker = .Some(move p)
+        }
+        .PaperPick(a) => if std.mem.replace(mut s.picker, .None) is .Some(q) {
+            let p = move q
+            match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) {
+                .Files(f) => { if f.len() > 0 { let _ = shell.save_text("appearance.wallpaper", f[0]) }; s.focus_page(mut cmds) }
+                .Cancelled => s.focus_page(mut cmds)
+                .Waiting => { if std.mem.replace(mut p.wants, .None) is .Some(id) { cmds.focus(id) }; s.picker = .Some(move p) }
+            }
+        }
+        .Preview => {
+            let next: Option<str> = if s.picker is .Some(_) { .None } else { s.missing_paper() }
+            if std.mem.replace(mut s.picker, .None) is .Some(q) { let p = move q; next = p.list.next_picture(); s.picker = .Some(move p) }
+            if next is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } else { s.papers.retain(|p: str| -> bool { p != path }) } }
+        }
+        .DropLayout(i) => if s.ctx.settings.layouts.len() > 1 && i < s.ctx.settings.layouts.len() { let l = s.ctx.settings.layouts.clone(); let _ = l.remove(i) catch { _ => return }; save_layouts(l, 0) }
+        .UseLayout(i) => save("keyboard.current", "$i")
+        .DisplaysRead => if s.displays_ask.done() is .Some(text) && s.before.len() == 0 { s.displays = system.read_displays(text); s.displays.sort_by(|a: system.Display, b: system.Display| -> std.Ordering { a.x.cmp(b.x) }) }
+        .DisplayOn(i) => if i < s.displays.len() {
+            let on: u64 = 0
+            for d in s.displays { if d.on { on += 1 } }
+            if s.displays[i].on && on < 2 { return }
+            s.hold()
+            s.displays[i].on = !s.displays[i].on
+            // One that was off has no mode yet; take its best.
+            if s.displays[i].on && mode_now(s.displays[i]) == "" { for k in 0..s.displays[i].modes.len() { if s.displays[i].modes[k].best { s.displays[i].modes[k].now = true; break } } }
+            s.arrange(mut cmds)
+        }
+        .DisplayScale { i, scale } => if i < s.displays.len() { s.hold(); s.displays[i].scale = scale.to_f64(); s.arrange(mut cmds) }
+        .DisplayLeft(i) => if i > 0 && i < s.displays.len() { s.hold(); let d = s.displays.remove(i) catch { _ => return }; s.displays.insert(i - 1, move d) catch { _ => {} }; s.arrange(mut cmds) }
+        .Tick => if s.ask is .Keep(n) { if n <= 1 { s.displays_back() } else { s.ask = .Keep(n - 1) } }
+        .Keep => {
+            for d in s.displays { let _ = shell.save_text("displays.${d.name}", d.line()) }
+            s.before.clear()
+            s.ask = .None
+            s.focus_page(mut cmds)
+        }
+        .Audio => if std.mem.replace(mut s.sound, .None) is .Some(a) { let _ = a.refresh(); s.sound = .Some(move a) }
+        .Volume { id, share } => { s.slid = .Some((id, share)); if !s.sliding { s.sliding = true; cmds.after(std.time.millis(60), .Slide) } }
+        .Slide => { s.sliding = false; if s.slid is .Some((id, share)) { audio.set_volume(id, share.to_f64()) }; s.slid = .None }
+        .Mute(id) => if s.sound is .Some(a) { for n in a.nodes { if n.id == id { audio.set_muted(id, !n.muted) } } }
+        .Device(id) => audio.set_default(id)
+        .System => s.news(mut cmds)
+        .Due => { s.due = false; s.read_services() }
+        .Wifi(i) => s.wifi_pressed(i, mut cmds)
+        .Link(i) => if s.net is .Some(n) && i < n.links.len() { let l = n.links[i].clone(); if l.profile != "" { s.link_dialog(l.name, l.profile, l.path, "", l.active, false, mut cmds) } else { s.order(.Use { profile: "", device: l.path.clone(), point: "" }, mut cmds) } }
+        .Vpn(i) => if s.net is .Some(n) { let all = n.vpns(); if i < all.len() { let p = all[i].clone(); s.order(if p.active == "" { .Use { profile: p.path.clone(), device: "", point: "" } } else { .Leave(p.active.clone()) }, mut cmds) } }
+        .Net(what) => s.net_do(what, mut cmds)
+        .Secret(c) => s.secret.edit(move c)
+        .Name(t) => { s.adding({ mut a => a.name = t.clone() }); s.name = t }
+        .HiddenOpen(open) => s.ask = .Hidden { open }
+        .Field { which, text } => s.field(which, text)
+        .ProxyField { key, text } => { if key == "port" { save("proxy.port", "${std.num.parse_u64(text.trim()) catch { _ => 0u64 }}") } else { let _ = shell.save_text("proxy.$key", text.trim()) } }
+        .BlueOn => if s.air is .Some(a) { let on = !a.on; let adapter = a.adapter.clone(); s.looking = ""; s.order(.Blue { adapter, on }, mut cmds) }
+        .Gadget(i) => if s.air is .Some(a) && i < a.gadgets.len() {
+            let g = a.gadgets[i].clone()
+            if !g.paired { s.send(system.gadget_call(g.path, "Pair"), .Pair(g.path.clone())); s.note = s.ctx.tr.f("blue.pairing", [("name", g.name.clone())]) }
+            else { s.send(system.gadget_call(g.path, if g.connected { "Disconnect" } else { "Connect" }), .Connect(g.path.clone())) }
+        }
+        .DropGadget(i) => if s.air is .Some(a) && i < a.gadgets.len() { let path = a.gadgets[i].path.clone(); let adapter = a.adapter.clone(); s.order(.Drop { adapter, path }, mut cmds) }
+        .Yes => if std.mem.replace(mut s.ask, .None) is .Question { from, what, .. } { if !(what is .Type(_)) { let code = s.name.clone(); s.reply(from, true, code) } }
+        .No => cmds.send(.Shut)
+        .Printing => if s.printing_ask.done() is .Some(text) {
+            s.printing = system.read_printing(text)
+            if s.printer_now() is .None { s.printer = if s.printing.printers.len() > 0 { s.printing.printers[0].name.clone() } else { "" }; s.choices.clear() }
+            if s.printer != "" && s.choices.len() == 0 { s.choices_ask.start(["lpoptions", "-p", s.printer.clone(), "-l"]) }
+        }
+        .PrintingAgain => { s.cups = system.has_cups(); if s.printing_ask.fd() < 0 { s.read_printers() } }
+        .Printer(i) => if i < s.printing.printers.len() { s.printer = s.printing.printers[i].name.clone(); s.choices.clear(); s.choices_ask.start(["lpoptions", "-p", s.printer.clone(), "-l"]) }
+        .Print(what) => s.print_do(what, mut cmds)
+        .PrinterFound(i) => { s.adding({ mut a => if i < a.found.len() { a.uri = a.found[i].uri.clone(); a.name = a.found[i].name.clone() } }); cmds.focus(panel_id("name")) }
+        .Options => if s.choices_ask.done() is .Some(text) { s.choices = system.read_choices(text) }
+        .CancelJob(id) => { run_quietly(["cancel", id]); s.read_printers() }
+        .Startup(i) => if i < s.starters.len() { let a = s.starters[i].clone(); xdg.set_autostart(a, !(a.enabled && !a.hidden)) catch { _ => s.failed("", mut cmds) }; s.read_starters() }
+        .DropStartup(i) => if i < s.starters.len() { let a = s.starters[i].clone(); xdg.drop_autostart(a) catch { _ => s.failed("", mut cmds) }; s.read_starters() }
+        .Second => s.read_clock()
+        .Automatic => if s.time is .Some(t) { let on = !t.automatic; s.send(system.automatic_change(on), .Other); s.fill_clock() }
+        .Day(t) => s.day = t
+        .Hour(t) => s.hour = t
+        .SetClock => if typed_time(s.day, s.hour) is .Some(local) {
+            // The difference between the clock on the wall and the computer's own.
+            let now = s.now
+            let shown = typed_time("${now.date.year}-${now.date.month.to_u64()}-${now.date.day.to_u64()}", "${now.time.hour.to_u64()}:${now.time.minute.to_u64()}") ?? 0
+            let real = std.sys.Clock.wall().ns / 1000000000
+            let ahead = (shown - real + 86400 * 2 + 450) / 900 * 900 - 86400 * 2
+            s.send(system.clock_change(local - ahead), .Other)
+        } else { s.say(s.t("clock.bad"), mut cmds) }
+    }
+    if s.bus_waiting() { s.news(mut cmds) }
+    if std.mem.replace(mut s.picker, .None) is .Some(q) { let p = move q; p.resize(s.w, s.h); p.list.prepare(s.ctx.tr, shell.local_now().date); s.picker = .Some(move p) }
+}
+
+/// A field in one of the dialogs with several.
+fn State.field(mut s: State, which: str, text: str) {
+    if which == "uri" { s.adding({ mut a => a.uri = text.clone() }); return }
+    if s.wire() is .Some(old) {
+        let w = move old
+        match which { "address" => w.address.address = text.clone(), "prefix" => w.address.prefix = text.clone(), "gateway" => w.address.gateway = text.clone(), _ => w.address.dns = text.clone() }
+        w.wrong = ""
+        s.ask = .Link(move w)
+    }
+}
+
+fn State.focus_page(s: State, mut cmds: ui.Cmds<Msg>) { for (p, name, _) in PAGES { if p == s.page { cmds.focus(at().child("main").child("nav").child(name).child("go")) } } }
+
+fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State {
+        ctx: shell.Context.open(), secret: kit.Secret.new(), now: shell.local_now(), pics: shell.Pictures.new(), printing: system.Printing {}, wanted: wifi.clone()
+        displays_ask: system.Ask.new(), printing_ask: system.Ask.new(), choices_ask: system.Ask.new()
+    }
+    let bus: Option<dbus.Bus> = try { .Some(dbus.Bus.system()?) } catch { _ => .None }
+    if move bus is .Some(b) {
+        let c = move b
+        system.watch_network(mut c) catch { _ => {} }
+        system.watch_bluetooth(mut c) catch { _ => {} }
+        system.watch_time(mut c) catch { _ => {} }
+        s.bus = .Some(move c)
+    }
+    s.read_services()
+    let page: Page = .Looks
+    for (p, name, _) in PAGES { if name == first { page = p } }
+    s.enter(page)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Settings", s.ctx.window(920.0, 660.0, 640.0, 400.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.on_close(.Quit)
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.bus_fd() >= 0 { sh.fd(s.bus_fd(), .System) }
+            if s.displays_ask.fd() >= 0 { sh.fd(s.displays_ask.fd(), .DisplaysRead) }
+            if s.printing_ask.fd() >= 0 { sh.fd(s.printing_ask.fd(), .Printing) }
+            if s.choices_ask.fd() >= 0 { sh.fd(s.choices_ask.fd(), .Options) }
+            if s.sound is .Some(a) && a.fd() >= 0 { sh.fd(a.fd(), .Audio) }
+            if s.ask is .Keep(_) { sh.every("tick", std.time.millis(1000), .Tick) }
+            if s.page is .Clock { sh.every("second", std.time.millis(1000), .Second) }
+            if s.page is .Printers { sh.every("printers", std.time.millis(4000), .PrintingAgain) }
+            let pictures = if s.picker is .Some(p) { p.list.awaits_pictures() } else { s.page is .Wallpaper && s.missing_paper() is .Some(_) }
+            if pictures { sh.every("previews", std.time.millis(20), .Preview) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let title = s.t("settings.title")
+        let waiting = s.pics.waiting()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            s.host = w.host_handle()
+            if waiting { s.pics.flush(mut w) }
+        })
+        if waiting { r.invalidate(ui.app.MAIN) }
+    }
+    s.secret.wipe()
+    if std.mem.replace(mut s.sound, .None) is .Some(a) { a.close() }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run(args.get(0) ?? "", args.get(1) ?? "") }
+    0
+}
+
+test "typed times" {
+    assert typed_time("1970-01-01", "0:00") == .Some(0) && typed_time("2000-03-01", "12:30") == .Some(951913800) && typed_time("2024-02-29", "00:01") == .Some(1709164860)
+    assert typed_time("2024-13-01", "0:00") is .None && typed_time("x", "0:00") is .None && typed_time("2024-01-01", "24:00") is .None
+}
+
+test "facts are found in their files" { assert value_of("NAME=x\nPRETTY_NAME=\"Debian 13\"\n", "PRETTY_NAME", "=") == "Debian 13" && value_of("a : b\nMemTotal:  12 kB\n", "MemTotal", ":") == "12 kB" }
