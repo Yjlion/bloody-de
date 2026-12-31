@@ -218,11 +218,12 @@ fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = te
 
 fn State.failed(mut s: State, why: str, mut cmds: ui.Cmds<Msg>) { s.say(if why == "" { s.t("settings.failed") } else { s.ctx.tr.f("settings.failed_why", [("why", why.clone())]) }, mut cmds) }
 
-fn save(path: str, raw: str) needs { std.sys.Env, std.sys.Fs } { let _ = shell.save_value(path, raw) }
+/// Says so when a change of the settings could not be written.
+fn State.saved(mut s: State, ok: bool, mut cmds: ui.Cmds<Msg>) { if !ok { s.failed("", mut cmds) } }
 
 // ---- Lists of choices
 
-fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     let all: Vec<(str, str)> = []
     let now = ""
     let title = ""
@@ -295,17 +296,17 @@ fn Chooser.found(c: Chooser) -> Vec<u64> {
 
 fn State.pick(mut s: State, move what: What, id: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     match what {
-        .Language => { let _ = shell.save_text("region.language", id) }
-        .Layout => if !s.ctx.settings.layouts.contains(id) { let l = s.ctx.settings.layouts.clone(); l.push(id.clone()); save_layouts(l, s.ctx.settings.layout) }
+        .Language => s.saved(shell.save_text("region.language", id), mut cmds)
+        .Layout => if !s.ctx.settings.layouts.contains(id) { let l = s.ctx.settings.layouts.clone(); l.push(id.clone()); s.saved(save_layouts(l, s.ctx.settings.layout), mut cmds) }
         .Zone => s.send(system.zone_change(id), .Other)
         .Mode(i) => if i < s.displays.len() { s.hold(); for k in 0..s.displays[i].modes.len() { s.displays[i].modes[k].now = s.displays[i].modes[k].text() == id }; s.arrange(mut cmds) }
         .Turn(i) => if i < s.displays.len() { s.hold(); s.displays[i].turn = id.clone(); s.arrange(mut cmds) }
-        .Fit => { let _ = shell.save_text("appearance.wallpaper_fit", id) }
-        .Lock => save("lock.after_minutes", id)
-        .Dark => save("lock.screen_off_minutes", id)
+        .Fit => s.saved(shell.save_text("appearance.wallpaper_fit", id), mut cmds)
+        .Lock => s.saved(shell.save_value("lock.after_minutes", id), mut cmds)
+        .Dark => s.saved(shell.save_value("lock.screen_off_minutes", id), mut cmds)
         .Program(i) => if i < KINDS.len() { for k in KINDS[i].1.split(" ") { xdg.set_default(k, id) catch { _ => s.failed("", mut cmds) } }; s.read_defaults() }
         .Startup => { for a in s.apps { if a.id == id { xdg.add_autostart(a) catch { _ => s.failed("", mut cmds) } } }; s.read_starters() }
-        .Proxy => { let _ = shell.save_text("proxy.mode", id) }
+        .Proxy => s.saved(shell.save_text("proxy.mode", id), mut cmds)
         .Printer(c) => { run_quietly(["lpoptions", "-p", s.printer.clone(), "-o", "${c.key}=$id"]); s.choices_ask.start(["lpoptions", "-p", s.printer.clone(), "-l"]) }
         .LogUnit => { s.logs.q.unit = id.clone(); s.log_read() }
         .LogLevel => { s.logs.q.level = std.num.parse_u64(id) catch { _ => 7u64 }; s.log_read() }
@@ -323,12 +324,11 @@ fn run_quietly(argv: [str]) needs { std.sys.Process } {
     let _ = std.sys.Process.run_status(std.sys.Command { program: argv[0].clone(), args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 5_000_000_000 }) catch { _ => return }
 }
 
-fn save_layouts(l: [str], now: u64) needs { std.sys.Env, std.sys.Fs } {
+fn save_layouts(l: [str], now: u64) -> bool needs { std.sys.Env, std.sys.Fs } {
     let out = "["
     for i in 0..l.len() { if i > 0 { out.push(", ") }; out.push(shell.quoted(l[i])) }
     out.push("]")
-    save("keyboard.layouts", out)
-    save("keyboard.current", "$now")
+    shell.save_value("keyboard.layouts", out) && shell.save_value("keyboard.current", "$now")
 }
 
 fn first_kind(kinds: str) -> str { let at = kinds.find(" ") catch { _ => return kinds.clone() }; kinds[0..at].clone() }
@@ -635,7 +635,7 @@ fn State.fill_clock(mut s: State) {
 // ---- Pages
 
 /// Gets what a page shows, when it is opened.
-fn State.enter(mut s: State, p: Page) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn State.enter(mut s: State, p: Page) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let left = s.page
     s.page = p
     s.note = ""
@@ -734,11 +734,11 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         }
         .Quit => { if s.ask is .Keep(_) { s.displays_back() }; cmds.quit() }
         .Quiet => s.note = ""
-        .Flag { key, on } => { let _ = shell.save_bool(key, on) }
-        .Value { key, raw } => save(key, raw)
-        .Text { key, text } => { let _ = shell.save_text(key, text) }
-        .Accent(t) => { s.accent = t; if shell.parse_color(s.accent) is .Some(_) { let _ = shell.save_text("appearance.accent", s.accent) } }
-        .PaperColor(t) => { s.paper_color = t; if shell.parse_color(s.paper_color) is .Some(_) { let _ = shell.save_text("appearance.wallpaper_color", s.paper_color) } }
+        .Flag { key, on } => s.saved(shell.save_bool(key, on), mut cmds)
+        .Value { key, raw } => s.saved(shell.save_value(key, raw), mut cmds)
+        .Text { key, text } => s.saved(shell.save_text(key, text), mut cmds)
+        .Accent(t) => { s.accent = t; if shell.parse_color(s.accent) is .Some(_) { s.saved(shell.save_text("appearance.accent", s.accent), mut cmds) } }
+        .PaperColor(t) => { s.paper_color = t; if shell.parse_color(s.paper_color) is .Some(_) { s.saved(shell.save_text("appearance.wallpaper_color", s.paper_color), mut cmds) } }
         .Choose(what) => s.choose(move what, mut cmds)
         .Find(t) => if std.mem.replace(mut s.ask, .None) is .Choose(c) { let n = move c; n.find = t; let f = n.found(); n.at = if f.len() > 0 { f[0] } else { 0 }; s.ask = .Choose(move n) }
         .Move(by) => if std.mem.replace(mut s.ask, .None) is .Choose(c) {
@@ -759,7 +759,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Reach => if s.ask is .Choose(c) { cmds.focus(panel_id("list").index(c.at).child("action")) }
         .Take => if s.ask is .Choose(c) { let f = c.found(); let i = c.at; if f.contains(i) { cmds.send(.Pick(i)) } }
         .Pick(i) => if std.mem.replace(mut s.ask, .None) is .Choose(c) { if i < c.all.len() { let id = c.all[i].0.clone(); let Chooser { what, .. } = move c; s.pick(move what, id, mut cmds) }; if s.ask is .None { s.focus_page(mut cmds) } }
-        .Paper(p) => { let _ = shell.save_text("appearance.wallpaper", p) }
+        .Paper(p) => s.saved(shell.save_text("appearance.wallpaper", p), mut cmds)
         .PaperFile => {
             let kinds: Vec<folder.Filter> = [folder.Filter { name: s.t("looks.pictures"), kinds: ["image/*"] }]
             let p = folder.Picker.new(.Open, xdg.user_dir(.Pictures) ?? "", paper_id(), s.ctx.tr, "", kinds, true)
@@ -770,7 +770,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .PaperPick(a) => if std.mem.replace(mut s.picker, .None) is .Some(q) {
             let p = move q
             match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) {
-                .Files(f) => { if f.len() > 0 && s.logs.saving { let to = f[0].clone(); s.save_logs(to, mut cmds) } else if f.len() > 0 { let _ = shell.save_text("appearance.wallpaper", f[0]) }; s.focus_page(mut cmds) }
+                .Files(f) => { if f.len() > 0 && s.logs.saving { let to = f[0].clone(); s.save_logs(to, mut cmds) } else if f.len() > 0 { s.saved(shell.save_text("appearance.wallpaper", f[0]), mut cmds) }; s.focus_page(mut cmds) }
                 .Cancelled => s.focus_page(mut cmds)
                 .Waiting => { if std.mem.replace(mut p.wants, .None) is .Some(id) { cmds.focus(id) }; s.picker = .Some(move p) }
             }
@@ -780,8 +780,8 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             if std.mem.replace(mut s.picker, .None) is .Some(q) { let p = move q; next = p.list.next_picture(); s.picker = .Some(move p) }
             if next is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } else { s.papers.retain(|p: str| -> bool { p != path }) } }
         }
-        .DropLayout(i) => if s.ctx.settings.layouts.len() > 1 && i < s.ctx.settings.layouts.len() { let l = s.ctx.settings.layouts.clone(); let _ = l.remove(i) catch { _ => return }; save_layouts(l, 0) }
-        .UseLayout(i) => save("keyboard.current", "$i")
+        .DropLayout(i) => if s.ctx.settings.layouts.len() > 1 && i < s.ctx.settings.layouts.len() { let l = s.ctx.settings.layouts.clone(); let _ = l.remove(i) catch { _ => return }; s.saved(save_layouts(l, 0), mut cmds) }
+        .UseLayout(i) => s.saved(shell.save_value("keyboard.current", "$i"), mut cmds)
         .DisplaysRead => if s.displays_ask.done() is .Some(text) && s.before.len() == 0 { s.displays = system.read_displays(text); s.displays.sort_by(|a: system.Display, b: system.Display| -> std.Ordering { a.x.cmp(b.x) }) }
         .DisplayOn(i) => if i < s.displays.len() {
             let on: u64 = 0
@@ -797,7 +797,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .DisplayLeft(i) => if i > 0 && i < s.displays.len() { s.hold(); let d = s.displays.remove(i) catch { _ => return }; s.displays.insert(i - 1, move d) catch { _ => {} }; s.arrange(mut cmds) }
         .Tick => if s.ask is .Keep(n) { if n <= 1 { s.displays_back() } else { s.ask = .Keep(n - 1) } }
         .Keep => {
-            for d in s.displays { let _ = shell.save_text("displays.${d.name}", d.line()) }
+            for d in s.displays { s.saved(shell.save_text("displays.${d.name}", d.line()), mut cmds) }
             s.before.clear()
             s.ask = .None
             s.focus_page(mut cmds)
@@ -817,7 +817,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Name(t) => { s.adding({ mut a => a.name = t.clone() }); s.name = t }
         .HiddenOpen(open) => s.ask = .Hidden { open }
         .Field { which, text } => s.field(which, text)
-        .ProxyField { key, text } => { if key == "port" { save("proxy.port", "${std.num.parse_u64(text.trim()) catch { _ => 0u64 }}") } else { let _ = shell.save_text("proxy.$key", text.trim()) } }
+        .ProxyField { key, text } => { if key == "port" { s.saved(shell.save_value("proxy.port", "${std.num.parse_u64(text.trim()) catch { _ => 0u64 }}"), mut cmds) } else { s.saved(shell.save_text("proxy.$key", text.trim()), mut cmds) } }
         .BlueOn => if s.air is .Some(a) { let on = !a.on; let adapter = a.adapter.clone(); s.looking = ""; s.order(.Blue { adapter, on }, mut cmds) }
         .Gadget(i) => if s.air is .Some(a) && i < a.gadgets.len() {
             let g = a.gadgets[i].clone()

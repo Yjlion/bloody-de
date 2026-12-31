@@ -33,8 +33,7 @@ pub fn load_types() -> Types needs { std.sys.Env, std.sys.Fs } {
 /// The type of a file by its name; the longest known extension wins.
 pub fn Types.of(t: Types, name: str) -> str {
     if t.names.lookup_str(name) is .Some(k) { return k }
-    for lower in [false, true] {
-        let n = if lower { name.lower() } else { name.clone() }
+    for n in [name.clone(), name.lower()] {
         for i in 1u64..n.len() {
             if n.byte(i) == '.' && t.suffixes.lookup_str(n[i..n.len()]) is .Some(k) { return k }
         }
@@ -109,7 +108,7 @@ pub fn with_default(text: str, kind: str, id: str) -> str {
 
 pub fn set_default(kind: str, id: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let path = "${config_home()}/mimeapps.list"
-    let old = std.sys.Fs.read_text(path) catch { _ => "" }
+    let Some(old) = read_or(path, "") else { fail std.sys.io(.Invalid, path) }
     std.sys.Fs.make_dir_all(config_home())?
     write_text(path, with_default(old, kind, id))?
 }

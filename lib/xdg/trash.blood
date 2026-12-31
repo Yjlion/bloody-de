@@ -58,6 +58,8 @@ pub fn trash(path: str, uid: u32, now: str) -> Trashed needs { std.sys.Env, std.
     loop {
         let name = numbered(base(path), n)
         n += 1
+        // Something without an info file may be left there.
+        if n <= 10000 && exists("$can/files/$name") { continue }
         // Creating the info file reserves the name.
         let fd = std.sys.Fs.open("$can/info/$name.trashinfo", .CreateNew) catch { e => { if n > 10000 || !(e.kind is .Exists) { fail e }; continue } }
         std.sys.Fs.close(move fd) catch { _ => {} }
@@ -102,7 +104,10 @@ pub fn restore(t: Trashed) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// Deletes one trashed file for good.
 pub fn erase(t: Trashed) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let st = std.sys.Fs.stat(t.file())?
-    if st.kind is .Dir { std.sys.Fs.remove_tree(t.file())? } else { std.sys.Fs.remove(t.file())? }
+    // The file itself may be gone already.
+    if exists(t.file()) {
+        let st = std.sys.Fs.stat(t.file())?
+        if st.kind is .Dir { std.sys.Fs.remove_tree(t.file())? } else { std.sys.Fs.remove(t.file())? }
+    }
     std.sys.Fs.remove("${t.trash}/info/${t.name}.trashinfo")?
 }

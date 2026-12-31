@@ -229,8 +229,8 @@ fn State.set_all(mut s: State) {
 fn State.print(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.paper != "" { return }
     let path = "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? xdg.cache_home()}/bloody-print-${std.sys.Clock.wall().ns}.txt"
-    let e = Encoding.Utf8
-    if !write_file(path, s.docs[s.at].area.buf.text(), mut e) { s.note = s.ctx.t("edit.not_printed"); return }
+    // Nobody else may read it.
+    std.sys.Fs.write(path, std.bytes.of_str(s.docs[s.at].area.buf.text())) catch { _ => { s.note = s.ctx.t("edit.not_printed"); return } }
     s.paper = path
     s.note = s.ctx.t("edit.printing")
     s.job = ipc.Child.start(["lp", "-t", s.docs[s.at].title.clone(), "-o", "document-format=text/plain;charset=utf-8", s.paper.clone()])
@@ -368,7 +368,6 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    let t = look.colors()
     s.ctx.root(mut v, 0.0) { mut v =>
         if s.dialog is .Some(p) {
             p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) })

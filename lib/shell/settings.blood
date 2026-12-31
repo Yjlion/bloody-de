@@ -189,7 +189,7 @@ pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
     while i > 0 {
         i -= 1
         let path = "${dirs[i]}/bloody-de/settings.toml"
-        let text = std.sys.Fs.read_text(path) catch { _ => continue }
+        let Some(text) = xdg.read_or(path, "") else { std.sys.Stdio.eprintln("$path cannot be read"); continue }
         s.read(text) catch { toml.Error { line, msg, .. } => std.sys.Stdio.eprintln("$path:$line: $msg") }
     }
     s
@@ -217,7 +217,7 @@ pub fn quoted_list(all: [str]) -> str {
 /// Changes one value in the user's file, keeping comments and everything else. `raw` is TOML.
 pub fn save_value(path: str, raw: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let file = user_file()
-    let old = std.sys.Fs.read_text(file) catch { _ => "# bloody-de settings. Changes apply as soon as the file is saved.\n" }
+    let Some(old) = xdg.read_or(file, "# bloody-de settings. Changes apply as soon as the file is saved.\n") else { return false }
     let next = toml.set_value(old, path, raw) catch { _ => return false }
     xdg.write_text(file, next) catch { _ => return false }
     true
@@ -259,5 +259,14 @@ test "saving keeps comments and survives a read back" {
         assert text.starts_with("# mine") && text.contains("# dark")
         let s = provide { std.sys.Stdio.Capture } { load_settings() }
         assert s.dark && s.lock_after == 3 && s.wallpaper == "/a \"b\"\\c.png" && s.show_hidden && s.accent == 0x111111
+    }
+}
+
+test "a file that cannot be read is not written over" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        std.sys.Fs.make_dir_all(xdg.parent(user_file()))?
+        std.sys.Fs.write(user_file(), [0x23, 0xe9, 0x0a])?
+        assert !save_text("appearance.mode", "dark") && std.sys.Fs.read(user_file())?.len() == 3
     }
 }

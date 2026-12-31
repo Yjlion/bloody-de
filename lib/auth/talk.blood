@@ -45,8 +45,9 @@ fn Talk.request(t: Talk, json: str) needs { ipc.Sock } fails { ipc.Error } {
     let b = std.bytes.Bytes.new()
     b.push_u32_le(json.len().to_u32())
     b.push_str(json)
-    t.conn.send(b.view_of())?
+    let sent = try t.conn.send(b.view_of())
     b.zeroize()
+    sent?
 }
 
 /// Asks greetd to sign `user` in.
@@ -73,14 +74,16 @@ pub fn Talk.answer(mut t: Talk, text: str) needs { ipc.Sock } fails { ipc.Error 
     if t.greetd {
         let quoted = std.json.encode<str>(text)
         let msg = "{\"type\":\"post_auth_message_response\",\"response\":$quoted}"
-        t.request(msg)?
+        let sent = try t.request(msg)
         std.text.zeroize(mut quoted)
         std.text.zeroize(mut msg)
+        sent?
         return
     }
     let line = "$text\n"
-    t.conn.send(std.bytes.of_str(line))?
+    let sent = try t.conn.send(line)
     std.text.zeroize(mut line)
+    sent?
 }
 
 /// The next step if one has arrived. Call it until it returns nothing whenever `conn.fd` is readable.

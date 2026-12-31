@@ -27,6 +27,8 @@ pub struct Buffer {
     priv step: u64 = 0
     priv ids: u64 = 0
     priv saved: u64 = 0
+    /// The last change that was forgotten, which cannot be undone any more.
+    priv floor: u64 = 0
     /// The last change was typing, which the next key joins.
     priv typing: bool = false
 }
@@ -72,7 +74,7 @@ pub fn Buffer.selected(b: Buffer) -> str { let (from, to) = b.selection(); b.bet
 /// Unsaved changes.
 pub fn Buffer.dirty(b: Buffer) -> bool { b.state() != b.saved }
 pub fn Buffer.mark_saved(mut b: Buffer) { b.saved = b.state(); b.typing = false }
-fn Buffer.state(b: Buffer) -> u64 { if b.undo.len() == 0 { 0 } else { b.undo[b.undo.len() - 1].id } }
+fn Buffer.state(b: Buffer) -> u64 { if b.undo.len() == 0 { b.floor } else { b.undo[b.undo.len() - 1].id } }
 
 pub fn Buffer.can_undo(b: Buffer) -> bool { b.undo.len() > 0 }
 pub fn Buffer.can_redo(b: Buffer) -> bool { b.redo.len() > 0 }
@@ -100,6 +102,7 @@ fn Buffer.splice(mut b: Buffer, from: Pos, to: Pos, text: str) -> Pos {
     end
 }
 
+/// How many steps can be undone.
 const KEPT: u64 = 2000
 
 fn Buffer.record(mut b: Buffer, from: Pos, old: str, new: str, joins: bool) {
@@ -120,7 +123,11 @@ fn Buffer.record(mut b: Buffer, from: Pos, old: str, new: str, joins: bool) {
         }
     }
     b.undo.push(Change { at: from, old: old.clone(), new: new.clone(), anchor: b.anchor, caret: b.caret, step: b.step, id: b.ids })
-    if b.undo.len() > KEPT { let _ = b.undo.remove(0) catch { _ => return } }
+    let first = b.undo[0].step
+    if b.step - first < KEPT { return }
+    // Always whole steps, so that none is undone by half.
+    for c in b.undo { if c.step == first { b.floor = c.id } else { break } }
+    b.undo.retain(|c: Change| -> bool { c.step != first })
 }
 
 /// Where `text` ends when it starts at `from`.
@@ -275,6 +282,7 @@ pub fn Buffer.unit(b: Buffer) -> str {
 pub fn Buffer.indent(mut b: Buffer, right: bool) {
     let (from, to) = b.selection()
     let unit = b.unit()
+    let new = if right { unit.clone() } else { "" }
     if right && from.line == to.line { b.replace(from, to, unit, from == to); return }
     let caret = b.caret
     let anchor = b.anchor
@@ -291,7 +299,6 @@ pub fn Buffer.indent(mut b: Buffer, right: bool) {
         } else if b.lines[i] == "" { continue }
         let end = Pos { line: i, at: gone }
         let old = b.between(start, end)
-        let new = if right { unit.clone() } else { "" }
         b.record(start, old, new, false)
         let _ = b.splice(start, end, new)
         if caret.line == i { caret.at = if right { caret.at + (if caret.at > 0 { unit.len() } else { 0 }) } else { caret.at - std.num.min<u64>(gone, caret.at) } }
@@ -436,4 +443,19 @@ test "indenting and finding" {
     assert found(c, "ab", true, true) == second && found(c, "ab", false, false) == third
     assert c.replace_all("ab", "abab", false) == 3 && c.text() == "abab abab\nxabab"
     let _ = c.undo(); assert c.text() == "Ab ab\nxab" && c.find("zz", false, true) is .None
+}
+
+test "a text whose first changes are forgotten is not taken for the saved one" {
+    let b = Buffer.new("x")
+    for _ in 0..KEPT + 5 { b.settle(); b.insert("a") }
+    while b.undo() {}
+    assert b.text() != "x" && b.dirty()
+    // One big step goes back as a whole.
+    let many = ""
+    for _ in 0..KEPT + 5 { many.push("a ") }
+    let c = Buffer.new(many)
+    assert c.replace_all("a", "b", true) == KEPT + 5
+    c.insert("!")
+    let _ = c.undo(); let _ = c.undo()
+    assert c.text() == many && !c.dirty()
 }
