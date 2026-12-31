@@ -392,9 +392,10 @@ fn Gvfs.asked(mut g: Gvfs, move m: dbus.Message) needs { ipc.Sock } {
 
 /// Monitors ask by signal, and take the answer as a call.
 fn Gvfs.asked_by_monitor(mut g: Gvfs, m: dbus.Message) {
-    let me = if g.bus is .Some(b) { b.name.clone() } else { return }
+    // The signal comes to us alone and names the monitor first, then the number we gave the question.
+    let from = match g.aim { .Some(.Volume { monitor, id: _ }) => monitor.clone(), _ => return }
     let op = m.arg(1).text()
-    if m.arg(0).text() != me || op != "bloody:${g.count}" || !(g.aim is .Some(_)) { return }
+    if m.arg(0).text() != from || op != "bloody:${g.count}" { return }
     match m.member {
         "MountOpAskPassword" => g.riddle = .Some(Riddle { text: m.arg(2).text(), user: m.arg(3).text(), domain: m.arg(4).text(), flags: m.arg(5).int().to_u64(), monitor: m.sender.clone(), op })
         "MountOpAskQuestion" => g.riddle = .Some(Riddle { text: m.arg(2).text(), choices: choices_of(m.arg(3)), monitor: m.sender.clone(), op })

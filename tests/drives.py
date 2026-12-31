@@ -25,7 +25,7 @@ class Monitor(dbus.service.Object):
     @dbus.service.method(IFACE, in_signature="ssus", async_callbacks=("ok", "bad"), sender_keyword="who")
     def VolumeMount(self, id, cancel, flags, op, ok, bad, who):
         self.waiting = (ok, bad, who, op)
-        self.ask(who, op, "Enter a passphrase to unlock the volume\nThe passphrase is needed to access encrypted data on “Reisefotos”.", "", "", 1)
+        self.ask(who, op, "Enter a passphrase to unlock the volume\nThe passphrase is needed to access encrypted data on “Reisefotos”.", "", "", 9)
 
     @dbus.service.method(IFACE, in_signature="sisssiib")
     def MountOpReply(self, op, result, user, domain, password, save, choice, anonymous):
@@ -45,7 +45,7 @@ class Monitor(dbus.service.Object):
     @dbus.service.signal(IFACE, signature="ss")
     def MountRemoved(self, name, id): pass
     def ask(self, who, op, *rest):
-        m = dbus.lowlevel.SignalMessage(PATH, IFACE, "MountOpAskPassword"); m.append(who, op, *rest, signature="sssssu"); self.connection.send_message(m)
+        m = dbus.lowlevel.SignalMessage(PATH, IFACE, "MountOpAskPassword"); m.set_destination(who); m.append(NAME, op, *rest, signature="sssssu"); self.connection.send_message(m)
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus(); name = dbus.service.BusName(NAME, bus)

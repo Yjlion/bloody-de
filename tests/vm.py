@@ -3,20 +3,23 @@
 
 vm.py prepare IMAGE PACKAGES DIR   makes DIR/ready.qcow2 from a cloud image: a user "ana" with the
                                    password "secret", the packages, and our login screen switched on
-vm.py test DIR                     starts it, signs in with the keyboard and checks the desktop
+vm.py test DIR [PART...]           starts it, signs in with the keyboard and checks the desktop; the parts are
+                                   desktop, drives, servers, settings, packages, flatpak (all without one)
+                                   BLOODY_NEW="FILE..." puts newly built programs in first
 vm.py shell DIR [COMMAND]          starts it for looking around; prints how to connect
 Needs qemu, KVM and cloud-localds. DIR also gets the screenshots; /tmp is often too small. The machine and its key are for tests only."""
 import json, os, pathlib, shlex, socket, subprocess, sys, time
 
 KEYS = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash"}
+SHIFTED = {":": "semicolon", "|": "backslash", "@": "2", "_": "minus"}
 
 class Machine:
     def __init__(self, dir, disk, seed=None):
         self.dir, self.port = pathlib.Path(dir), 22022 + os.getpid() % 1000
-        self.qmp_path = self.dir / "qmp.sock"
+        self.qmp_path, self.sticks = self.dir / "qmp.sock", []
         self.qmp_path.unlink(missing_ok=True)
         args = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "2", "-m", "2048", "-display", "none", "-vga", "none", "-device", "virtio-vga,xres=1280,yres=800",
-                "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci", "-device", "virtio-rng-pci", "-audiodev", "none,id=a", "-device", "intel-hda", "-device", "hda-duplex,audiodev=a",
+                "-device", "qemu-xhci,id=usb", "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci", "-device", "virtio-rng-pci", "-audiodev", "none,id=a", "-device", "intel-hda", "-device", "hda-duplex,audiodev=a",
                 "-drive", f"file={disk},if=virtio,discard=unmap", "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{self.port}-:22",
                 "-qmp", f"unix:{self.qmp_path},server,nowait", "-qmp", f"unix:{self.dir}/second.sock,server,nowait", "-serial", f"file:{self.dir}/serial.txt"]
         if seed: args += ["-drive", f"file={seed},if=virtio,format=raw,readonly=on"]
@@ -66,7 +69,7 @@ class Machine:
         time.sleep(0.12)
 
     def type(self, text):
-        for c in text: self.press(*(["shift", c.lower()] if c.isupper() else [KEYS.get(c, c)]))
+        for c in text: self.press(*(["shift", SHIFTED.get(c, c.lower())] if c.isupper() or c in SHIFTED else [KEYS.get(c, c)]))
 
     def click(self, x, y, button="left"):
         # Tablet coordinates run from 0 to 32767 over the 1280x800 screen.
@@ -74,6 +77,24 @@ class Machine:
         for down in (True, False):
             time.sleep(0.05)
             self.ask("input-send-event", events=[{"type": "btn", "data": {"button": button, "down": down}}])
+
+    def plug(self, name, megabytes=64):
+        """Puts a USB stick in, which keeps what is on it until the machine is gone."""
+        file = self.dir / f"{name}.stick"
+        if name not in self.sticks:
+            file.unlink(missing_ok=True)
+            with open(file, "wb") as f: f.truncate(megabytes << 20)
+            self.sticks.append(name)
+        self.ask("blockdev-add", **{"driver": "raw", "node-name": name, "file": {"driver": "file", "filename": str(file.resolve())}})
+        self.ask("device_add", driver="usb-storage", id=f"dev-{name}", drive=name, bus="usb.0", serial=name, removable=True)
+        self.until(f"the stick {name}", f"ls /dev/disk/by-id/usb-*{name}*", 15)
+        return self.ssh(f"readlink -f /dev/disk/by-id/usb-*{name}*:0")
+
+    def unplug(self, name):
+        self.ask("device_del", id=f"dev-{name}")
+        self.until(f"the stick {name} to be gone", f"! ls /dev/disk/by-id/usb-*{name}*", 15)
+        time.sleep(0.5)
+        self.ask("blockdev-del", **{"node-name": name})
 
     def shot(self, name):
         self.ask("screendump", filename=str((self.dir / f"{name}.png").resolve()), format="png")
@@ -104,10 +125,10 @@ def prepare(image, packages, dir):
         archive = subprocess.run(["tar", "cf", "-", "-C", packages, "."], check=True, capture_output=True).stdout
         subprocess.run(["ssh", "-i", dir / "key", "-p", str(m.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "ana@127.0.0.1", "mkdir -p /tmp/p && tar xf - -C /tmp/p"], input=archive, check=True)
         if m.ssh("command -v apt-get || true"):
-            m.ssh("sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /tmp/p/*.deb foot python3-gi python3-dbus gir1.2-atspi-2.0 gir1.2-gtk-4.0 at-spi2-core pipewire-audio pkexec cups cups-client cups-pk-helper", timeout=1500)
+            m.ssh("sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /tmp/p/*.deb foot python3-gi python3-dbus gir1.2-atspi-2.0 gir1.2-gtk-4.0 at-spi2-core pipewire-audio pkexec cups cups-client cups-pk-helper gvfs gvfs-fuse gvfs-backends firewalld cryptsetup-bin dosfstools", timeout=1500)
             m.ssh("sudo apt-get clean")
         else:
-            m.ssh("sudo pacman -Syu --noconfirm --needed foot python-gobject python-dbus gtk4 at-spi2-core cups cups-pk-helper && sudo pacman -U --noconfirm /tmp/p/*.pkg.tar.zst && sudo pacman -Scc --noconfirm", timeout=1500)
+            m.ssh("sudo pacman -Syu --noconfirm --needed foot python-gobject python-dbus gtk4 at-spi2-core cups cups-pk-helper gvfs gvfs-smb firewalld cryptsetup dosfstools && sudo pacman -U --noconfirm /tmp/p/*.pkg.tar.zst && sudo pacman -Scc --noconfirm", timeout=1500)
         # A print queue that writes to a file, and things that should and should not start by themselves.
         m.ssh("echo 'FileDevice Yes' | sudo tee -a /etc/cups/cups-files.conf && sudo systemctl enable cups && sudo systemctl restart cups && sudo lpadmin -p Test -D 'Test printer' -E -v file:///var/spool/cups/tmp/printed -m raw && sudo lpadmin -d Test", timeout=60)
         entry = lambda name, more: m.ssh(f"mkdir -p ~/.config/autostart && printf '[Desktop Entry]\\nType=Application\\nName={name}\\nExec=sh -c \"echo {name} >> /tmp/started\"\\n{more}' > ~/.config/autostart/{name}.desktop")
@@ -163,10 +184,147 @@ def others(m):
     if "Test printer" not in see("bloody-settings"): raise RuntimeError("the printer is not in the settings")
     m.ssh("pkill -x bloody-settings"); print("settings ok")
 
-def test(dir):
+class Window:
+    """One of our programs in the machine, used as with a screen reader."""
+    def __init__(self, m, command):
+        self.m, self.name = m, command.split()[0]
+        m.ssh(IN_SESSION + f"systemd-run --user --quiet {command}")
+
+    def tree(self): return self.m.ssh(IN_SESSION + f"python3 /tmp/a11y.py {self.name}", check=False, timeout=60)
+
+    def sees(self, *words, seconds=20):
+        """Waits until all the words are shown."""
+        end = time.time() + seconds
+        while True:
+            tree = self.tree()
+            missing = [w for w in words if w not in tree]
+            if not missing: return tree
+            if time.time() > end:
+                print(tree)
+                raise RuntimeError(f"{self.name} does not show {missing}")
+            time.sleep(0.3)
+
+    def press(self, *names):
+        self.m.ssh(IN_SESSION + f"python3 /tmp/a11y.py {self.name} --press {' '.join(shlex.quote(n) for n in names)}", timeout=60)
+
+    def focus(self, name): self.m.ssh(IN_SESSION + f"python3 /tmp/a11y.py {self.name} --focus {shlex.quote(name)}", timeout=60)
+
+    def allow(self, what, command, seconds=60):
+        """Waits until a command in the machine succeeds, and gives the password whenever it is asked for."""
+        end, asked = time.time() + seconds, 0
+        while time.time() < end:
+            if self.m.ssh(f"({command}) >/dev/null 2>&1 && echo yes", check=False) == "yes": return asked
+            if "password text" in self.m.ssh(IN_SESSION + "pgrep -x bloody-polkit >/dev/null && timeout 4 python3 /tmp/a11y.py bloody-polkit", check=False):
+                time.sleep(0.5); self.m.shot("permission"); self.m.type("secret\n"); asked += 1; time.sleep(1.5)
+        print(self.tree())
+        raise RuntimeError(f"waited in vain: {what}")
+
+    def close(self):
+        self.m.ssh(f"pkill -x {self.name[:15]}", check=False)
+        self.m.until(f"{self.name} to end", f"! pgrep -x {self.name[:15]}", 10)
+
+def drives(m):
+    """USB sticks through udisks and GVfs: a plain one and one with a passphrase."""
+    disk = m.plug("plain"); m.ssh(f"sudo mkfs.vfat -n STICK {disk}"); m.unplug("plain")
+    disk = m.plug("locked"); m.ssh(f"printf geheim | sudo cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 {disk} - && printf geheim | sudo cryptsetup open {disk} t --key-file - && sudo mkfs.ext4 -q -L TRESOR -E root_owner=1000:1000 /dev/mapper/t && sudo cryptsetup close t"); m.unplug("locked")
+    m.ssh("mkdir -p ~/Documents && echo 'a page of text' > ~/Documents/page.txt")
+    w = Window(m, "bloody-files /home/ana/Documents"); w.sees("page.txt")
+    m.type("page"); time.sleep(0.3); m.press("ctrl", "c"); w.sees("1 item copied")
+    m.plug("plain"); w.sees("'STICK'"); w.press("STICK")
+    m.until("the stick to open", "ls -d /media/ana/STICK /run/media/ana/STICK 2>/dev/null | grep -q .", 20)
+    w.sees("0 items"); m.press("ctrl", "v"); w.sees("page.txt, "); m.shot("g-stick")
+    m.until("the copy", "cmp ~/Documents/page.txt /media/ana/STICK/page.txt || cmp ~/Documents/page.txt /run/media/ana/STICK/page.txt", 10)
+    w.press("Eject STICK"); w.sees("STICK can be unplugged now")
+    if m.ssh("mount | grep STICK || true"): raise RuntimeError("the stick is still in use")
+    m.unplug("plain"); m.plug("plain"); w.sees("'STICK'"); w.press("STICK"); w.sees("page.txt, "); w.press("Eject STICK"); w.sees("unplugged now"); print("USB stick ok, and the copy was still there after unplugging")
+    m.plug("locked"); tree = w.sees("ncrypted")
+    name = next(l.split("'")[1] for l in tree.splitlines() if "ncrypted" in l and "button" in l and "Eject" not in l)
+    w.press(name); w.sees("password text"); time.sleep(0.5); m.type("falsch\n"); time.sleep(4); m.shot("h-wrong-passphrase")
+    if "password text" not in w.tree(): w.press(name); w.sees("password text")
+    time.sleep(0.5); m.type("geheim\n"); w.sees("lost+found", seconds=30); m.shot("i-locked-stick")
+    w.press("Eject TRESOR"); w.sees("TRESOR can be unplugged now"); m.until("the stick to be locked again", "! ls /dev/mapper/luks-*", 10); m.unplug("locked")
+    w.close(); print("stick with a passphrase ok")
+
+def servers(m):
+    """A folder of another computer: this one, through its SSH server."""
+    m.ssh("echo 'PasswordAuthentication yes' | sudo tee /etc/ssh/sshd_config.d/00-test.conf && (sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd); mkdir -p ~/far && echo eins > ~/far/one.txt; mkdir -p ~/near; echo zwei > ~/near/two.txt")
+    w = Window(m, "bloody-files /home/ana/near"); w.sees("two.txt"); m.type("two"); time.sleep(0.3); m.press("ctrl", "c"); w.sees("1 item copied")
+    w.press("Connect to a server"); w.sees("entry 'Address'")
+    address = m.ssh("hostname -I").split()[0]  # GVfs trusts "localhost" without a question
+    m.type(f"sftp://ana@{address}/home/ana/far\n")
+    w.sees("Log In Anyway"); m.shot("j-host-key"); w.press("Log In Anyway"); w.sees("password text"); time.sleep(0.5); m.type("secret\n")
+    w.sees("one.txt, 5 bytes"); m.press("ctrl", "v"); m.until("the copy on the server", "cmp ~/near/two.txt ~/far/two.txt", 15); w.sees("two.txt, "); m.shot("k-server")
+    w.press(f"Eject ana on {address}"); w.sees("is disconnected"); w.close(); print("server ok")
+
+def settings(m):
+    """Services, logs and the firewall, with the real services and the real permission prompt."""
+    w = Window(m, "bloody-settings services"); w.sees("cups.service, Running"); w.press("cups.service, Running", "Stop")
+    if not w.allow("cups to stop", "! systemctl is-active cups.service"): raise RuntimeError("a system service was stopped without a password")
+    w.sees("button 'Start'"); m.shot("l-service"); w.press("Start"); w.allow("cups to start", "systemctl is-active cups.service"); w.press("Close"); print("services ok")
+    m.ssh("sudo logger -p user.err -t vmtest 'the marked entry'")
+    w.press("Logs"); w.sees("entr"); w.press("System log")
+    may = m.ssh("cat /var/log/journal/*/system.journal /run/log/journal/*/system.journal 2>/dev/null | head -c1 | wc -c") == "1"
+    asked = w.allow("the system's log", IN_SESSION + "python3 /tmp/a11y.py bloody-settings | grep 'systemd-logind: '")
+    # Our own visits fill the log, so only its errors.
+    w.press("Everything", "Only errors"); w.allow("the filtered log", IN_SESSION + "python3 /tmp/a11y.py bloody-settings | grep 'vmtest: the marked entry'")
+    if not asked and not may: raise RuntimeError("the system's log was shown without a password")
+    m.shot("m-log"); print("logs ok,", "with" if asked else "without", "a password")
+    m.ssh("sudo systemctl start firewalld"); w.press("Firewall"); w.allow("the firewall page", IN_SESSION + "python3 /tmp/a11y.py bloody-settings | grep 'Remove: ssh'")
+    w.press("Let in a service"); m.type("kdeconnect\n")
+    w.allow("the service in the firewall", "sudo firewall-cmd --list-services | grep -w kdeconnect && sudo firewall-cmd --permanent --list-services | grep -w kdeconnect")
+    w.focus("Port"); m.type("5353"); w.press("UDP", "Open")
+    w.allow("the port in the firewall", "sudo firewall-cmd --list-ports | grep 5353/udp && sudo firewall-cmd --permanent --list-ports | grep 5353/udp"); w.sees("Remove: 5353 UDP"); m.shot("n-firewall")
+    m.ssh("sudo firewall-cmd --reload"); m.ssh("sudo firewall-cmd --list-ports | grep 5353/udp"); m.ssh("sudo systemctl stop firewalld")
+    w.close(); print("firewall ok, also after a restart of it")
+
+def packages(m):
+    """A small package from the distribution, there and back."""
+    # PackageKit asks NetworkManager whether there is a network, which in cloud images something else looks after.
+    m.ssh("i=$(ip -o route get 10.0.2.2 | sed 's/.* dev \\([^ ]*\\).*/\\1/'); sudo nmcli device set $i managed yes; sudo nmcli device connect $i", check=False, timeout=60)
+    m.until("NetworkManager to be connected", "nmcli -t -f STATE general | grep -x connected", 40)
+    w = Window(m, "bloody-packages cowsay"); w.sees("'cowsay'", seconds=90); w.press("cowsay"); w.sees("button 'Install'"); w.press("Install")
+    time.sleep(1); m.until("the plan", IN_SESSION + "python3 /tmp/a11y.py bloody-packages | grep \"button 'Cancel'\"", 60); m.shot("o-plan")
+    if m.ssh("command -v cowsay || ls /usr/games/cowsay 2>/dev/null || true"): raise RuntimeError("it was installed before the answer")
+    w.press("Install"); w.allow("cowsay to be installed", "command -v cowsay || test -x /usr/games/cowsay", 120); w.sees("cowsay, Installed", seconds=60); m.shot("p-installed")
+    w.press("cowsay, Installed", "Remove"); m.until("the plan", IN_SESSION + "python3 /tmp/a11y.py bloody-packages | grep \"button 'Cancel'\"", 60)
+    w.press("Remove"); w.allow("cowsay to be removed", "! command -v cowsay && ! test -e /usr/games/cowsay", 120); w.sees("Finished", seconds=30); w.close(); print("packages ok")
+
+FLATPAK = r"""set -e; rm -rf ~/fp; mkdir ~/fp; cd ~/fp
+mkdir -p rt/files/bin rt/usr/bin app/files/bin app/export/share/applications; cp /bin/sh rt/files/bin/
+printf '[Runtime]\nname=org.bloody.Runtime\nruntime=org.bloody.Runtime/x86_64/1\nsdk=org.bloody.Runtime/x86_64/1\n' > rt/metadata; flatpak build-export -r repo rt 1
+printf '#!/bin/sh\necho hello\n' > app/files/bin/hello; chmod +x app/files/bin/hello
+printf '[Application]\nname=org.bloody.Hello\nruntime=org.bloody.Runtime/x86_64/1\nsdk=org.bloody.Runtime/x86_64/1\ncommand=hello\n[Context]\nfilesystems=home;\n' > app/metadata
+printf '[Desktop Entry]\nType=Application\nName=Hello\nExec=hello\n' > app/export/share/applications/org.bloody.Hello.desktop
+flatpak build-export repo app stable
+mkdir -p app/files/share/app-info/xmls; printf '<?xml version="1.0"?><components version="0.8"><component type="desktop-application"><id>org.bloody.Hello</id><name>Hello</name><summary>Says hello</summary><bundle type="flatpak" runtime="org.bloody.Runtime/x86_64/1">app/org.bloody.Hello/x86_64/stable</bundle></component></components>' > app/files/share/app-info/xmls/org.bloody.Hello.xml; gzip -kf app/files/share/app-info/xmls/org.bloody.Hello.xml
+flatpak build-export repo app stable; flatpak build-update-repo repo
+"""
+
+def flatpak(m):
+    """A tiny program from a source made here, for me and for everybody."""
+    m.ssh(FLATPAK)
+    m.ssh(IN_SESSION + "flatpak remote-add --user --no-gpg-verify local ~/fp/repo; sudo flatpak remote-add --system --no-gpg-verify local ~/fp/repo; flatpak update --user --appstream; sudo flatpak update --system --appstream", check=False)
+    for where, there in (("Only for me", "~/.local/share/flatpak"), ("For everybody", "/var/lib/flatpak")):
+        w = Window(m, "bloody-flatpak hello"); w.sees(where)
+        if where != "Only for me": w.press(where, "Search"); w.focus("Search"); m.type("hello\n")
+        w.sees("'Hello'", seconds=30); w.press("Hello"); w.sees("your files", "button 'Install'"); w.press("Install"); w.sees("org.bloody.Runtime"); m.shot("q-flatpak"); w.press("Install")
+        asked = w.allow(f"the program in {there}", f"test -e {there}/exports/share/applications/org.bloody.Hello.desktop"); w.sees("Hello, Installed", seconds=30)
+        # The menu knows it at once.
+        m.press("meta_l"); time.sleep(1.5); m.type("hello"); time.sleep(1); m.shot("r-menu")
+        if "Hello" not in m.ssh(IN_SESSION + "python3 /tmp/a11y.py bloody-panel", check=False): raise RuntimeError(f"the menu does not show the program installed in {there}")
+        m.press("esc"); m.press("esc")
+        w.press("Hello, Installed", "Remove"); w.sees("button 'Cancel'"); w.press("Remove"); w.allow("the program to go", f"! test -e {there}/exports/share/applications/org.bloody.Hello.desktop"); w.close()
+        print("flatpak ok:", where, "with" if asked else "without", "a password")
+
+PARTS = {"drives": drives, "servers": servers, "settings": settings, "packages": packages, "flatpak": flatpak}
+
+def test(dir, *parts):
     m = Machine(dir, overlay(dir))
     try:
         m.wait_ssh()
+        for new in os.environ.get("BLOODY_NEW", "").split():
+            name = pathlib.Path(new).name
+            subprocess.run(m.ssh_args() + ["ana@127.0.0.1", f"sudo sh -c 'cat > /usr/bin/{name}.new && chmod 755 /usr/bin/{name}.new && mv /usr/bin/{name}.new /usr/bin/{name}'"], input=pathlib.Path(new).read_bytes(), check=True)
         m.until("the login screen", "pgrep -x bloody-greeter && sudo journalctl -t bloody-greeter")
         time.sleep(4)
         m.shot("1-login")
@@ -183,6 +341,10 @@ def test(dir):
         started = m.ssh("cat /tmp/started")
         if started != "once": raise RuntimeError(f"started by themselves: {started}")
         print("autostart ok")
+        subprocess.run(m.ssh_args() + ["ana@127.0.0.1", "cat > /tmp/a11y.py"], input=(pathlib.Path(__file__).parent / "a11y.py").read_bytes(), check=True)
+        for name, part in PARTS.items():
+            if not parts or name in parts: part(m)
+        if parts and "desktop" not in parts: return print("ok: vm", *parts)
         others(m)
         # The permission prompt: pkexec asks for this user's password.
         m.ssh(IN_SESSION + "rm -f /tmp/asked; systemd-run --user --quiet sh -c 'pkexec id -u > /tmp/asked 2>&1'")
@@ -211,9 +373,12 @@ def test(dir):
         # A press of Super alone opens the menu; searching starts a terminal.
         m.press("meta_l")
         time.sleep(1.5)
-        m.type("foot\n")
-        m.until("the terminal", "pgrep -x foot", 10)
-        time.sleep(1)
+        m.type("terminal\n")
+        m.until("the terminal", "pgrep -x bloody-terminal", 10)
+        time.sleep(2)
+        m.type("id -un | tee /tmp/typed\n")
+        m.until("a command in the terminal", "grep -qx ana /tmp/typed", 10)
+        time.sleep(0.5)
         m.shot("7-terminal")
         m.ssh(IN_SESSION + "bloody-session logout")
         m.until("the login screen again", "pgrep -x bloody-greeter && ! pgrep -x bloody-panel", 20)

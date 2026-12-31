@@ -5,6 +5,7 @@ a11y.py APP            prints the tree; fails on controls without a name
 a11y.py APP --read NAME        prints the text in the field NAME
 a11y.py APP --text NAME VALUE  waits until the field NAME holds VALUE
 a11y.py APP --where DX DY NAME...  prints the middle of controls
+a11y.py APP --focus NAME       moves the keyboard to a field
 a11y.py APP --exercise additionally drives tests/smoke's controls window
 """
 import sys, time
@@ -73,6 +74,9 @@ def main():
             e = by_name(app, name).get_extents(Atspi.CoordType.WINDOW)
             print(f"{dx + e.x + e.width // 2},{dy + e.y + e.height // 2}")
         return
+    if "--focus" in sys.argv:
+        by_name(app, sys.argv[sys.argv.index("--focus") + 1]).get_component_iface().grab_focus()
+        return pump(0.4)
     if "--press" in sys.argv:
         # Does what a screen reader does to press a control.
         for name in sys.argv[sys.argv.index("--press") + 1:]:

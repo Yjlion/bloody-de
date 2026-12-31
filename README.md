@@ -50,9 +50,9 @@ Arch Linux does not start services by itself. The network and printer pages need
 
 **Programs**
 - Files: no drag and drop, and no copying of files to or from other file managers through the clipboard.
-- Drives and servers need GVfs. SFTP is tested; phones, cameras, Windows shares, WebDAV, FTP and NFS are not. An address of a Windows share must name the shared folder. The file dialogs of other programs wait if a server stops answering; Files does not.
+- Drives and servers need GVfs. SFTP and USB sticks, also encrypted ones, are tested; phones, cameras, Windows shares, WebDAV, FTP and NFS are not. An address of a Windows share must name the shared folder. The file dialogs of other programs wait if a server stops answering; Files does not.
 - Terminal: right-to-left letters are joined, but lines stay left-to-right. Bold text is drawn by hand. Programs in it cannot use the clipboard.
-- Packages: the search looks at names only, because searching descriptions takes PackageKit minutes on Debian. Updates are installed all together.
+- Packages: the search looks at names only, because searching descriptions takes PackageKit minutes on Debian. Updates are installed all together. PackageKit believes the computer is offline if something other than NetworkManager looks after the network, such as `ifupdown` or systemd-networkd; installing then fails with a message that says so.
 - Flatpak programs: permissions are shown, not changed. Programs come from sources only, not from single files.
 - Firewall: rich rules, forwarding and new zones need `firewall-config`. The page shows if firewalld is installed.
 - Logs only shows entries; how long the journal keeps them is set in `journald.conf`.
