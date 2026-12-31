@@ -129,7 +129,9 @@ C
 # The terminal's text, which is long and changes, holds something.
 says() { python3 tests/a11y.py bloody-terminal --read "${2:-Text of Terminal}" | grep -F -- "$1" > /dev/null || fail "the terminal does not show $1"; }
 terminal() {
-    export SHELL=/bin/bash LC_ALL=C.UTF-8; printf "PS1='\$ '\nHISTFILE=\n" > "$HOME/.bashrc"; mkdir -p "$HOME/deep/er"
+    export SHELL=/bin/bash LC_ALL=C.UTF-8
+    # Arch's bash names the window after the folder.
+    printf "PS1='\$ '\nHISTFILE=\nunset PROMPT_COMMAND\n" > "$HOME/.bashrc"; mkdir -p "$HOME/deep/er"
     cat > "$HOME/show.sh" <<'SH'
 printf '\033[1mbold\033[0m \033[4munder\033[0m \033[7minverse\033[0m \033[9mgone\033[0m \033[2mdim\033[0m\n'
 for i in 0 1 2 3 4 5 6 7; do printf "\033[3${i}mink$i \033[9${i}mINK$i \033[0;4${i}m  \033[0m "; done; echo
