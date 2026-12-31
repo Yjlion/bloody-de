@@ -1,0 +1,92 @@
+/// What can be installed, and what happens to it.
+namespace software
+
+/// A package or a Flatpak. `id` is how its manager calls it.
+@derive(Eq, Show)
+pub struct Item {
+    pub id: str
+    pub name: str
+    pub about: str = ""
+    pub version: str = ""
+    /// The source it comes from.
+    pub from: str = ""
+    pub have: bool = false
+    /// Not a program itself, but needed by some.
+    pub part: bool = false
+    /// An update that closes a security hole.
+    pub urgent: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Detail {
+    pub text: str = ""
+    pub licence: str = ""
+    pub url: str = ""
+    pub bytes: u64 = 0
+    /// The size where it only comes as text.
+    pub size: str = ""
+    /// The last parts of the messages `soft.right_…` about what it may do, with the folders for `files`.
+    pub rights: Vec<str> = []
+    pub folders: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Does { Add, Update, Remove, Back }
+
+@derive(Eq, Show)
+pub struct Change { pub does: Does, pub name: str, pub version: str = "" }
+
+@derive(Eq, Show)
+pub struct Source { pub id: str, pub name: str, pub place: str = "", pub on: bool = true }
+
+@derive(Eq, Show)
+pub enum List { Find(str), Have, Updates, Sources }
+
+@derive(Eq, Show)
+pub enum Deed { Add(Item), Drop { item: Item, data: bool }, Update, Tidy }
+
+@derive(Eq, Show)
+pub enum Question { Key { source: str, url: str, who: str, id: str }, Licence { name: str, text: str } }
+
+@derive(Eq, Show)
+pub enum News {
+    Items(Vec<Item>)
+    Sources(Vec<Source>)
+    About(Detail)
+    Planned(Vec<Change>)
+    /// It goes on after `answer`.
+    Asked(Question)
+    Done
+    /// Stopped on demand.
+    Stopped
+    Failed(str)
+    /// Nobody gave the password.
+    Refused
+    /// Something has no valid signature.
+    Unsigned
+    /// The manager itself is not installed.
+    Missing
+}
+
+/// Packages without which the desktop, the login or the whole system does not work.
+const VITAL: [str; 24] = ["labwc", "greetd", "polkit", "polkitd", "systemd", "dbus", "dbus-user-session", "network-manager", "networkmanager", "pipewire", "wireplumber", "packagekit", "apt", "dpkg", "pacman", "glibc", "libc6", "bash", "sudo", "linux", "linux-image-amd64", "xdg-desktop-portal", "mesa", "libpam-systemd"]
+
+pub fn is_vital(name: str) -> bool { for v in VITAL { if v == name { return true } }; name.starts_with("bloody-de") }
+
+/// The names in a plan that take away something vital.
+pub fn losses(changes: [Change]) -> Vec<str> { let out: Vec<str> = []; for c in changes { if c.does == Does.Remove && is_vital(c.name) { out.push(c.name.clone()) } }; out }
+
+/// Puts what was looked for first, then what starts with it.
+pub fn by_fit(mut all: Vec<Item>, find: str) {
+    let want = find.trim().lower()
+    all.sort_by(|a: Item, b: Item| -> std.Ordering { "${rank(a, want)}${a.name.lower()}".cmp("${rank(b, want)}${b.name.lower()}") })
+}
+
+fn rank(i: Item, want: str) -> u64 { let n = i.name.lower(); if n == want { 0 } else if n.starts_with(want) { 1 } else { 2 } }
+
+test "order and losses" {
+    let all: Vec<Item> = [Item { id: "1", name: "xcowsay" }, Item { id: "2", name: "cowsay-off" }, Item { id: "3", name: "Cowsay" }]
+    by_fit(mut all, " cowsay")
+    assert all[0].id == "3" && all[1].id == "2" && all[2].id == "1"
+    assert losses([Change { does: .Remove, name: "labwc" }, Change { does: .Update, name: "bash" }, Change { does: .Remove, name: "bloody-de-panel" }, Change { does: .Remove, name: "cowsay" }]).len() == 2
+}

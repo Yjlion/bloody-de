@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Flatpak programs
+Name[es]=Programas Flatpak
+Name[fr]=Programmes Flatpak
+Name[de]=Flatpak-Programme
+Name[pt_BR]=Programas Flatpak
+Name[ru]=Программы Flatpak
+Name[ar]=برامج Flatpak
+Name[he]=תוכניות Flatpak
+Name[zh_CN]=Flatpak 程序
+Name[ja]=Flatpak プログラム
+Exec=bloody-flatpak
+Icon=bloody-flatpak
+Categories=System;PackageManager;
+Keywords=software;install;update;flathub;apps;

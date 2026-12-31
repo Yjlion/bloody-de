@@ -1,6 +1,6 @@
 # bloody-de
 
-A Linux desktop for Wayland written in the [Blood](https://blood-lang.org) programming language: login and lock screen, panel, desktop, on-screen keyboard, settings, file manager, text editor, calculator and image viewer. It runs on the [labwc](https://labwc.github.io) compositor and speaks ten languages: English, Spanish, French, German, Brazilian Portuguese, Russian, Arabic, Hebrew, Simplified Chinese and Japanese.
+A Linux desktop for Wayland written in the [Blood](https://blood-lang.org) programming language: login and lock screen, panel, desktop, on-screen keyboard, settings, file manager, terminal, text editor, calculator, image viewer, and managers for packages and Flatpak programs. It runs on the [labwc](https://labwc.github.io) compositor and speaks ten languages: English, Spanish, French, German, Brazilian Portuguese, Russian, Arabic, Hebrew, Simplified Chinese and Japanese.
 
 ![Files and the text editor in dark mode](site/shots/work-en.png)
 
@@ -11,6 +11,8 @@ A Linux desktop for Wayland written in the [Blood](https://blood-lang.org) progr
 There are signed package repositories for Debian 13 and Arch Linux (x86_64). The steps are on **[yjlion.github.io/bloody-de](https://yjlion.github.io/bloody-de/#install)**, in all ten languages. Your current desktop stays installed; choose “Bloody” on your login screen.
 
 The login screen is a separate package, `bloody-de-greeter`. It only takes over after `sudo bloody-greeter-setup`, and `sudo bloody-greeter-setup --undo` brings the old one back.
+
+The managers for packages and Flatpak programs, `bloody-de-packages` and `bloody-de-flatpak`, are recommended on Debian and optional on Arch Linux.
 
 Arch Linux does not start services by itself. The network and printer pages need `sudo systemctl enable --now NetworkManager cups`; first turn off any other network service you use.
 
@@ -49,6 +51,11 @@ Arch Linux does not start services by itself. The network and printer pages need
 **Programs**
 - Files: no drag and drop, and no copying of files to or from other file managers through the clipboard.
 - Drives and servers need GVfs. SFTP is tested; phones, cameras, Windows shares, WebDAV, FTP and NFS are not. An address of a Windows share must name the shared folder. The file dialogs of other programs wait if a server stops answering; Files does not.
+- Terminal: right-to-left letters are joined, but lines stay left-to-right. Bold text is drawn by hand. Programs in it cannot use the clipboard.
+- Packages: the search looks at names only, because searching descriptions takes PackageKit minutes on Debian. Updates are installed all together.
+- Flatpak programs: permissions are shown, not changed. Programs come from sources only, not from single files.
+- Firewall: rich rules, forwarding and new zones need `firewall-config`. The page shows if firewalld is installed.
+- Logs only shows entries; how long the journal keeps them is set in `journald.conf`.
 - Editor: a row that mixes text directions is drawn in one colour. Printing leaves the page layout to CUPS.
 - Image viewer: pictures above 4096 pixels a side are scaled down; no animation, AVIF or HEIC; SVG without filters or radial gradients.
 - File dialogs opened by other programs are not attached to those programs' windows.
@@ -69,7 +76,7 @@ packaging/build.sh debian # packages in out/debian/packages
 | Folder | Contents |
 |---|---|
 | `apps/` | the programs |
-| `lib/` | shared parts: translations, look, XDG standards, D-Bus, login, keyboard, system services |
+| `lib/` | shared parts: translations, look, XDG standards, D-Bus, login, keyboard, system services, the terminal, software |
 | `locale/` | one message file per language; `tests/catalogs.py` checks them |
 | `session/` | desktop entries, icons, wallpapers, login, portal and log reading files |
 | `third_party/ui` | Blood's `ui` package with our changes; the same changes as a patch are in `third_party/patches` |

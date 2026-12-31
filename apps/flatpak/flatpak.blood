@@ -1,0 +1,8 @@
+/// `bloody-flatpak [NAME]`: the window of `software`, which looks for the name at once.
+namespace flatpak
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { software.run(true, args.get(0) ?? "") }
+    0
+}

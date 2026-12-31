@@ -6,8 +6,8 @@
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
 needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-portal"]
-debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups"]
-arch_opt = ["orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
+debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "bloody-de-packages", "bloody-de-flatpak"]
+arch_opt = ["bloody-de-packages: package manager", "bloody-de-flatpak: Flatpak programs", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
 debian_suggest = ["bloody-de-greeter", "bluez"]
 
 [bloody-de-wgpu]
@@ -106,6 +106,20 @@ arch = ["networkmanager", "wlr-randr", "pipewire", "wireplumber", "xkeyboard-con
 debian_opt = ["cups", "cups-client", "cups-pk-helper", "network-manager-gnome"]
 arch_opt = ["cups: printing", "cups-pk-helper: adding and changing printers", "bluez: Bluetooth", "nm-connection-editor: VPN and company networks", "firewalld: firewall"]
 debian_suggest = ["bluez", "firewalld"]
+
+[bloody-de-packages]
+about = "Package manager for bloody-de, through PackageKit"
+files = ["usr/bin/bloody-packages", "usr/share/applications/bloody-packages.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-packages.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["packagekit"]
+arch = ["packagekit"]
+
+[bloody-de-flatpak]
+about = "Manager of Flatpak programs for bloody-de"
+files = ["usr/bin/bloody-flatpak", "usr/share/applications/bloody-flatpak.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-flatpak.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["flatpak"]
+arch = ["flatpak"]
 
 [bloody-de-portal]
 about = "File dialogs and colours of bloody-de for other programs (XDG Desktop Portal)"

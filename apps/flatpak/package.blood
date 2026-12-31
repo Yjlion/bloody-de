@@ -1,0 +1,9 @@
+/// `bloody-flatpak`: finds, installs, updates and removes Flatpak programs. All of it is in `lib/software`.
+Package {
+    name: "flatpak"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "software", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

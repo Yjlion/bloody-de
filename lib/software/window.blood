@@ -1,0 +1,488 @@
+/// The window: what there is, what is installed, updates and sources. Nothing changes before its consequences
+/// were shown.
+namespace software
+
+@derive(Copy, Eq)
+enum Tab { Find, Have, Updates, Sources }
+
+const TABS: [(Tab, str); 4] = [(Tab.Find, "soft.find"), (Tab.Have, "soft.have"), (Tab.Updates, "soft.updates"), (Tab.Sources, "soft.sources")]
+
+enum Ask {
+    None
+    About(Item)
+    /// The consequences are known once `State.plan` is there.
+    Plan(Deed)
+    Ask(Question)
+    Leave
+}
+
+enum Msg {
+    Window(ui.WindowInfo)
+    Settings
+    News
+    Tab(Tab)
+    Everybody(bool)
+    Text(str)
+    Go
+    Rows(kit.RowsAct)
+    Wish(Deed)
+    Data
+    Yes
+    Shut
+    Look
+    Start
+    Switch(u64)
+    Hub
+    Stop
+    Quit
+    Leave
+}
+
+struct State {
+    ctx: shell.Context
+    /// Flatpak instead of the distribution's packages.
+    flat: bool
+    pk: PackageKit
+    fp: Flatpak
+    w: f32 = 860.0
+    h: f32 = 600.0
+    tab: Tab = .Find
+    text: str = ""
+    items: Vec<Item> = []
+    shown: Vec<u64> = []
+    sources: Vec<Source> = []
+    rows: kit.Rows
+    loading: bool = false
+    /// Something was looked for or listed, so that an empty list means something.
+    listed: bool = false
+    missing: bool = false
+    ask: Ask = .None
+    detail: Option<Detail> = .None
+    plan: Option<Vec<Change>> = .None
+    data: bool = false
+    /// What is being done.
+    work: Option<Deed> = .None
+    note: str = ""
+    begun: bool = false
+}
+
+fn tab_key(tab: Tab) -> str { for (t, key) in TABS { if t == tab { return key.clone() } }; "" }
+
+fn at() -> ui.Id { ui.Id.root().child("root").child("all") }
+fn button_id(key: str) -> ui.Id { at().child("ask").child("center").child("middle").child("panel").child("buttons").child(key) }
+fn field_id() -> ui.Id { at().child("main").child("bar").child("find") }
+fn list_id() -> ui.Id { at().child("main").child("list") }
+
+fn State.t(s: State, key: str) -> str { s.ctx.t(key) }
+fn State.fd(s: State) -> i32 { if s.flat { s.fp.fd() } else { s.pk.fd() } }
+fn State.say(mut s: State, text: str) { s.note = text.clone() }
+
+fn State.failed(mut s: State, why: str) { s.note = if why == "" { s.t("settings.failed") } else { s.ctx.tr.f("settings.failed_why", [("why", why.clone())]) } }
+
+/// Reads the list of this page again.
+fn State.load(mut s: State) needs { ipc.Sock, std.sys.Env } {
+    let what: List = match s.tab { .Find => .Find(s.text.clone()), .Have => .Have, .Updates => .Updates, .Sources => .Sources }
+    if s.tab is .Find && s.text.trim() == "" { s.items.clear(); s.listed = false; s.filter(); return }
+    s.loading = if s.flat { s.fp.show(what) } else { s.pk.show(what) }
+    if !s.loading { s.missing = true }
+}
+
+/// The search finds elsewhere, the other pages look through what they have.
+fn State.filter(mut s: State) {
+    let want = if s.tab is .Find { "" } else { s.text.trim().lower() }
+    s.shown.clear()
+    for i in 0..s.items.len() { let x = s.items[i]; if want == "" || x.name.lower().contains(want) || x.about.lower().contains(want) || x.id.lower().contains(want) { s.shown.push(i) } }
+    s.fit()
+}
+
+/// Whether there is a line with buttons under the bar.
+fn State.has_line(s: State) -> bool { s.tab is .Updates || s.shown.len() > 0 }
+
+fn State.fit(mut s: State) {
+    let h = s.h - 60.0 - (if s.has_line() { 40.0 } else { 0.0 }) - (if s.strip() { 44.0 } else { 0.0 })
+    let n = s.shown.len()
+    s.rows.fit(n, h)
+}
+
+fn State.strip(s: State) -> bool { s.work is .Some(_) || s.note != "" }
+
+fn State.enter(mut s: State, tab: Tab) needs { ipc.Sock, std.sys.Env } {
+    s.tab = tab
+    s.items.clear()
+    s.sources.clear()
+    s.rows.to_top()
+    s.listed = false
+    s.text = ""
+    s.filter()
+    s.load()
+}
+
+fn State.wish(mut s: State, d: Deed, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env } {
+    if s.work is .Some(_) { return }
+    s.plan = .None
+    s.data = false
+    s.note = ""
+    s.ask = .Plan(d.clone())
+    let _ = if s.flat { s.fp.plan(d) } else { s.pk.plan(d) }
+    cmds.focus(button_id("no"))
+}
+
+fn State.shut(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env } {
+    let planning = s.ask is .Plan(_) && s.plan is .None
+    s.ask = .None
+    // The list was given up for the dialog's questions.
+    if s.loading || planning { s.load() }
+    if s.shown.len() > 0 { cmds.focus(s.rows.id_of(list_id())) }
+}
+
+fn State.act(mut s: State, d: Deed) needs { ipc.Sock, std.sys.Env } {
+    s.work = .Some(d.clone())
+    s.note = ""
+    let _ = if s.flat { s.fp.commit(d) } else { s.pk.commit(d) }
+}
+
+fn State.news(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env } {
+    for n in if s.flat { s.fp.news() } else { s.pk.news() } {
+        match n.clone() {
+            .Items(all) => { s.items = all; s.loading = false; s.listed = true; s.filter() }
+            .Sources(all) => { s.sources = all; s.loading = false; s.listed = true }
+            .About(d) => s.detail = .Some(d)
+            .Planned(all) => if s.ask is .Plan(_) { if all.len() == 0 { s.say(s.t("soft.nothing_to_do")); s.shut(mut cmds) } else { s.plan = .Some(all) } }
+            .Asked(q) => { s.ask = .Ask(q); cmds.focus(button_id("no")) }
+            .Done => { s.work = .None; s.say(s.t(if s.pk.restart { "soft.restart" } else { "soft.done" })); s.load() }
+            .Stopped => if s.work is .Some(_) { s.work = .None; s.say(s.t("soft.stopped")); s.load() }
+            .Refused => { s.over(); s.say(s.t("settings.refused")) }
+            .Unsigned => { s.over(); s.say(s.t("soft.unsigned")) }
+            .Failed(why) => { s.over(); s.failed(why) }
+            .Missing => { s.over(); s.missing = true }
+        }
+    }
+}
+
+/// Nothing goes on after something went wrong.
+fn State.over(mut s: State) { s.work = .None; s.loading = false; if s.ask is .Plan(_) { s.ask = .None } }
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match m {
+        .Window(info) => { s.w = info.w; s.h = info.h; if !std.mem.replace(mut s.begun, true) { cmds.focus(field_id()) } }
+        .Settings => { let _ = s.ctx.refresh() }
+        .News => s.news(mut cmds)
+        .Tab(t) => if t != s.tab { s.note = ""; s.enter(t); if t is .Find { cmds.focus(field_id()) } }
+        .Everybody(on) => if s.work is .None && on != s.fp.system { s.fp.of(on); s.note = ""; let (text, tab) = (s.text.clone(), s.tab); s.enter(tab); if text != "" { s.text = text; if s.tab is .Find { s.load() } } }
+        .Text(t) => { s.text = t; if !(s.tab is .Find) { s.rows.to_top(); s.filter() } }
+        .Go => { s.note = ""; if s.tab is .Find { s.rows.to_top(); s.load() } }
+        .Rows(a) => match s.rows.act(move a) {
+            .Chose(i) => if i < s.shown.len() {
+                let x = s.items[s.shown[i]].clone()
+                s.detail = .None
+                let _ = if s.flat { s.fp.about(x) } else { s.pk.about(x.id) }
+                s.ask = .About(x)
+                cmds.focus(button_id("no"))
+            }
+            .Moved => cmds.focus(s.rows.id_of(list_id()))
+            .Nothing => {}
+        }
+        .Wish(d) => s.wish(d, mut cmds)
+        .Data => s.data = !s.data
+        .Yes => {
+            if s.ask is .Plan(d) && s.plan is .Some(_) {
+                let deed: Deed = match d { .Drop { item, .. } => .Drop { item: item.clone(), data: s.data }, _ => d.clone() }
+                s.ask = .None
+                s.act(deed)
+                if s.shown.len() > 0 { cmds.focus(s.rows.id_of(list_id())) }
+            } else if s.ask is .Ask(q) && s.work is .Some(d) {
+                let (question, deed) = (q.clone(), d.clone())
+                s.ask = .None
+                let _ = s.pk.answer(deed, question)
+            }
+        }
+        .Shut => { if s.ask is .Ask(_) { s.work = .None; s.say(s.t("soft.stopped")) }; s.shut(mut cmds) }
+        .Look => { s.note = ""; s.loading = if s.flat { s.fp.show(.Updates) } else { s.pk.look() }; if !s.loading { s.missing = true } }
+        .Start => if s.ask is .About(i) { let id = i.id.split("/")[0].clone(); let _ = shell.start(["flatpak", "run", id]); s.shut(mut cmds) }
+        .Switch(i) => if i < s.sources.len() { let (id, on) = (s.sources[i].id.clone(), !s.sources[i].on); s.note = ""; let _ = if s.flat { s.fp.switch(id, on) } else { s.pk.switch(id, on) } }
+        .Hub => { s.note = ""; let _ = s.fp.add_flathub() }
+        .Stop => if s.flat { let idle = s.fp.cancel(); s.work = .None; s.say(s.t("soft.stopped")); if idle { s.load() } } else { s.pk.cancel() }
+        .Quit => if s.work is .Some(_) { s.ask = .Leave; cmds.focus(button_id("no")) } else { cmds.quit() }
+        .Leave => cmds.quit()
+    }
+    s.fit()
+}
+
+// ---- How it looks
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    s.ctx.root(mut v, 0.0) { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                bar(mut v, s)
+                if s.missing { hint(mut v, s, s.t(if s.flat { "soft.no_flatpak" } else { "soft.no_packagekit" })) }
+                else if s.tab is .Sources { sources(mut v, s) } else { items(mut v, s) }
+                v.spacer("rest", .Fill, .Fill)
+                if s.strip() { strip(mut v, s) }
+            }
+            if !(s.ask is .None) { dialogs(mut v, s) }
+        }
+        if !(s.ask is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
+        v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    }
+}
+
+fn bar(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
+    v.row("bar", ui.Box { style: pad, h: .Fixed { pt: 60.0 }, gap: 10.0, align: .Center }) { mut v =>
+        let names: Vec<str> = []
+        let now: u64 = 0
+        for i in 0..TABS.len() { names.push(s.t(TABS[i].1)); if TABS[i].0 == s.tab { now = i } }
+        kit.segments(mut v, "tabs", names, now, if s.w < 800.0 { 340.0 } else { 420.0 }, look, { i => Msg.Tab(TABS[i].0) })
+        v.describe_label(s.t("soft.views"))
+        if s.flat { kit.segments(mut v, "whose", [s.t("soft.for_me"), s.t("soft.for_all")], if s.fp.system { 1 } else { 0 }, 220.0, look, { i => Msg.Everybody(i == 1) }) }
+        if s.tab is .Sources { v.spacer("gap", .Fill, .Fixed { pt: 1.0 }) } else {
+            kit.input(mut v, "find", s.t("soft.find"), s.text, look, { move x => Msg.Text(x) })
+            v.on_key(.Enter, ui.Mods {}, .Go)
+        }
+    }
+}
+
+fn plain_font(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_REGULAR) }
+
+fn hint(mut v: ui.View<Msg>, s: State, text: str) {
+    v.text("hint", text, v.style(ui.Style { color: .Some(s.ctx.look.colors().muted), font: plain_font(14.0), pad: ui.Insets.xy(24.0, 12.0) }))
+    v.describe_live_polite()
+}
+
+/// Names and the like in their own direction, also between Arabic words.
+fn own(text: str) -> str { "\u{2068}$text\u{2069}" }
+
+fn items(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    if s.has_line() {
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 12.0, top: 0.0, bottom: 6.0 } })
+        v.row("line", ui.Box { style: pad, h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("count", if s.loading { s.t("soft.loading") } else { s.ctx.tr.n("logs.count", s.shown.len(), []) }, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.muted), font: plain_font(13.0) }))
+            v.describe_live_polite()
+            if s.work is .None {
+                if s.tab is .Updates {
+                    kit.button(mut v, "look", s.t("soft.look"), .{ kind: .Secondary }, look, .Look)
+                    if s.items.len() > 0 { kit.button(mut v, "all", s.t("soft.update_all"), .{ kind: .Primary }, look, .Wish(.Update)) }
+                }
+                if s.flat && s.tab is .Have { kit.button(mut v, "tidy", s.t("soft.tidy"), .{ kind: .Secondary }, look, .Wish(.Tidy)) }
+            }
+        }
+    }
+    if s.shown.len() == 0 {
+        if s.loading { hint(mut v, s, s.t("soft.loading")) } else if !s.listed { hint(mut v, s, s.t(if s.tab is .Find { "soft.type_name" } else { "soft.none" })) }
+        else { hint(mut v, s, s.t(if s.tab is .Updates && s.text == "" { "soft.up_to_date" } else { "soft.none" })) }
+        return
+    }
+    s.rows.draw(mut v, "list", s.t(tab_key(s.tab)), look
+        { i => let x = s.items[s.shown[i]]; let state = state_of(s, x); "${x.name}${if state != "" { ", $state" } else { "" }}" }
+        { mut v, i =>
+            let x = s.items[s.shown[i]]
+            kit.icon(mut v, "mark", if x.urgent { "shield" } else if x.have { "check" } else { "app" }, 18.0, if x.have || x.urgent { look.accent_text() } else { t.muted })
+            v.col("about", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                v.text_box("name", own(x.name), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+                v.text_box("what", if x.about == "" { own(x.id.split("/")[0]) } else { own(x.about.replace("\n", " ")) }, .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: plain_font(12.0) }))
+            }
+            v.col("side", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug, gap: 1.0 }) { mut v =>
+                v.text_box("version", own(x.version), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.muted), font: plain_font(12.0) }))
+                v.text_box("state", state_of(s, x), .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(if x.urgent { look.accent_text() } else { t.muted }), font: plain_font(12.0) }))
+            }
+        }
+        { move a => Msg.Rows(move a) })
+}
+
+fn state_of(s: State, x: Item) -> str { if x.urgent { s.t("soft.urgent") } else if x.part { s.t("soft.part") } else if x.have && s.tab is .Find { s.t("soft.is_there") } else { "" } }
+
+fn sources(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(24.0, 4.0) })
+    v.scroll("sources", ui.Box { style: pad, h: .Fill, gap: 4.0 }) { mut v =>
+        if s.sources.len() == 0 { v.text("none", s.t(if s.loading { "soft.loading" } else { "soft.no_sources" }), v.style(ui.Style { color: .Some(t.muted), font: plain_font(14.0) })); v.describe_live_polite() }
+        let hub = false
+        for i in 0..s.sources.len() {
+            let x = s.sources[i]
+            if x.place.contains("dl.flathub.org") { hub = true }
+            v.col_ix(i, ui.Box { h: .Hug, gap: 0.0 }) { mut v =>
+                kit.switch(mut v, "on", own(x.name), x.on, Msg.Switch(i), look)
+                if x.place != "" { v.text("place", "\u{2066}${x.place}\u{2069}", v.style(ui.Style { color: .Some(t.muted), font: plain_font(12.0), pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 6.0 } })) }
+            }
+        }
+        if s.flat && !hub && !s.loading {
+            v.text("hub-text", s.t("soft.flathub_text"), v.style(ui.Style { color: .Some(t.muted), font: plain_font(13.0), pad: ui.Insets { left: 0.0, right: 0.0, top: 12.0, bottom: 4.0 } }))
+            v.row("hub", ui.Box { h: .Hug }) { mut v => kit.button(mut v, "add", s.t("soft.add_flathub"), .{ kind: .Primary }, look, .Hub) }
+        }
+    }
+}
+
+fn working(s: State, d: Deed) -> str {
+    match d {
+        .Add(i) => s.ctx.tr.f("soft.working_add", [("name", i.name.clone())]), .Drop { item, .. } => s.ctx.tr.f("soft.working_drop", [("name", item.name.clone())])
+        .Update => s.t("soft.working_update"), .Tidy => s.t("soft.working_tidy")
+    }
+}
+
+/// What is going on, or how it ended.
+fn strip(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.08)), pad: ui.Insets.xy(24.0, 6.0) })
+    v.row("strip", ui.Box { style: st, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
+        let text = if s.work is .Some(d) { working(s, d) } else { s.note.clone() }
+        v.text_box("text", text, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { font: plain_font(13.0) }))
+        v.describe_live_polite()
+        if s.work is .Some(_) {
+            let far = if s.flat { s.fp.percent } else { s.pk.percent }
+            if far is .Some(n) { kit.progress_bar(mut v, "far", n.to_f32() / 100.0, 180.0, look) } else { kit.spinner(mut v, "turning", 18.0, t.muted) }
+            kit.button(mut v, "stop", s.t("soft.stop"), .{ kind: .Secondary }, look, .Stop)
+        }
+    }
+}
+
+fn line(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color, size: f32) { v.text(key, text, v.style(ui.Style { color: .Some(ink), font: plain_font(size) })) }
+
+fn dialogs(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let title = match s.ask {
+        .None => "", .About(i) => i.name.clone(), .Leave => s.t("soft.leave_title")
+        .Plan(.Add(i)) => s.ctx.tr.f("soft.install_name", [("name", i.name.clone())]), .Plan(.Drop { item, .. }) => s.ctx.tr.f("soft.remove_name", [("name", item.name.clone())])
+        .Plan(.Update) => s.t("soft.update_title"), .Plan(.Tidy) => s.t("soft.tidy_title")
+        .Ask(.Key { .. }) => s.t("soft.key_title"), .Ask(.Licence { name, .. }) => s.ctx.tr.f("soft.licence_title", [("name", name.clone())])
+    }
+    kit.dialog(mut v, "ask", true, title, look, Msg.Shut, { mut v =>
+        match s.ask {
+            .None => {}
+            .About(i) => about(mut v, s, i)
+            .Plan(d) => plan(mut v, s, d)
+            .Ask(.Key { source, url, who, id }) => {
+                let t = look.colors()
+                line(mut v, "what", s.ctx.tr.f("soft.key_text", [("source", source.clone())]), t.text, 14.0)
+                line(mut v, "who", "\u{2066}$who\u{2069}", t.text, 13.0)
+                line(mut v, "id", "\u{2066}$id\u{2069}", t.text, 13.0)
+                if url != "" { line(mut v, "url", "\u{2066}$url\u{2069}", t.muted, 12.0) }
+                ends(mut v, s, "common.cancel", "soft.trust", .Danger, .Yes)
+            }
+            .Ask(.Licence { text, .. }) => {
+                v.scroll("text", ui.Box { h: .Fixed { pt: std.num.clamp<f32>(s.h - 260.0, 80.0, 300.0) } }) { mut v => line(mut v, "all", text, look.colors().text, 13.0) }
+                ends(mut v, s, "common.cancel", "soft.accept", .Primary, .Yes)
+            }
+            .Leave => { line(mut v, "what", s.t(if s.flat { "soft.leave_flat" } else { "soft.leave_text" }), look.colors().text, 14.0); ends(mut v, s, "common.cancel", "common.close", .Danger, .Leave) }
+        }
+    })
+}
+
+fn ends(mut v: ui.View<Msg>, s: State, no: str, yes: str, kind: kit.ButtonKind, move msg: Msg) {
+    v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        kit.button(mut v, "no", s.t(no), .{ kind: .Secondary }, s.ctx.look, .Shut)
+        if yes != "" { kit.button(mut v, "yes", s.t(yes), .{ kind }, s.ctx.look, move msg) }
+    }
+}
+
+fn about(mut v: ui.View<Msg>, s: State, i: Item) {
+    let t = s.ctx.look.colors()
+    let tr = s.ctx.tr
+    let found = s.detail ?? Detail {}
+    let text = if found.text != "" { found.text.clone() } else { i.about.clone() }
+    if text != "" {
+        if text.len() > 300 { v.scroll("text", ui.Box { h: .Fixed { pt: std.num.clamp<f32>(s.h - 380.0, 60.0, 170.0) } }) { mut v => line(mut v, "all", text, t.text, 14.0) } } else { line(mut v, "text", text, t.text, 14.0) }
+    }
+    v.col("facts", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+        if s.flat { line(mut v, "id", "\u{2066}${i.id.split("/")[0]}\u{2069}", t.muted, 13.0) }
+        if i.version != "" { line(mut v, "version", tr.f("soft.version", [("version", i.version.clone())]), t.muted, 13.0) }
+        if i.from != "" { line(mut v, "source", tr.f("soft.source", [("name", i.from.clone())]), t.muted, 13.0) }
+        if found.licence != "" { line(mut v, "licence", tr.f("soft.licence", [("name", found.licence.clone())]), t.muted, 13.0) }
+        if found.bytes > 0 || found.size != "" { line(mut v, "size", tr.f("soft.size", [("size", if found.size != "" { found.size.clone() } else { tr.size(found.bytes) })]), t.muted, 13.0) }
+        if found.url != "" { line(mut v, "url", "\u{2066}${found.url}\u{2069}", t.muted, 13.0) }
+        if s.detail is .None { line(mut v, "wait", s.t("soft.loading"), t.muted, 13.0) }
+    }
+    if s.flat && s.detail is .Some(_) && !i.part { rights(mut v, s, found) }
+    v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        if s.flat && i.have && !i.part { kit.button(mut v, "start", s.t("soft.start"), .{ kind: .Secondary }, s.ctx.look, .Start) }
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        if s.work is .None && !(s.tab is .Updates) {
+            if i.have { kit.button(mut v, "drop", s.t("soft.remove"), .{ kind: .Danger }, s.ctx.look, .Wish(.Drop { item: i.clone(), data: false })) } else { kit.button(mut v, "add", s.t("soft.install"), .{ kind: .Primary }, s.ctx.look, .Wish(.Add(i.clone()))) }
+        }
+        kit.button(mut v, "no", s.t("common.close"), .{ kind: .Secondary }, s.ctx.look, .Shut)
+    }
+}
+
+fn joined(all: [str]) -> str { let out = ""; for x in all { if out != "" { out.push(", ") }; out.push(own(x)) }; out }
+
+const GRAVE: [str; 3] = ["outside", "files_all", "devices"]
+const RIGHTS: [(str, str); 8] = [("network", "soft.right_network"), ("x11", "soft.right_x11"), ("sound", "soft.right_sound"), ("devices", "soft.right_devices"), ("outside", "soft.right_outside"), ("files_all", "soft.right_files_all"), ("read_all", "soft.right_read_all"), ("files", "soft.right_files")]
+
+fn rights(mut v: ui.View<Msg>, s: State, d: Detail) {
+    let t = s.ctx.look.colors()
+    if d.rights.len() == 0 { line(mut v, "little", s.t("soft.may_little"), t.text, 13.0); return }
+    v.col("rights", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+        line(mut v, "may", s.t("soft.may"), t.text, 13.0)
+        for (name, key) in RIGHTS {
+            if !d.rights.contains(name) { continue }
+            let grave = false
+            for g in GRAVE { if g == name { grave = true } }
+            v.row(name, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                kit.icon(mut v, "mark", if grave { "warning" } else { "check" }, 14.0, if grave { s.ctx.look.danger() } else { t.muted })
+                line(mut v, "what", s.ctx.tr.f(key, [("folders", joined(d.folders))]), t.text, 13.0)
+            }
+        }
+    }
+}
+
+fn plan(mut v: ui.View<Msg>, s: State, d: Deed) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let Some(all) = s.plan else {
+        line(mut v, "wait", s.t("soft.loading"), t.muted, 14.0)
+        v.describe_live_polite()
+        ends(mut v, s, "common.cancel", "", .Primary, .Shut)
+        return
+    }
+    line(mut v, "what", s.t("soft.changes"), t.text, 14.0)
+    let h = std.num.min<f32>(all.len().to_f32() * 22.0, std.num.clamp<f32>(s.h - 340.0, 66.0, 260.0))
+    // What goes away stands first.
+    v.scroll("list", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        let i: u64 = 0
+        for (what, key) in [(Does.Remove, "soft.does_remove"), (Does.Back, "soft.does_back"), (Does.Add, "soft.does_add"), (Does.Update, "soft.does_update")] {
+            for c in all {
+                if c.does != what { continue }
+                i += 1
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("does", s.t(key), .Fixed { pt: 100.0 }, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if what == Does.Remove { look.danger() } else { t.muted }), font: plain_font(12.0) }))
+                    v.text_box("name", own(c.name), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: plain_font(13.0) }))
+                    v.text_box("version", own(c.version), .Fixed { pt: 120.0 }, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.muted), font: plain_font(12.0) }))
+                }
+            }
+        }
+    }
+    let lost = losses(all)
+    if !s.flat && lost.len() > 0 { line(mut v, "losses", s.ctx.tr.f("soft.losses", [("names", joined(lost))]), look.danger(), 13.0) }
+    if d is .Add(_) && !s.flat && s.pk.kind == "alpm" { line(mut v, "whole", s.t("soft.whole_only"), t.muted, 13.0) }
+    if s.flat && d is .Drop { item, .. } && !item.part { kit.checkbox(mut v, "data", s.t("soft.drop_data"), if s.data { .Checked } else { .Unchecked }, .Data, look) }
+    let removes = d is .Drop { .. } || d is .Tidy || lost.len() > 0
+    ends(mut v, s, "common.cancel", match d { .Drop { .. } | .Tidy => "soft.remove", _ => "soft.install" }, if removes { .Danger } else { .Primary }, .Yes)
+}
+
+/// Opens the window, for the packages of the distribution or for Flatpak. `find` is searched for at once.
+pub fn run(flat: bool, find: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open(), flat, pk: PackageKit.new(), fp: Flatpak.new(), rows: kit.Rows {}, text: find.clone() }
+    if find != "" { s.load() }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, if s.flat { "Bloody Flatpak" } else { "Bloody Packages" }, s.ctx.window(860.0, 600.0, 640.0, 420.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.on_close(.Quit)
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.fd() >= 0 { sh.fd(s.fd(), .News) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let title = s.t(if s.flat { "soft.flatpak" } else { "soft.packages" })
+        let _ = r.with_window(ui.app.MAIN, { mut w => s.ctx.dress(mut w, title) })
+    }
+}

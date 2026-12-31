@@ -23,8 +23,13 @@ fn search(first: str, name: str, fallback: str) -> Vec<str> needs { std.sys.Env 
     out
 }
 
-/// Data directories, most important first, starting with the user's.
-pub fn data_dirs() -> Vec<str> needs { std.sys.Env } { search(data_home(), "XDG_DATA_DIRS", "/usr/local/share:/usr/share") }
+/// Data directories, most important first, starting with the user's. Those of Flatpak are always among them: its
+/// own way of adding them only works from the login after its installation on.
+pub fn data_dirs() -> Vec<str> needs { std.sys.Env } {
+    let out = search(data_home(), "XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    for d in ["${data_home()}/flatpak/exports/share", "/var/lib/flatpak/exports/share"] { if !out.contains(d) { out.push(d.clone()) } }
+    out
+}
 
 /// Configuration directories, most important first, starting with the user's.
 pub fn config_dirs() -> Vec<str> needs { std.sys.Env } { search(config_home(), "XDG_CONFIG_DIRS", "/etc/xdg") }

@@ -238,7 +238,8 @@ files() {
 }
 
 click() { $PROBE pointer 1280x720 "$(python3 tests/a11y.py bloody-settings --where 180 43 "$1")" w200; }
-press() { python3 tests/a11y.py bloody-settings --press "$@" || fail "pressing $*"; }
+who=bloody-settings
+press() { python3 tests/a11y.py $who --press "$@" || fail "pressing $*"; }
 called() { grep -F -- "$1" "$sys/calls" > /dev/null || fail "the system was not asked for: $1"; }
 holds() { grep -Fx -- "$1" "$settings" > /dev/null || fail "the settings do not hold $1"; }
 
@@ -338,6 +339,62 @@ admin() {
     kill $p $mock $units $own
 }
 
-for app in ${APPS:-calc view edit terminal files settings admin}; do $app; done
+packages() {
+    . tests/system.sh; python3 tests/packagekit.py "$sys" & pk=$!; who=bloody-packages
+    for i in $(seq 50); do [ -e "$sys/packagekit" ] && break; sleep 0.1; done
+    fail() { echo "FAIL: $*"; tail -5 "$sys/calls"; shot packages-failed; kill $p $mock $pk; exit 1; }
+    if [ -n "${LOOK:-}" ]; then
+        "$BIN/bloody-packages" cow & p=$!; sleep 1.7; shot packages; press "cowsay"; sleep 0.4; shot packages-about; keys 28; kill $p $mock $pk; return
+    fi
+    "$BIN/bloody-packages" & p=$!; sleep 1.5; has $who "Type a name"; $PROBE type cow; keys w100 28 w500
+    has $who "'cowsay'"; has $who "cowsay-off, Installed"; shot packages; tree $who
+    # What comes along is shown before anything happens.
+    press cowsay; sleep 0.3; has $who "described at length"; has $who "Size: 1.2 MB"; shot packages-about
+    press Install; sleep 0.4; has $who "'perl'"; called "packagekit InstallPackages 6 ['cowsay']"; shot packages-plan; ! grep -F "InstallPackages 2" "$sys/calls" || fail "it did not wait for the answer"
+    press Cancel; sleep 0.3; press cowsay Install; sleep 0.3; press Install; sleep 0.5; called "packagekit InstallPackages 2 ['cowsay']"; has $who "Finished."; has $who "cowsay, Installed"
+    # Without the password nothing changes.
+    touch "$sys/refuse"; press cowsay-off,\ Installed Remove; sleep 0.3; press Remove; sleep 0.4; has $who "the password was not given"; has $who "cowsay-off, Installed"; rm "$sys/refuse"
+    # New keys and licences are asked about, also a second time if the first answer was no.
+    touch "$sys/key"; press xcowsay Install; sleep 0.3; press Install; sleep 0.4; has $who "1111 2222 3333"; shot packages-key; press Cancel; sleep 0.3; ! grep -F InstallSignature "$sys/calls" || fail "an unwanted key was taken"
+    press xcowsay Install; sleep 0.3; press Install; sleep 0.4; press "Trust it"; sleep 0.5; called "packagekit InstallSignature 1 ABCD1234 xcowsay;1.6;all;main"; has $who "xcowsay, Installed"
+    press Installed; sleep 0.5; press Search; sleep 0.3; $PROBE type eula; keys w100 28 w400; press eula-app Install; sleep 0.3; press Install; sleep 0.4; has $who "You must be nice"; press Accept; sleep 0.5; has $who "eula-app, Installed"
+    # Something the desktop needs.
+    press Installed; sleep 0.5; has $who "entries"; keys +29 38 -29; press labwc Remove; sleep 0.4; has $who "may not be able to log in again"; shot packages-vital; press Cancel; sleep 0.4
+    press Updates; sleep 0.5; has $who "openssl, Security"; has $who "'bash'"; press "Look for updates"; sleep 0.4; called "packagekit RefreshCache 0"; shot packages-updates
+    # A change can be stopped, and the window asks before it closes.
+    touch "$sys/slow"; press "Install all"; sleep 0.4; has $who "3.5.10"; press Install; sleep 0.9; has $who "Installing updates"; shot packages-working; keys +29 17 -29 w300; has $who "Close the window?"; press Cancel; press Stop; sleep 0.4; has $who "Stopped."; rm "$sys/slow"
+    press "Install all"; sleep 0.4; press Install; sleep 0.6; has $who "Restart the computer"; has $who "up to date"
+    press Sources; sleep 0.4; has $who "Extras"; press Extras; sleep 0.5; called "packagekit RepoEnable extra 1"; shot packages-sources; tree $who
+    grep ERROR "$sys/calls" && fail "PackageKit was called wrongly"
+    kill $pk; press Installed; sleep 0.6; has $who "PackageKit is not installed"
+    kill $p $mock; who=bloody-settings
+}
+
+flatpaks() {
+    . tests/system.sh; cp tests/flatpak "$sys/bin/"; export FLATPAK_DIR=$sys; who=bloody-flatpak
+    fail() { echo "FAIL: $*"; tail -5 "$sys/calls"; shot flatpak-failed; kill $p $mock; exit 1; }
+    if [ -n "${LOOK:-}" ]; then
+        flatpak remote-add --user flathub x; "$BIN/bloody-flatpak" calc & p=$!; sleep 2; shot flatpak; keys 15 15 28 w800; shot flatpak-about; kill $p $mock; return
+    fi
+    "$BIN/bloody-flatpak" & p=$!; sleep 1.5; press Sources; sleep 0.6; has $who "There are no sources yet"; shot flatpak-none; press "Add Flathub"; sleep 0.9; has $who "https://dl.flathub.org/repo/"
+    press Search; $PROBE type calc; keys w100 28 w900; has $who "2 entries"; shot flatpak; tree $who
+    python3 tests/a11y.py $who --press Calculator; sleep 0.8; has $who "read, change and delete all your files"; has $who "use these folders: /media"; has $who "Size: 5.5 MB"; shot flatpak-about
+    press Install; sleep 0.8; has $who "org.kde.Platform"; shot flatpak-plan; press Install; sleep 1.2; has $who "Finished."; has $who "Calculator, Installed"; called "flatpak install --user --or-update flathub org.kde.kalk//stable --assumeyes"
+    press Installed; sleep 0.7; has $who "org.kde.Platform, For other programs"
+    # Start it, and remove it with what it kept.
+    press Calculator Start; sleep 0.4; called "flatpak run org.kde.kalk"
+    press Calculator Remove; sleep 0.6; press "Also delete its settings and files"; shot flatpak-remove; press Remove; sleep 0.9; called "flatpak uninstall --user --delete-data org.kde.kalk/x86_64/stable --assumeyes"
+    press "Remove what is not needed"; sleep 0.6; has $who "org.kde.Platform"; press Remove; sleep 0.9; has $who "Nothing found"
+    # For everybody the password is needed.
+    press "For everybody"; sleep 0.6; press Sources; sleep 0.5; press "Add Flathub"; sleep 0.7; press Search; $PROBE type hello; keys w100 28 w900; touch "$sys/refuse"
+    press "حاسبة" Install; sleep 0.8; press Install; sleep 0.8; has $who "the password was not given"; rm "$sys/refuse"; called "flatpak install --system"
+    touch "$sys/slow"; press "حاسبة" Install; sleep 0.8; press Install; sleep 1.2; has $who "Installing"; shot flatpak-working; press Stop; sleep 0.6; has $who "Stopped."; rm "$sys/slow"; pgrep -f 'bin/flatpak' > /dev/null && fail "flatpak was left behind"
+    # An update.
+    printf '{"have": {"org.gnome.Calculator/x86_64/stable": "50.0", "org.gnome.Platform/x86_64/51": ""}, "remotes": {}}' > "$sys/system.json"
+    press Updates; sleep 0.8; has $who "Calculator"; press "Install all"; sleep 0.7; press Install; sleep 0.9; has $who "up to date"; called "flatpak update --system --assumeyes"
+    kill $p $mock; who=bloody-settings
+}
+
+for app in ${APPS:-calc view edit terminal files settings admin packages flatpaks}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

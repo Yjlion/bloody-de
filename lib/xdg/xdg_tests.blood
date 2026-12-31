@@ -13,7 +13,7 @@ test "directories follow the environment" {
     provide { std.sys.Env.Fixed(test_env()?) } {
         assert config_home() == "/home/u/.config"
         let d = data_dirs()
-        assert d.len() == 3 && d[0] == "/home/u/.local/share" && d[1] == "/usr/share" && d[2] == "/opt/share"
+        assert d.len() == 5 && d[3] == "/home/u/.local/share/flatpak/exports/share" && d[0] == "/home/u/.local/share" && d[1] == "/usr/share" && d[2] == "/opt/share"
     }
 }
 
