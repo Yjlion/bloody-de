@@ -194,7 +194,7 @@ pub fn Listing.draw<Msg>(l: Listing, mut v: ui.View<Msg>, key: str, tr: i18n.Cat
                 else if i is .Some(n) { .Send(send(.Press { i: n, clicks, toggle: e.mods.cmd, range: e.mods.shift })) } else { .Send(send(.Beside)) }
             }
             .Wheel { dy, precise, .. } => .Send(send(.Wheel { dy, precise }))
-            .Key { key, .. } => if takes(key, e.mods) { .Send(send(.Key { key, mods: e.mods })) } else { .Pass }
+            .Key { key: k, .. } => if takes(k, e.mods) { .Send(send(.Key { key: k, mods: e.mods })) } else { .Pass }
             .Text { text } => .Send(send(.Letters(text)))
             _ => .Pass
         }
@@ -209,7 +209,7 @@ fn item<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, name: str, send: |move Act
     if i != l.cursor { return }
     v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
         match e.kind {
-            .Key { key, .. } => if takes(key, e.mods) { .Send(send(.Key { key, mods: e.mods })) } else { .Pass }
+            .Key { key: k, .. } => if takes(k, e.mods) { .Send(send(.Key { key: k, mods: e.mods })) } else { .Pass }
             .Text { text } => .Send(send(.Letters(text)))
             _ => .Pass
         }

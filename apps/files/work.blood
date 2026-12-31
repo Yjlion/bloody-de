@@ -24,6 +24,8 @@ struct Work {
     part: str = ""
     to: str = ""
     size: u64 = 0
+    /// What has the name may be replaced.
+    over: bool = false
     /// Something with the same name is there: waits for an answer.
     asking: Option<Step> = .None
     /// Used for the rest of the batch.
@@ -92,6 +94,7 @@ fn Work.begin(mut w: Work, move s: Step) needs { ipc.Sock, std.sys.Fs } {
         }
     }
     w.to = to.clone()
+    w.over = there is .Some(_) && to == folder.join(dir, xdg.base(from))
     if s.task == .Move && !merge {
         let quick: bool = try { std.sys.Fs.rename(from, to)?; true } catch { _ => false }
         if quick { w.moved.push((from, to.clone())); w.made.push(to); return }
@@ -102,8 +105,8 @@ fn Work.begin(mut w: Work, move s: Step) needs { ipc.Sock, std.sys.Fs } {
     let kind_there = folder.disk_kind(dir, folder.mounts_text())
     // Asking a server how far a copy is would hold up the window.
     if folder.far_kind(kind_there) { w.size = 0 }
-    // The copy gets its name once it is complete.
-    w.part = if merge { to } else { free_name(dir, ".${xdg.base(from)}.part") }
+    // The copy gets its name once it is complete. Added to its own name, this could be too long.
+    w.part = if merge { to } else { free_name(dir, ".bloody-copy.part") }
     // Servers, phones and USB sticks keep no owners, permissions or links: files are copied as they are,
     // and what a link leads to in its place.
     w.child = ipc.Child.start(["cp", if folder.plain_kind(kind_there) { "-rL" } else { "-a" }, if folder.far_kind(kind_there) { "--no-preserve=timestamps" } else { "--preserve=timestamps" }, "-T", "--", from, w.part.clone()])
@@ -121,6 +124,8 @@ fn Work.ended(mut w: Work, code: i32) needs { ipc.Sock, std.sys.Fs } {
         return
     }
     if w.phase == .Copy {
+        // Something may have got that name in the meantime.
+        if !w.over && xdg.exists(w.to) { w.to = free_name(xdg.parent(w.to), xdg.base(from)) }
         let named: bool = try { std.sys.Fs.rename(w.part, w.to)?; true } catch { _ => false }
         if !named { w.miss(from); w.clear(w.part.clone()); w.advance(); return }
     }
@@ -190,5 +195,26 @@ test "moving and conflicts" {
         xdg.write_text("$a/in", "file")?
         w.add(.Move, ["$a/in", "$a/none"], b); w.always = .Some(.Replace); w.advance()
         assert w.failed.len() == 2 && xdg.exists("$b/in/deep.txt") && xdg.exists("$a/in")
+    }
+}
+
+test "what appears during a copy is kept, and long names can be copied" {
+    provide { ipc.Sock, std.sys.MemFs } {
+        for n in ["a/x.txt", "b/other"] { xdg.write_text("/bloody-test/$n", n)? }
+        let w = Work { child: ipc.Child {} }
+        // As if the helper had just finished and somebody else made a file with that name.
+        w.now = .Some(Step { task: .Copy, from: "/bloody-test/a/x.txt", dir: "/bloody-test/b" })
+        w.part = "/bloody-test/b/.part"; w.to = "/bloody-test/b/x.txt"
+        xdg.write_text(w.part, "copy")?
+        xdg.write_text(w.to, "somebody's")?
+        w.ended(0)
+        assert std.sys.Fs.read_text("/bloody-test/b/x.txt")? == "somebody's" && std.sys.Fs.read_text("/bloody-test/b/x (2).txt")? == "copy"
+        let long = ""
+        for _ in 0..250 { long.push("n") }
+        xdg.write_text("/bloody-test/a/$long", "x")?
+        w.add(.Copy, ["/bloody-test/a/$long"], "/bloody-test/b")
+        w.advance()
+        assert xdg.base(w.part).len() < 100
+        w.child.stop()
     }
 }

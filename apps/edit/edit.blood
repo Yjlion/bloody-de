@@ -40,7 +40,8 @@ enum Msg {
     Around
     Dialog(folder.PickAct)
     Picture
-    Quiet
+    /// Takes this message away, unless another one took its place.
+    Quiet(str)
 }
 
 struct Doc {
@@ -229,8 +230,8 @@ fn State.set_all(mut s: State) {
 fn State.print(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.paper != "" { return }
     let path = "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? xdg.cache_home()}/bloody-print-${std.sys.Clock.wall().ns}.txt"
-    let e = Encoding.Utf8
-    if !write_file(path, s.docs[s.at].area.buf.text(), mut e) { s.note = s.ctx.t("edit.not_printed"); return }
+    // Nobody else may read it.
+    std.sys.Fs.write(path, std.bytes.of_str(s.docs[s.at].area.buf.text())) catch { _ => { s.note = s.ctx.t("edit.not_printed"); return } }
     s.paper = path
     s.note = s.ctx.t("edit.printing")
     s.job = ipc.Child.start(["lp", "-t", s.docs[s.at].title.clone(), "-o", "document-format=text/plain;charset=utf-8", s.paper.clone()])
@@ -242,8 +243,8 @@ fn State.search_note(mut s: State, found: bool) {
 
 fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
     let typing = m is .Area(_)
-    if s.ask != .None && !(m is .AskSave | .AskDrop | .AskBack | .Window(_) | .Settings | .Printed | .Quiet | .Quit) { return }
-    if s.dialog is .Some(_) && !(m is .Dialog(_) | .Picture | .Window(_) | .Settings | .Printed | .Quiet | .Quit) { return }
+    if s.ask != .None && !(m is .AskSave | .AskDrop | .AskBack | .Window(_) | .Settings | .Printed | .Quiet(_) | .Quit) { return }
+    if s.dialog is .Some(_) && !(m is .Dialog(_) | .Picture | .Window(_) | .Settings | .Printed | .Quiet(_) | .Quit) { return }
     match m {
         .Settings => { let _ = s.ctx.refresh(); s.set_all() }
         .Window(info) => {
@@ -336,7 +337,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             std.sys.Fs.remove(s.paper) catch { _ => {} }
             s.paper = ""
             s.note = s.ctx.t(if code == 0 { "edit.printed" } else { "edit.not_printed" })
-            cmds.after(std.time.millis(6000), .Quiet)
+            cmds.after(std.time.millis(6000), .Quiet(s.note.clone()))
         }
         .Around => { s.outside = !s.outside; cmds.focus(if s.outside { main_id().child("tools").child("new") } else { text_id() }) }
         .Dialog(a) => if std.mem.replace(mut s.dialog, .None) is .Some(d) {
@@ -360,7 +361,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             if p.list.next_picture() is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } }
             s.dialog = .Some(move p)
         }
-        .Quiet => if s.paper == "" { s.note = "" }
+        .Quiet(old) => if s.note == old && s.paper == "" { s.note = "" }
     }
     if !typing { s.fit() }
     if std.mem.replace(mut s.dialog, .None) is .Some(d) { let p = move d; p.list.prepare(s.ctx.tr, shell.local_now().date); s.dialog = .Some(move p) }
@@ -368,7 +369,6 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    let t = look.colors()
     s.ctx.root(mut v, 0.0) { mut v =>
         if s.dialog is .Some(p) {
             p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) })

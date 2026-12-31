@@ -55,7 +55,6 @@ fn update(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) needs { osk.Xkb, ipc.Soc
     } catch {
         dbus.Error { what, .. } => s.fail_with(what)
         wl.Error { what } => s.fail_with(what)
-        ipc.Error { what } => s.fail_with(what)
     }
     if s.done { cmds.quit() }
 }
@@ -78,7 +77,7 @@ fn focus(mut s: State) needs { ipc.Sock } {
     s.field = .Some(move f)
 }
 
-fn run(command: str, layouts: Vec<str>) -> u8 needs { osk.Xkb, ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { dbus.Error, wl.Error, ipc.Error } {
+fn run(command: str, layouts: Vec<str>) -> u8 needs { osk.Xkb, ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { dbus.Error, wl.Error } {
     let Some(remote) = dbus.Remote.open("org.bloody.Keyboard")? else {
         return if dbus.tell("org.bloody.Keyboard", if command == "background" { "hide" } else { command }) { 0u8 } else { 1u8 }
     }
@@ -122,7 +121,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         run(command, layouts) catch {
             dbus.Error { what, .. } => { std.sys.Stdio.eprintln("bloody-keyboard: $what"); 1u8 }
             wl.Error { what } => { std.sys.Stdio.eprintln("bloody-keyboard: $what"); 1u8 }
-            ipc.Error { what } => { std.sys.Stdio.eprintln("bloody-keyboard: $what"); 1u8 }
         }
     }
 }

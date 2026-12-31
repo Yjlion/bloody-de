@@ -154,7 +154,6 @@ fn sound(mut v: ui.View<Msg>, s: State) {
 }
 
 fn network(mut v: ui.View<Msg>, s: State) {
-    let set = s.ctx.settings
     let Some(n) = s.net else { small(mut v, s, "none", s.t("net.no_service")); proxy(mut v, s); return }
     if n.reach == 2 || (n.reach == 3 && n.online()) { small(mut v, s, "reach", s.t(if n.reach == 2 { "net.portal" } else { "net.limited" })) }
     if n.has_wifi() {

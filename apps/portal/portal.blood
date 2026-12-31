@@ -106,7 +106,7 @@ fn Extra.shown(e: Extra) -> str { for (id, label) in e.values { if id == e.now {
 fn place(id: u64) -> ui.Id { ui.Id.root().child("root").child("pick") }
 
 /// Opens the dialog for a call to the file chooser.
-fn State.files(mut s: State, move m: dbus.Message) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn State.files(mut s: State, move m: dbus.Message) needs { std.sys.Env, std.sys.Fs } {
     let set = m.arg(4)
     let mode: folder.Mode = match m.member {
         "SaveFile" => .Save
@@ -187,7 +187,7 @@ fn State.settings_call(mut s: State, m: dbus.Message) needs { ipc.Sock } fails {
     s.bus.refuse(m, "org.freedesktop.portal.Error.NotFound", "no such setting")?
 }
 
-fn State.calls(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { dbus.Error } {
+fn State.calls(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { dbus.Error } {
     loop {
         let .Some(m) = s.bus.next(0)? else { return }
         if !(m.kind == dbus.Kind.Call) { continue }
@@ -446,8 +446,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run() catch { dbus.Error { what, .. } => { std.sys.Stdio.eprintln("bloody-portal: $what"); 1u8 } } }
 }
 
-fn rule(n: u32, x: str) -> dbus.Value { dbus.Value.Struct([dbus.Value.U32(n), dbus.s(x)]) }
-fn pair(a: str, b: str) -> dbus.Value { dbus.Value.Struct([dbus.s(a), dbus.s(b)]) }
+priv fn rule(n: u32, x: str) -> dbus.Value { dbus.Value.Struct([dbus.Value.U32(n), dbus.s(x)]) }
+priv fn pair(a: str, b: str) -> dbus.Value { dbus.Value.Struct([dbus.s(a), dbus.s(b)]) }
 
 test "requests are read" {
     let f = read_filter(dbus.Value.Struct([dbus.s("Pictures"), dbus.array("(us)", [rule(0, "*.ico"), rule(1, "image/png")])]))

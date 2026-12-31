@@ -20,14 +20,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         auth.guard()
         if locked() { return 0 }
         let uid = "${ipc.Sock.uid()}"
-        let user = auth.User { name: uid.clone(), full: "" }
-        for line in (std.sys.Fs.read_text("/etc/passwd") catch { _ => "" }).split("\n") {
-            let f: Vec<str> = []
-            for x in line.split(":") { f.push(x.clone()) }
-            if f.len() < 7 || f[2] != uid { continue }
-            let cut = f[4].find(",") catch { _ => f[4].len() }
-            user = auth.User { name: f[0].clone(), full: f[4][0..cut].clone() }
-        }
+        let user = auth.find_user(std.sys.Fs.read_text("/etc/passwd") catch { _ => "" }, uid) ?? auth.User { name: uid.clone(), full: "" }
         let l = auth.Login.new(shell.Context.open(), false, move user)
         l.helper = ["/proc/self/exe", "--check"]
         if auth.run(move l) { 0 } else { 1 }

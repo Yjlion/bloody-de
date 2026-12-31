@@ -15,6 +15,7 @@ pub extern service Sock {
     priv fn poll(fds: [i32], mut ready: [u8], timeout_ms: i32) = "bloody_ipc_poll"
     priv fn exec(argv: [u8]) -> i32 = "bloody_ipc_exec"
     priv fn replace(path: [u8], data: [u8]) -> i32 = "bloody_ipc_replace"
+    priv fn overwrite(path: [u8], data: [u8]) -> i32 = "bloody_ipc_overwrite"
     priv fn set_env(pair: [u8]) = "bloody_ipc_setenv"
     priv fn watch_open() -> i32 = "bloody_ipc_watch_open"
     priv fn watch_add(fd: i32, path: [u8]) -> i32 = "bloody_ipc_watch_add"
@@ -139,9 +140,21 @@ pub fn exec(argv: [str]) -> Error needs { Sock } { Error { what: "cannot start $
 /// Sets a variable for this program and those it starts.
 pub fn set_env(name: str, value: str) needs { Sock } { Sock.set_env(std.bytes.of_str("$name=$value")) }
 
-/// Puts new contents in the place of a file at once, keeping its permissions and owner. False if that is not possible;
-/// the file is then as it was.
-pub fn replace_file(path: str, data: [u8]) -> bool needs { Sock } { Sock.replace(std.bytes.of_str(path), data) == 0 }
+priv const NOT_ALLOWED: i32 = -1
+priv const NOT_THERE: i32 = -2
+priv const NO_ACCESS: i32 = -13
+
+/// Gives a file new contents, keeping its permissions, owner and other names. A crash leaves the old or the new ones,
+/// except where the file cannot be replaced as a whole: it is then written where it is. A new file gets the usual
+/// permissions. Links have to be followed before. False if it failed; a full disk leaves the file as it was.
+pub fn save_file(path: str, data: [u8]) -> bool needs { Sock } {
+    let name = std.bytes.of_str(path)
+    match Sock.replace(name, data) {
+        0 => true
+        NOT_ALLOWED | NOT_THERE | NO_ACCESS => Sock.overwrite(name, data) == 0
+        _ => false
+    }
+}
 
 test "a new connection never has the number of the last one" {
     provide { Sock } {

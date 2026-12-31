@@ -54,7 +54,8 @@ enum Msg {
     Choice(u64)
     GiveUp
     Preview
-    Quiet
+    /// Takes this message away, unless another one took its place.
+    Quiet(str)
     Quit
 }
 
@@ -223,7 +224,7 @@ fn State.fit(mut s: State) {
     s.list.resize(s.w - (if s.w > 640.0 { SIDE } else { 0.0 }), std.num.max<f32>(s.h - TOP - STATUS - bars, 60.0))
 }
 
-fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(6000), .Quiet) }
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(6000), .Quiet(s.note.clone())) }
 
 fn State.open(mut s: State, path: str, dir: bool, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if s.in_trash() { s.say(s.ctx.t("files.in_trash"), mut cmds); return }
@@ -253,8 +254,10 @@ fn State.put_away(mut s: State, cut: bool) needs { std.sys.Env, std.sys.Fs, ui.W
     let _ = ui.engine.host_clipboard_write(s.host, text)
     // The clipboard only holds text, so a note beside it says that these files are to be moved.
     let mark = cut_mark()
-    if cut { std.sys.Fs.write(mark, std.bytes.of_str(text)) catch { _ => {} } } else { std.sys.Fs.remove(mark) catch { _ => {} } }
-    s.note = s.ctx.tr.n(if cut { "files.cut_done" } else { "files.copied" }, s.list.count(), [])
+    // Without the note they will be copied, so that is what is said.
+    let moves: bool = cut && (try std.sys.Fs.write(mark, std.bytes.of_str(text))).is_ok()
+    if !moves { std.sys.Fs.remove(mark) catch { _ => {} } }
+    s.note = s.ctx.tr.n(if moves { "files.cut_done" } else { "files.copied" }, s.list.count(), [])
 }
 
 fn cut_mark() -> str needs { std.sys.Env } { "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? xdg.cache_home()}/bloody-files-cut" }
@@ -369,9 +372,13 @@ fn State.restore(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys
 }
 
 /// Deletes trashed files for good, all of them or those with these paths.
-fn State.purge(mut s: State, only: Option<Vec<str>>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
-    for t in s.trashed { if only is .Some(some) && !some.contains(t.file()) { continue }; xdg.erase(t) catch { _ => {} } }
+fn State.purge(mut s: State, only: Option<Vec<str>>, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let bad: Vec<str> = []
+    for t in s.trashed { if only is .Some(some) && !some.contains(t.file()) { continue }; xdg.erase(t) catch { _ => bad.push(xdg.base(t.origin)) } }
+    // Notes about files that are gone are not shown, but an empty trash has none.
+    if only is .None { for can in cans(s.places) { for t in xdg.list_trash(can) { if !xdg.exists(t.file()) { xdg.erase(t) catch { _ => {} } } } } }
     s.read()
+    if bad.len() > 0 { s.say(s.ctx.tr.f("files.failed", [("names", some_names(bad))]), mut cmds) }
 }
 
 fn usable(name: str) -> bool { name != "" && name != "." && name != ".." && !name.contains("/") && name.len() < 256 }
@@ -404,12 +411,12 @@ fn State.accept(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.
         .NewFile => {
             let to = folder.join(dir, name)
             if !usable(name) || xdg.exists(to) { s.wrong = s.ctx.t(if usable(name) { "files.taken" } else { "files.bad_name" }); s.dialog = .NewFile; return }
-            std.sys.Fs.write(to, []) catch { _ => s.say(s.ctx.tr.f("files.failed", [("names", name.clone())]), mut cmds) }
+            xdg.new_file(to) catch { _ => s.say(s.ctx.tr.f("files.failed", [("names", name.clone())]), mut cmds) }
             s.read()
             s.pick(folder.join(dir, name))
         }
-        .Erase(all) => if s.in_trash() { s.purge(.Some(all.clone())) } else { s.start(.Erase, all, "", mut cmds) }
-        .Empty => s.purge(.None)
+        .Erase(all) => if s.in_trash() { s.purge(.Some(all.clone()), mut cmds) } else { s.start(.Erase, all, "", mut cmds) }
+        .Empty => s.purge(.None, mut cmds)
     }
     s.wrong = ""
     s.to_list(mut cmds)
@@ -555,7 +562,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Cancel => { s.dialog = .None; s.wrong = ""; if s.only_with { cmds.quit() }; s.to_list(mut cmds) }
         .Program(i) => if s.dialog is .With { path, kind, apps } && i < apps.len() {
             let failed: bool = try { apps[i].launch([path.clone()])?; false } catch { _ => true }
-            if s.always { xdg.set_default(kind, apps[i].id) catch { _ => {} } }
+            if s.always { xdg.set_default(kind, apps[i].id) catch { _ => s.say(s.ctx.tr.f("files.failed", [("names", apps[i].name.clone())]), mut cmds) } }
             let name = apps[i].name.clone()
             s.dialog = .None
             if failed { s.say(s.ctx.tr.f("files.failed", [("names", name)]), mut cmds) } else if s.only_with { cmds.quit() }
@@ -592,7 +599,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .GiveUp => { s.gv.give_up(); s.secret.wipe(); s.note = ""; s.to_list(mut cmds) }
         .Stop => { s.work.cancel(); s.worked(mut cmds) }
         .Preview => if s.list.next_picture() is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } }
-        .Quiet => if !s.work.busy() && !s.gv.busy() { s.note = "" }
+        .Quiet(old) => if s.note == old && !s.work.busy() && !s.gv.busy() { s.note = "" }
         .Quit => cmds.quit()
     }
     s.fit()

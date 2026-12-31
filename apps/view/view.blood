@@ -25,7 +25,8 @@ enum Msg {
     Print
     Printed
     Trash
-    Quiet
+    /// Takes this message away, unless another one took its place.
+    Quiet(str)
     Open
     Dialog(folder.PickAct)
     Preview
@@ -159,7 +160,7 @@ fn State.print(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.s
 
 fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let dialog = s.dialog is .Some(_)
-    if dialog && !(m is .Settings | .Window(_) | .Tick | .Printed | .Quiet | .Dialog(_) | .Preview) { return }
+    if dialog && !(m is .Settings | .Window(_) | .Tick | .Printed | .Quiet(_) | .Dialog(_) | .Preview) { return }
     match m {
         .Quit => cmds.quit()
         .Open => {
@@ -211,13 +212,13 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Show => s.playing = !s.playing && s.files.len() > 1
         .Full => { s.full = !s.full; s.near = false; cmds.fullscreen() }
         .Leave => { if s.playing { s.playing = false } else if s.full { s.full = false; cmds.fullscreen() } }
-        .Wallpaper => if s.shown() && shell.save_text("appearance.wallpaper", s.files[s.at]) { s.note = s.ctx.t("view.wallpaper_set"); cmds.after(std.time.millis(4000), .Quiet) }
+        .Wallpaper => if s.shown() && shell.save_text("appearance.wallpaper", s.files[s.at]) { s.note = s.ctx.t("view.wallpaper_set"); cmds.after(std.time.millis(4000), .Quiet(s.note.clone())) }
         .Print => s.print()
         .Printed => if s.job.ended() is .Some(code) {
             std.sys.Fs.remove(s.paper) catch { _ => {} }
             s.paper = ""
             s.note = s.ctx.t(if code == 0 { "view.printed" } else { "view.not_printed" })
-            cmds.after(std.time.millis(6000), .Quiet)
+            cmds.after(std.time.millis(6000), .Quiet(s.note.clone()))
         }
         .Trash => if s.at < s.files.len() {
             let name = s.name()
@@ -229,9 +230,9 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
                 s.load()
             }
             if s.note == "" || !done { s.note = if done { s.ctx.tr.f("view.trashed", [("name", name)]) } else { s.ctx.t("view.not_trashed") } }
-            cmds.after(std.time.millis(4000), .Quiet)
+            cmds.after(std.time.millis(4000), .Quiet(s.note.clone()))
         }
-        .Quiet => if s.shown() && s.paper == "" { s.note = "" }
+        .Quiet(old) => if s.note == old && s.shown() && s.paper == "" { s.note = "" }
     }
     s.tidy(mut cmds)
 }
@@ -251,7 +252,6 @@ fn State.facts(s: State) -> str {
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    let t = look.colors()
     let bar = !s.full || s.near
     let w = v.width()
     let h = std.num.max<f32>(v.height() - (if s.full { 0.0 } else { BAR }), 10.0)

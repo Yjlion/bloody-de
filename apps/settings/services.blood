@@ -42,7 +42,7 @@ fn State.fit_lists(mut s: State) {
 
 fn State.unit(s: State, name: str) -> Option<system.Unit> { for u in s.svc.list.units { if u.name == name { return .Some(u.clone()) } }; .None }
 
-fn State.svc_do(mut s: State, move m: SvcMsg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn State.svc_do(mut s: State, move m: SvcMsg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     match m {
         .News => {
             if s.svc.list.news() { s.svc_filter() }

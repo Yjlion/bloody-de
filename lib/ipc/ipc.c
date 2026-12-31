@@ -272,3 +272,34 @@ int32_t bloody_ipc_replace(const uint8_t *path, size_t len, const uint8_t *data,
     if (e) unlink(tmp);
     return -e;
 }
+
+// Writes a file where it is, so that its owner, its other names and its folder stay out of it; makes it if there
+// is none. Room is set aside first: a full disk leaves the old text alone. Returns 0 or -errno.
+int32_t bloody_ipc_overwrite(const uint8_t *path, size_t len, const uint8_t *data, size_t size) {
+    char p[4096];
+    struct stat st;
+    if (len >= sizeof p) return -ENAMETOOLONG;
+    memcpy(p, path, len);
+    p[len] = 0;
+    // Asking to create a file that is there fails for other people's files in /tmp.
+    int made = 0, fd = open(p, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0 && errno == ENOENT) { fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666); made = fd >= 0; }
+    // A link that leads nowhere counts as being there.
+    if (fd < 0 && errno == EEXIST) fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0) return -errno;
+    int e = 0;
+    if (fstat(fd, &st) < 0) e = errno;
+    else if (!S_ISREG(st.st_mode)) e = EPERM;
+    // Some file systems cannot do this; then the write itself has to show it.
+    if (!e && size && fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, (off_t)size) < 0 && errno != EOPNOTSUPP && errno != ENOSYS && errno != EINTR) e = errno;
+    for (size_t at = 0; !e && at < size;) {
+        ssize_t n = write(fd, data + at, size - at);
+        if (n < 0 && errno != EINTR) e = errno;
+        if (n > 0) at += (size_t)n;
+    }
+    if (!e && ftruncate(fd, (off_t)size) < 0) e = errno;
+    if (!e && fsync(fd) < 0) e = errno;
+    if (close(fd) < 0 && !e) e = errno;
+    if (e && made) unlink(p);
+    return -e;
+}

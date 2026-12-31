@@ -119,3 +119,25 @@ test "icons come from the closest size of the most important theme" {
         assert t.find("none", 40) is .None && t.find("/no/such.png", 40) is .None
     }
 }
+
+test "programs for files: a list that cannot be read is not written over" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        std.sys.Fs.make_dir_all("/h/.config")?
+        std.sys.Fs.write("/h/.config/mimeapps.list", [0x23, 0xe9, 0x0a])?
+        assert (try set_default("text/plain", "a.desktop")).is_err() && std.sys.Fs.read("/h/.config/mimeapps.list")?.len() == 3
+    }
+}
+
+test "the trash never writes over what it holds, and forgets what is gone" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        put("/h/.local/share/Trash/files/a.txt", "left over")?
+        put("/h/a.txt", "new")?
+        let t = trash("/h/a.txt", 1000, "2026-01-02T03:04:05")?
+        assert std.sys.Fs.read_text("/h/.local/share/Trash/files/a.txt")? == "left over" && std.sys.Fs.read_text(t.file())? == "new"
+        std.sys.Fs.remove(t.file())?
+        erase(t)?
+        assert list_trash(home_trash()).len() == 0
+    }
+}

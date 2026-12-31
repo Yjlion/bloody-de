@@ -126,7 +126,7 @@ fn Login.reply(mut l: Login) needs { ipc.Sock } fails { ipc.Error } {
     l.asked = false
 }
 
-fn Login.heard(mut l: Login) -> After needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { ipc.Error } {
+fn Login.heard(mut l: Login) -> After needs { ipc.Sock } fails { ipc.Error } {
     let after = After.Nothing
     loop {
         let Some(t) = std.mem.replace(mut l.talk, .None) else { return after }
@@ -161,7 +161,7 @@ fn Login.heard(mut l: Login) -> After needs { ipc.Sock, std.sys.Env, std.sys.Fs 
 }
 
 /// Tells greetd which desktop to start.
-fn Login.launch(mut l: Login) needs { ipc.Sock, std.sys.Env, std.sys.Fs } fails { ipc.Error } {
+fn Login.launch(mut l: Login) needs { ipc.Sock } fails { ipc.Error } {
     if l.sessions.len() == 0 { fail ipc.Error { what: "no desktop is installed" } }
     let s = l.sessions[l.session].clone()
     let list = s.commands([])
@@ -261,19 +261,34 @@ fn chop(s: str) -> str {
     s[0..end].clone()
 }
 
+/// Someone in `/etc/passwd`.
+struct Account { user: User, uid: str, shell: str }
+
+fn accounts(passwd: str) -> Vec<Account> {
+    let out: Vec<Account> = []
+    for line in passwd.split("\n") {
+        let f = line.split(":")
+        if f.len() < 7 { continue }
+        out.push(Account { user: User { name: f[0].clone(), full: f[4].split(",")[0].clone() }, uid: f[2].clone(), shell: f[6].clone() })
+    }
+    out
+}
+
 /// The people who can sign in, from `/etc/passwd`.
 pub fn parse_users(passwd: str) -> Vec<User> {
     let out: Vec<User> = []
-    for line in passwd.split("\n") {
-        let f: Vec<str> = []
-        for x in line.split(":") { f.push(x.clone()) }
-        if f.len() < 7 { continue }
-        let uid = std.num.parse_u64(f[2]) ?? 0
-        if uid < 1000 || uid >= 60000 || f[6].ends_with("/nologin") || f[6].ends_with("/false") { continue }
-        let cut = f[4].find(",") catch { _ => f[4].len() }
-        out.push(User { name: f[0].clone(), full: f[4][0..cut].clone() })
+    for a in accounts(passwd) {
+        let uid = std.num.parse_u64(a.uid) ?? 0
+        if uid < 1000 || uid >= 60000 || a.shell.ends_with("/nologin") || a.shell.ends_with("/false") { continue }
+        out.push(User { name: a.user.name.clone(), full: a.user.full.clone() })
     }
     out
+}
+
+/// Whoever has this number in `/etc/passwd`.
+pub fn find_user(passwd: str, uid: str) -> Option<User> {
+    for a in accounts(passwd) { if a.uid == uid { return .Some(User { name: a.user.name.clone(), full: a.user.full.clone() }) } }
+    .None
 }
 
 test "people are told apart from services" {

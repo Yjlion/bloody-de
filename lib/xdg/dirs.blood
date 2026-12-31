@@ -91,6 +91,22 @@ pub fn user_dir(want: Folder) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if want == .Desktop && exists(usual) { .Some(usual) } else { .None }
 }
 
+/// The text of a file, or `fallback` if there is none. `.None` if it is there but cannot be read: writing it anew would
+/// lose what it holds.
+pub fn read_or(path: str, fallback: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => return if kind is .NotFound { .Some(fallback.clone()) } else { .None }
+        std.Malformed { .. } => return .None
+    }
+    .Some(text)
+}
+
+/// Makes an empty file with the usual permissions. Fails if something has that name.
+pub fn new_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0x1b6)?
+    std.sys.Fs.close(move fd)?
+}
+
 /// Replaces a file in one step, creating its directory when needed.
 pub fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(parent(path))?

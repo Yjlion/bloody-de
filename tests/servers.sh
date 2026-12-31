@@ -36,7 +36,7 @@ sees "eins.txt, 4 bytes"; sees "Bilder und Töne"; sleep 0.3; shot servers-folde
 grep -F "servers = [\"sftp://$(echo "$at" | sed 's|^ana@||; s|^|ana@|')\"]" "$XDG_CONFIG_HOME/bloody-de/settings.toml" > /dev/null || fail "the server was not remembered: $(cat "$XDG_CONFIG_HOME/bloody-de/settings.toml")"
 grep -rl secret "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" && fail "the password was written down"
 # Copying there, where links and permissions cannot be kept, a new folder, and copying back.
-keys +29 47 -29 w1500; [ "$(cat "$far/kiste/lokal.txt" "$far/kiste/zeiger.txt")" = "$(printf 'local\nlocal')" ] && [ ! -e "$far/.kiste.part" ] || fail "copying to the server: $(find "$far")"
+keys +29 47 -29 w1500; [ "$(cat "$far/kiste/lokal.txt" "$far/kiste/zeiger.txt")" = "$(printf 'local\nlocal')" ] && [ ! -e "$far/.bloody-copy.part" ] || fail "copying to the server: $(find "$far")"
 keys +29 +42 49 -42 -29 w400; $PROBE type 'Neu'; keys 28 w900; [ -d "$far/New folderNeu" ] || fail "no new folder: $(ls "$far")"
 $PROBE type 'zwei'; keys w100 +29 46 -29 w300 +29 38 -29 w300 +29 30 -29; $PROBE type "$HOME/here"; keys w100 28 w600 +29 47 -29 w1000; [ "$(cat "$HOME/here/zwei.txt")" = two ] || fail "copying from the server: $(ls "$HOME/here")"
 # A server that stops answering holds up its own folder and nothing else.

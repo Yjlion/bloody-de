@@ -89,14 +89,10 @@ pub fn read_file(path: str) -> (str, Encoding) needs { std.sys.Fs } fails { Unre
     decode(b)?
 }
 
-/// Saves so that a crash leaves either the old or the new text, and links, owner and permissions stay.
+/// Saves so that links, owner and permissions stay.
 pub fn write_file(path: str, text: str, mut e: Encoding) -> bool needs { ipc.Sock, std.sys.Fs } {
     let bytes = encode(text, mut e)
-    let real = follow(path)
-    // Where the file cannot be replaced, because of its owner or a folder closed to us, it is written over.
-    if xdg.exists(real) && ipc.replace_file(real, bytes) { return true }
-    std.sys.Fs.write(real, bytes) catch { _ => return false }
-    true
+    ipc.save_file(follow(path), bytes)
 }
 
 /// The name of the language the colours follow.
@@ -114,7 +110,7 @@ pub fn language_of(name: str) -> str {
     }
 }
 
-fn round(b: [u8], want: Encoding) -> bool {
+priv fn round(b: [u8], want: Encoding) -> bool {
     let (t, e) = decode(b) catch { _ => return false }
     if e != want { return false }
     let back = encode(t, mut e)
@@ -130,4 +126,30 @@ test "files keep their encoding" {
     let e = Encoding.Latin1
     assert encode("é€", mut e).len() == 5 && e == .Utf8
     assert language_of("a.tar.py") == "py" && language_of("README") == "" && language_of("x.CONF") == "toml"
+}
+
+test "saving keeps other names, new files are not private, and a closed folder is no obstacle" {
+    provide { std.sys.Host, ipc.Sock } {
+        let t = std.r#test.TempDir.with_prefix("edit")?
+        defer t.close_quiet()
+        let a = t.join("a.txt")?
+        let b = t.join("b.txt")?
+        let e = Encoding.Utf8
+        // A new file is as open as the user's umask lets it be.
+        assert write_file(a, "a long first text", mut e)
+        assert std.sys.Fs.stat(a)?.mode.to_u32() & 0x100 != 0 && std.sys.Fs.stat(a)?.mode.to_u32() & 0x24 != 0
+        // Two names of one file stay one file.
+        let _ = std.sys.Process.run_status(std.sys.Command { program: "ln", args: [a.clone(), b.clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 5_000_000_000 })?
+        assert write_file(a, "short", mut e)
+        assert std.sys.Fs.read_text(b)? == "short" && std.sys.Fs.read_text(a)? == "short"
+        // The folder takes no new files, but the file itself can be written.
+        let c = t.join("shut")?
+        std.sys.Fs.create_dir(c)?
+        assert write_file("$c/x.txt", "old", mut e)
+        let _ = std.sys.Process.run_status(std.sys.Command { program: "chmod", args: ["555", c.clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 5_000_000_000 })?
+        let ok = write_file("$c/x.txt", "newer", mut e)
+        let _ = std.sys.Process.run_status(std.sys.Command { program: "chmod", args: ["755", c.clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 5_000_000_000 })?
+        assert ok && std.sys.Fs.read_text("$c/x.txt")? == "newer"
+        assert !write_file("$c/none/x.txt", "x", mut e)
+    }
 }

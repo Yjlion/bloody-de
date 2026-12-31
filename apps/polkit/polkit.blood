@@ -38,16 +38,9 @@ fn pick_user(identities: dbus.Value, uid: u32, passwd: str) -> Option<auth.User>
         if kv.len() < 2 || kv[0].text() != "unix-user" { continue }
         let Some(v) = kv[1].at("uid") else { continue }
         let n = v.int()
-        for line in passwd.split("\n") {
-            let f: Vec<str> = []
-            for x in line.split(":") { f.push(x.clone()) }
-            if f.len() < 7 || f[2] != "$n" { continue }
-            let cut = f[4].find(",") catch { _ => f[4].len() }
-            let u = auth.User { name: f[0].clone(), full: f[4][0..cut].clone() }
-            if n == uid.to_i64() { return .Some(move u) }
-            if best is .None { best = .Some(move u) }
-            break
-        }
+        let Some(u) = auth.find_user(passwd, "$n") else { continue }
+        if n == uid.to_i64() { return .Some(u) }
+        if best is .None { best = .Some(u) }
     }
     best
 }
@@ -251,7 +244,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-fn who(n: u32) -> dbus.Value { dbus.Value.Struct([dbus.s("unix-user"), dbus.dict([("uid", dbus.Value.U32(n))])]) }
+priv fn who(n: u32) -> dbus.Value { dbus.Value.Struct([dbus.s("unix-user"), dbus.dict([("uid", dbus.Value.U32(n))])]) }
 
 test "polkit's user list prefers the person sitting here" {
     let passwd = "root:x:0:0:root:/root:/bin/sh\nana:x:1000:1000:Ana,,:/home/ana:/bin/sh\n"

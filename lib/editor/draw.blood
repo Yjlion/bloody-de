@@ -129,7 +129,7 @@ pub fn Area.draw<Msg>(a: Area, mut v: ui.View<Msg>, key: str, label: str, look: 
             .Move => if a.drag == .None { .Pass } else { .Send(send(.Drag { x: e.x, y: e.y })) }
             .Up { .. } | .Cancel => .Send(send(.Up))
             .Wheel { dx, dy, precise } => .Send(send(.Wheel { dx, dy, precise }))
-            .Key { key, .. } => if takes(key, e.mods) { .Send(send(.Key { key, mods: e.mods })) } else { .Pass }
+            .Key { key: k, .. } => if takes(k, e.mods) { .Send(send(.Key { key: k, mods: e.mods })) } else { .Pass }
             .Text { text } => .Send(send(.Text(text)))
             .Composing { text, .. } => .Send(send(.Composing(text)))
             _ => .Pass

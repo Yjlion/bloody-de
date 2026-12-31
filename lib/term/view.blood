@@ -535,7 +535,7 @@ pub fn Term.draw<Msg>(t: Term, mut v: ui.View<Msg>, key: str, label: str, look: 
             .Up { button } => .Send(send(.Up { x: e.x, y: e.y, button, mods: e.mods }))
             .Cancel => .Send(send(.Up { x: e.x, y: e.y, button: .Left, mods: e.mods }))
             .Wheel { dy, precise, .. } => .Send(send(.Wheel { x: e.x, y: e.y, dy, precise, mods: e.mods }))
-            .Key { key, .. } => if yours(key, e.mods) { .Pass } else { .Send(send(.Key { key, mods: e.mods })) }
+            .Key { key: k, .. } => if yours(k, e.mods) { .Pass } else { .Send(send(.Key { key: k, mods: e.mods })) }
             .Text { text } => .Send(send(.Text { text, mods: e.mods }))
             .Composing { text, .. } => .Send(send(.Composing(text)))
             .Focus => .Send(send(.Focus(true)))
