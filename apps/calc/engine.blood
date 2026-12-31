@@ -258,7 +258,7 @@ pub fn Num.plain(x: Num) -> str {
     if plain { d } else { "${d}e$e" }
 }
 
-fn check(text: str) -> str {
+priv fn check(text: str) -> str {
     let x = eval(text, ",", true, exact(7)) catch { Wrong { key } => return key }
     x.plain()
 }

@@ -133,7 +133,7 @@ fn State.paste(mut s: State, mut cmds: ui.Cmds<Msg>) needs { term.Tty, ui.Window
     if s.tabs[s.at].t.risky(text) { s.ask = .Paste(text); cmds.focus(ask_id()) } else { s.tabs[s.at].t.paste(text); cmds.focus(text_id()) }
 }
 
-fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, term.Tty, ui.WindowHost } {
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, term.Tty, ui.WindowHost } {
     if s.tabs.len() == 0 { return }
     if s.ask != .None && !(m is .AskYes | .AskBack | .Window(_) | .Settings | .Out(_) | .Ended(_) | .Gone(_) | .Flush) { return }
     match m {
@@ -369,7 +369,7 @@ fn read_args(args: [str]) -> (Vec<str>, str) {
     (argv, dir)
 }
 
-fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, term.Tty, ui.WindowHost, ui.WaylandHost } {
+fn run() needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, term.Tty, ui.WindowHost, ui.WaylandHost } {
     let s = State { ctx: shell.Context.open() }
     let (argv, dir) = read_args(std.os.args())
     if dir != "" { dir = xdg.to_path(dir) } else { dir = std.sys.Fs.resolve(".") catch { _ => xdg.home() } }
@@ -403,7 +403,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, term.Tty } { run() }; 0 }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, term.Tty } { run() }; 0 }
 
 test "command lines" {
     let (a, d) = read_args(["--working-directory", "/tmp", "-e", "vi", "-e", "a b"])

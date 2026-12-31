@@ -51,7 +51,7 @@ fn inside(c: f32, size: f32, view: f32) -> f32 {
     std.num.clamp<f32>(c, edge, 1.0 - edge)
 }
 
-fn near(a: f32, b: f32) -> bool { a - b < 0.01 && b - a < 0.01 }
+priv fn near(a: f32, b: f32) -> bool { a - b < 0.01 && b - a < 0.01 }
 
 test "pictures fit, fill and stay inside the window" {
     let a = place(200.0, 100.0, 100.0, 100.0, 0.0, 0.5, 0.5)

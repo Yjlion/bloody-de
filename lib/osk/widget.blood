@@ -79,14 +79,14 @@ fn popup<Msg>(mut v: ui.View<Msg>, b: Board, w: f32, h: f32, look: kit.Palette, 
 /// Types through the compositor. One per program that shows a keyboard.
 pub struct Typist { priv keys: wl.Keyboard, priv sent: bool = false }
 
-pub fn Typist.open(b: Board) -> Typist needs { ipc.Sock, std.sys.Env } fails { wl.Error, ipc.Error } {
+pub fn Typist.open(b: Board) -> Typist needs { ipc.Sock, std.sys.Env } fails { wl.Error } {
     let keys = wl.Keyboard.open()?
     keys.keymap(b.keymap)?
     Typist { keys: move keys }
 }
 
 /// Carries out what `Board.on` returned. Returns whether the keyboard should hide.
-pub fn Typist.run(mut t: Typist, b: Board, outs: [Out]) -> bool needs { ipc.Sock } fails { wl.Error, ipc.Error } {
+pub fn Typist.run(mut t: Typist, b: Board, outs: [Out]) -> bool needs { ipc.Sock } fails { wl.Error } {
     let hide = false
     for o in outs {
         match o {

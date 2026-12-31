@@ -251,7 +251,6 @@ fn State.facts(s: State) -> str {
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    let t = look.colors()
     let bar = !s.full || s.near
     let w = v.width()
     let h = std.num.max<f32>(v.height() - (if s.full { 0.0 } else { BAR }), 10.0)
