@@ -1,0 +1,67 @@
+/// A program on a pseudo terminal.
+namespace term
+
+extern service Tty {
+    fn open(argv: [u8], dir: [u8], cols: i32, rows: i32, mut pid: i32, mut watch: i32) -> i32 = "bloody_term_open"
+    fn read(fd: i32, mut out: [u8]) -> i64 = "bloody_term_read"
+    fn write(fd: i32, data: [u8]) -> i64 = "bloody_term_write"
+    fn resize(fd: i32, cols: i32, rows: i32, w: i32, h: i32) = "bloody_term_resize"
+    fn front(fd: i32) -> i32 = "bloody_term_front"
+    fn close(fd: i32) = "bloody_term_close"
+}
+
+pub struct Pty {
+    /// Readable when the program has printed something; -1 once it is closed.
+    pub fd: i32 = -1
+    pub pid: i32 = -1
+    /// Tells when the program has ended.
+    pub child: ipc.Child
+    /// Typed, but not taken by the terminal yet.
+    priv out: std.bytes.Bytes
+}
+
+/// Starts a program, or the user's shell if there are no words.
+pub fn Pty.start(argv: [str], dir: str, cols: u64, rows: u64) -> Pty needs { Tty } {
+    let words = std.bytes.Bytes.new()
+    for a in argv { words.push_str(a); words.push_byte(0) }
+    let pid: i32 = -1
+    let watch: i32 = -1
+    let fd = Tty.open(words.view_of(), std.bytes.of_str(dir), cols.to_i32(), rows.to_i32(), mut pid, mut watch)
+    Pty { fd, pid, child: ipc.Child { fd: watch }, out: std.bytes.Bytes.new() }
+}
+
+/// What the program printed, up to one portion. `.None` when there will be no more.
+pub fn Pty.read(p: Pty) -> Option<Vec<u8>> needs { Tty } {
+    if p.fd < 0 { return .None }
+    let buf: Vec<u8> = Vec.filled(65536, 0u8)
+    let n = Tty.read(p.fd, mut buf)
+    if n < 0 { return .None }
+    buf.truncate(n.to_u64())
+    .Some(buf)
+}
+
+pub fn Pty.send(mut p: Pty, data: [u8]) needs { Tty } {
+    if p.fd < 0 { return }
+    p.out.push_bytes(data)
+    p.flush()
+}
+
+/// Whether something still has to be sent: call `flush` again soon.
+pub fn Pty.pending(p: Pty) -> bool { p.fd >= 0 && p.out.len() > 0 }
+
+pub fn Pty.flush(mut p: Pty) needs { Tty } {
+    while p.fd >= 0 && p.out.len() > 0 {
+        let n = Tty.write(p.fd, p.out.view_range(0, std.num.min<u64>(p.out.len(), 4096)))
+        if n < 0 { p.out.clear(); return }
+        if n == 0 { return }
+        p.out.consume(n.to_u64())
+    }
+}
+
+pub fn Pty.resize(p: Pty, cols: u64, rows: u64, w: f32, h: f32) needs { Tty } { if p.fd >= 0 { Tty.resize(p.fd, cols.to_i32(), rows.to_i32(), w.to_i32(), h.to_i32()) } }
+
+/// The process group that has the terminal now; the shell's own number while it waits for a command.
+pub fn Pty.front(p: Pty) -> i32 needs { Tty } { if p.fd >= 0 { Tty.front(p.fd) } else { -1 } }
+
+/// Hangs up. Programs on the terminal are told so by the system.
+pub fn Pty.close(mut p: Pty) needs { Tty } { Tty.close(p.fd); p.fd = -1; p.out.clear() }

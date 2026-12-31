@@ -125,6 +125,67 @@ C
     keys +125 16 -125 w100; kill $p 2>/dev/null
 }
 
+# The terminal's text, which is long and changes, holds something.
+says() { python3 tests/a11y.py bloody-terminal --read "${2:-Text of Terminal}" | grep -F -- "$1" > /dev/null || fail "the terminal does not show $1"; }
+terminal() {
+    export SHELL=/bin/bash LC_ALL=C.UTF-8; printf "PS1='\$ '\nHISTFILE=\n" > "$HOME/.bashrc"; mkdir -p "$HOME/deep/er"
+    cat > "$HOME/show.sh" <<'SH'
+printf '\033[1mbold\033[0m \033[4munder\033[0m \033[7minverse\033[0m \033[9mgone\033[0m \033[2mdim\033[0m\n'
+for i in 0 1 2 3 4 5 6 7; do printf "\033[3${i}mink$i \033[9${i}mINK$i \033[0;4${i}m  \033[0m "; done; echo
+for i in $(seq 0 4 255); do printf "\033[48;2;$i;$((255-i));160m \033[0m"; done; echo
+printf '\u250c\u2500\u2500\u252c\u2500\u2500\u2510 \u2554\u2550\u2550\u2557\n\u2502ab\u2502cd\u2502 \u2551ef\u2551 \u2591\u2592\u2593\u2588\u2584\u2580\n\u2514\u2500\u2500\u2534\u2500\u2500\u2518 \u255a\u2550\u2550\u255d\n'
+echo '日本語のテキスト|'; echo '你好,世界|'; echo 'السلام عليكم|'; echo 'שלום|'; printf 'e\u0301a\u0308|\n'
+SH
+    "$BIN/bloody-terminal" --working-directory "$HOME/deep" & p=$!; sleep 1.5
+    $PROBE type 'bash ~/show.sh'; keys w100 28 w600; shot terminal
+    [ -n "${LOOK:-}" ] && { keys +42 68 -42 w400; shot terminal-more; kill $p; return; }
+    tree bloody-terminal; says "日本語のテキスト|"; says "السلام عليكم|"
+    $PROBE type 'pwd; tty; tput cols; echo $TERM $COLORTERM > ~/kind'; keys w100 28 w400; says "$HOME/deep"; says /dev/pts/
+    [ "$(cat "$HOME/kind")" = "xterm-256color truecolor" ] || fail "TERM: $(cat "$HOME/kind")"
+    # Typed Arabic and Japanese arrive as typed; Ctrl+C, Alt and the arrow keys do their work.
+    $PROBE type 'printf %s "سلام 日本" > ~/typed'; keys w100 28 w200; [ "$(cat "$HOME/typed")" = "سلام 日本" ] || fail "typed text: $(cat "$HOME/typed")"
+    $PROBE type 'sleep 60; echo slept'; keys w100 28 w200 +29 46 -29 w200; $PROBE type 'one two'; keys +56 14 -56 w50; $PROBE type 'three'; keys 102 w50; $PROBE type 'echo '; keys w50 28 w300; says "one three"
+    $PROBE type 'echo '; (sleep 0.6; shot terminal-ime) & $PROBE ime にほん 日本; keys w100 28 w300; says "echo 日本"
+    # A program for the whole window that takes keys and the mouse, then back to the shell's text.
+    cat > "$HOME/full.py" <<'PY'
+import curses
+def run(w):
+    curses.mousemask(curses.ALL_MOUSE_EVENTS); curses.start_color(); curses.init_pair(1, curses.COLOR_WHITE, curses.COLOR_BLUE); w.bkgd(" ", curses.color_pair(1)); w.box(); got = []
+    while True:
+        k = w.getch()
+        got.append(str(curses.getmouse()[1:3]) if k == curses.KEY_MOUSE else curses.keyname(k).decode())
+        w.addstr(2, 3, " ".join(got) + " %dx%d" % (w.getmaxyx()[1], w.getmaxyx()[0])); w.refresh()
+        if k == ord("q"): return got
+print("got", *curses.wrapper(run))
+PY
+    $PROBE type 'python3 ~/full.py'; keys w100 28 w700 105 w50 63 w50 +29 18 -29 w100; $PROBE pointer 1280x720 300,300 w200; shot terminal-full; $PROBE type 'q'; sleep 0.4
+    says "one three"; says "got KEY_LEFT KEY_F(5) ^E (10, "
+    # Thousands of lines, looked through and searched.
+    s=$(date +%s%N); $PROBE type 'seq 100000; touch ~/printed'; keys w100 28; for i in $(seq 100); do [ -e "$HOME/printed" ] && break; sleep 0.1; done; [ -e "$HOME/printed" ] || fail "printing is too slow"
+    echo "printing 100000 lines took $((($(date +%s%N) - s) / 1000000)) ms"; sleep 0.5
+    keys +42 104 104 -42 w300; shot terminal-back
+    keys +29 +42 33 -42 -29 w300; $PROBE type '99123'; keys w100 28 w400; shot terminal-find; says 99123; $PROBE type 'x'; keys w100 28 w300; has bloody-terminal "was not found"; keys 1 w300
+    # Copying, then pasting: one line at once, several only after a question.
+    keys +29 38 -29 w200; $PROBE type 'bind "set enable-bracketed-paste off"; clear; echo copyme'; keys w100 28 w300; 
+    $PROBE type 'printf "echo p%s\n" 1 2'; keys w100 28 w300 +29 +42 30 46 -42 -29 w300 +29 +42 47 -42 -29 w500
+    has bloody-terminal "Paste several lines?"; tree bloody-terminal; shot terminal-paste; keys 1 w300; says 'echo p2'; python3 tests/a11y.py bloody-terminal --read 'Text of Terminal' | grep -c 'copyme' | grep -qx 1 || fail 'Cancel pasted all the same'
+    # A second tab starts in the same folder; closing one with a running program asks.
+    $PROBE type 'cd er'; keys w100 28 w200 +29 +42 20 -42 -29 w700; $PROBE type 'pwd > ~/where; sleep 77'; keys w100 28 w300; [ "$(cat "$HOME/where")" = "$HOME/deep/er" ] || fail "the new tab is in $(cat "$HOME/where")"
+    shot terminal-tabs; keys +29 +42 17 -42 -29 w400; has bloody-terminal "Close the terminal?"; keys 1 w200; pgrep -f 'sleep 77' > /dev/null || fail "Cancel stopped the program"
+    keys +29 +42 17 -42 -29 w400 15 w100 28 w500; pgrep -f 'sleep 77' > /dev/null && fail "the program outlived its tab"
+    keys +29 13 -29 w100 +29 13 -29 w300; grep "^size = 15" "$settings" > /dev/null || fail "the text size was not kept"; shot terminal-large
+    $PROBE type 'exit'; keys w100 28 w600; kill -0 $p 2>/dev/null && { fail "the window outlived its shell"; kill $p; }
+    wait $p 2>/dev/null
+    # Programs given on the command line. One that fails leaves its message.
+    "$BIN/bloody-terminal" -e sh -c 'echo ran > ~/ran; exit 0'; [ "$(cat "$HOME/ran" 2>/dev/null)" = ran ] || fail "-e did not run"
+    "$BIN/bloody-terminal" -e sh -c 'echo no good; exit 3' & p=$!; sleep 1.5; says "no good"; has bloody-terminal "ended with code 3"; keys +29 +42 17 -42 -29 w500; kill -0 $p 2>/dev/null && { fail "the ended terminal did not close"; kill $p; }
+    # What a program may not do: read or fill the clipboard, or answer in the user's name with the title.
+    cat > "$HOME/evil.sh" <<'SH'
+printf '\033]52;c;ZXZpbA==\a\033]2;evil title\a'; sleep 0.2; stty -icanon -echo min 0 time 3; printf '\033]52;c;?\a\033[21t'; head -c 200 | od -c > ~/got; stty sane; sleep 3
+SH
+    "$BIN/bloody-terminal" -e sh "$HOME/evil.sh" & p=$!; sleep 2.4; [ "$(cat "$HOME/got")" = 0000000 ] || fail "the terminal answered: $(cat "$HOME/got")"; kill $p
+}
+
 files() {
     dir=$HOME/work; mkdir -p "$dir/Photos" "$dir/Music/old" "$HOME/Documents"
     printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
@@ -224,6 +285,6 @@ settings() {
     kill $p $mock
 }
 
-for app in ${APPS:-calc view edit files settings}; do $app; done
+for app in ${APPS:-calc view edit terminal files settings}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

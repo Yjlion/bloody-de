@@ -596,3 +596,13 @@ name = "电脑名称"
 processor = "处理器"
 memory = "内存"
 text = "bloody-de 是采用 MIT 许可证的自由软件,使用 Blood 语言编写。"
+
+[term]
+title = "终端"
+new_tab = "新建标签页"
+not_started = "无法启动程序"
+ended = "程序已结束，代码 {code}"
+paste_title = "粘贴多行？"
+paste_text = "程序可能会立即将每一行作为命令执行。"
+close_title = "关闭终端？"
+close_text = "其中仍有程序在运行，它将被停止。"

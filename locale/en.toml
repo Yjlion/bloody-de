@@ -610,3 +610,13 @@ name = "Computer name"
 processor = "Processor"
 memory = "Memory"
 text = "bloody-de is free software under the MIT licence, written in the Blood language."
+
+[term]
+title = "Terminal"
+new_tab = "New tab"
+not_started = "The program could not be started"
+ended = "The program ended with code {code}"
+paste_title = "Paste several lines?"
+paste_text = "The program may run each line as a command at once."
+close_title = "Close the terminal?"
+close_text = "A program is still running in it and will be stopped."

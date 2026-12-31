@@ -3,7 +3,7 @@
 # The packages end up in out/DISTRO/packages.
 set -eu
 d=$1; cd "$(dirname "$0")/.."
-progs="session panel desktop lock polkit keyboard greeter calc view edit files settings portal"
+progs="session panel desktop lock polkit keyboard greeter calc view edit terminal files settings portal"
 out=out/$d/release; stage=out/$d/stage
 rm -rf "$stage"; mkdir -p "$out" "$stage"
 export BLOODY_IMAGE=bloody-de/$d BLOOD_CPU=generic BLOODY_RPATH=/usr/lib/bloody-de

@@ -1,0 +1,421 @@
+/// The screen of a terminal: its characters, the lines that scrolled out, and the actions programs ask for.
+namespace term
+
+pub const BOLD: u16 = 1
+pub const DIM: u16 = 2
+pub const ITALIC: u16 = 4
+pub const UNDERLINE: u16 = 8
+pub const INVERSE: u16 = 16
+pub const HIDDEN: u16 = 32
+pub const STRIKE: u16 = 64
+/// The first of the two cells of a wide character, and the second.
+pub const WIDE: u16 = 128
+pub const TAIL: u16 = 256
+
+/// Colours: 0 is the usual one, `INDEXED` marks one of 256, `DIRECT` red, green and blue.
+pub const INDEXED: u32 = 0x1000000
+pub const DIRECT: u32 = 0x2000000
+
+@derive(Copy, Eq, Show)
+pub struct Cell { pub ch: u32 = 32, pub fg: u32 = 0, pub bg: u32 = 0, pub attr: u16 = 0 }
+
+pub struct Line {
+    pub cells: Vec<Cell> = []
+    /// Goes on in the next line, which only starts there because this one was full.
+    pub wrapped: bool = false
+    /// Accents and other marks that belong to the character in a column.
+    pub marks: Vec<(u64, u32)> = []
+}
+
+fn untouched(c: Cell) -> bool { c.ch == 32 && c.fg == 0 && c.bg == 0 && c.attr == 0 }
+
+fn blank(cols: u64, pen: Cell) -> Line { Line { cells: Vec.filled(cols, Cell { bg: pen.bg }) } }
+
+/// The characters from column `from` up to `to`, without blanks at the end if `trim`.
+pub fn Line.text(l: Line, from: u64, to: u64, trim: bool) -> str {
+    let end = std.num.min<u64>(to, l.cells.len())
+    if trim { while end > from && l.cells[end - 1].ch == 32 { end -= 1 } }
+    let out = ""
+    for i in from..end {
+        let c = l.cells[i]
+        if c.attr & TAIL != 0 { continue }
+        out.push_char(scalar(c.ch))
+        if l.marks.len() > 0 { for (at, m) in l.marks { if at == i { out.push_char(scalar(m)) } } }
+    }
+    out
+}
+
+/// `ch` if it is a character at all.
+pub fn scalar(ch: u32) -> std.text.Char { if ch < 0x110000 && (ch < 0xd800 || ch > 0xdfff) { std.text.Char(ch) } else { std.text.Char(0xfffd) } }
+
+@derive(Copy, Eq)
+pub enum Shape { Block, Underline, Bar }
+
+/// Which movements of the mouse a program wants to hear about.
+@derive(Copy, Eq)
+pub enum Mouse { Off, Press, Drag, All }
+
+@derive(Copy)
+struct Saved { row: u64 = 0, col: u64 = 0, pen: Cell = Cell {}, origin: bool = false, graphics: [bool; 2] = [false, false], shift: u64 = 0 }
+
+pub struct Screen {
+    pub cols: u64
+    pub rows: u64
+    /// The lines on the screen; always `rows` of them.
+    pub grid: Vec<Line> = []
+    pub history: std.VecDeque<Line>
+    pub limit: u64 = 10000
+    /// How many lines were dropped from the front of the history, so that lines keep their numbers.
+    pub gone: u64 = 0
+    /// The other screen while a program such as an editor uses the whole window.
+    other: Option<Vec<Line>> = .None
+    pub row: u64 = 0
+    pub col: u64 = 0
+    /// The last column is written; the next character goes to a new line.
+    full: bool = false
+    pen: Cell = Cell {}
+    saved: Saved = Saved {}
+    other_saved: Saved = Saved {}
+    top: u64 = 0
+    bottom: u64 = 0
+    tabs: Vec<bool> = []
+    // Modes.
+    insert: bool = false
+    new_line: bool = false
+    origin: bool = false
+    wrap: bool = true
+    pub reverse: bool = false
+    pub cursor: bool = true
+    pub shape: Shape = .Block
+    pub app_cursor: bool = false
+    pub app_keypad: bool = false
+    pub bracketed: bool = false
+    pub focus_reports: bool = false
+    pub mouse: Mouse = .Off
+    pub mouse_sgr: bool = false
+    pub alternate_scroll: bool = true
+    // Line drawing characters in the two character sets, and which one is in use.
+    graphics: [bool; 2] = [false, false]
+    shift: u64 = 0
+    last: u32 = 32
+    pub title: str = ""
+    /// What the program is to be told.
+    pub answers: Vec<u8> = []
+    pub bell: bool = false
+    /// The usual colours, for programs that ask, and the changed ones of the 256.
+    pub ink: u32 = 0xffffff
+    pub paper: u32 = 0
+    parser: Parser
+}
+
+pub fn Screen.new(cols: u64, rows: u64) -> Screen {
+    let s = Screen { cols, rows, history: std.VecDeque.new<Line>(), parser: Parser.new() }
+    s.clean()
+    s
+}
+
+/// An empty screen with everything as at the start. The history stays.
+fn Screen.clean(mut s: Screen) {
+    s.other = .None
+    s.pen = Cell {}
+    s.grid.clear()
+    for _ in 0..s.rows { s.grid.push(blank(s.cols, s.pen)) }
+    s.row = 0; s.col = 0; s.full = false
+    s.saved = Saved {}; s.other_saved = Saved {}
+    s.top = 0; s.bottom = s.rows - 1
+    s.usual_tabs()
+    s.insert = false; s.new_line = false; s.origin = false; s.wrap = true; s.reverse = false; s.cursor = true; s.shape = .Block
+    s.app_cursor = false; s.app_keypad = false; s.bracketed = false; s.focus_reports = false; s.mouse = .Off; s.mouse_sgr = false; s.alternate_scroll = true
+    s.graphics = [false, false]; s.shift = 0; s.last = 32
+}
+
+fn Screen.usual_tabs(mut s: Screen) { s.tabs.clear(); for i in 0..s.cols { s.tabs.push(i % 8 == 0) } }
+
+/// Whether a program uses the whole window, without a history.
+pub fn Screen.alternate(s: Screen) -> bool { s.other is .Some(_) }
+
+/// The number of the first line on the screen. Line numbers count from the first line ever printed.
+pub fn Screen.first(s: Screen) -> u64 { s.gone + s.history.len() }
+
+/// A line by its number; `.None` if it is gone.
+pub fn Screen.line(s: Screen, n: u64) -> Option<view Line> {
+    if n < s.gone { return .None }
+    let i = n - s.gone
+    let h = s.history.len()
+    if i < h { return s.history.get(i) }
+    if i - h < s.grid.len() { .Some(s.grid[i - h]) } else { .None }
+}
+
+fn Screen.answer(mut s: Screen, text: str) {
+    // A program that asks without ever reading must not fill the memory.
+    if s.answers.len() < 65536 { for b in std.bytes.of_str(text) { s.answers.push(b) } }
+}
+
+// ---- Writing
+
+/// Whether the character stands on the one before it.
+fn joins(ch: u32) -> bool { ch >= 0x300 && std.text.char_width(scalar(ch)) == 0 }
+
+/// The line drawing set of the VT100, from `` ` `` to `~`.
+const DRAWING: [u32; 31] = [0x25c6, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a, 0xb0, 0xb1, 0x2424, 0x240b, 0x2518, 0x2510, 0x250c, 0x2514, 0x253c, 0x23ba, 0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534, 0x252c, 0x2502, 0x2264, 0x2265, 0x3c0, 0x2260, 0xa3, 0xb7]
+
+fn Screen.put(mut s: Screen, raw: u32) {
+    let ch = if s.graphics[s.shift] && raw >= 0x60 && raw < 0x7f { DRAWING[(raw - 0x60).to_u64()] } else { raw }
+    let w: u64 = if ch < 0x300 { 1 } else { std.num.min<u64>(std.text.char_width(scalar(ch)), 2) }
+    if joins(ch) { s.join(ch); return }
+    if w == 0 { return }
+    if s.full && s.wrap { s.grid[s.row].wrapped = true; s.col = 0; s.feed_line() }
+    s.full = false
+    if w == 2 {
+        if s.cols < 2 { return }
+        if s.col + 1 >= s.cols {
+            if !s.wrap { return }
+            s.grid[s.row].wrapped = true; s.col = 0; s.feed_line()
+        }
+    }
+    if s.insert { s.open_cells(w) }
+    s.clear_halves(s.col, s.col + w)
+    let attr = s.pen.attr | (if w == 2 { WIDE } else { 0u16 })
+    s.grid[s.row].cells[s.col] = Cell { ch, attr, ..s.pen }
+    if w == 2 { s.grid[s.row].cells[s.col + 1] = Cell { ch: 32, attr: s.pen.attr | TAIL, ..s.pen } }
+    s.last = ch
+    if s.col + w >= s.cols { s.col = s.cols - 1; s.full = true } else { s.col += w }
+}
+
+/// Adds a mark to the character before the cursor. A few are enough for every language.
+fn Screen.join(mut s: Screen, ch: u32) {
+    let at = if s.full { s.col } else if s.col > 0 { s.col - 1 } else { return }
+    if at > 0 && s.grid[s.row].cells[at].attr & TAIL != 0 { at -= 1 }
+    let n: u64 = 0
+    for (c, _) in s.grid[s.row].marks { if c == at { n += 1 } }
+    if n < 6 { s.grid[s.row].marks.push((at, ch)) }
+}
+
+/// Makes room in the current line before the columns `from` up to `to` are written: half a wide character cannot
+/// stay, and old marks go.
+fn Screen.clear_halves(mut s: Screen, from: u64, to: u64) {
+    let r = s.row
+    if from < s.cols && s.grid[r].cells[from].attr & TAIL != 0 && from > 0 { s.grid[r].cells[from - 1].ch = 32; s.grid[r].cells[from - 1].attr = 0 }
+    if to < s.cols && s.grid[r].cells[to].attr & TAIL != 0 { s.grid[r].cells[to].attr = 0 }
+    if s.grid[r].marks.len() > 0 { s.grid[r].marks.retain(|m: (u64, u32)| -> bool { m.0 < from || m.0 >= to }) }
+}
+
+/// Moves the marks from column `from` on by `by` columns.
+fn Screen.shift_marks(mut s: Screen, from: u64, by: i64) {
+    if s.grid[s.row].marks.len() == 0 { return }
+    let kept: Vec<(u64, u32)> = []
+    for (c, m) in s.grid[s.row].marks {
+        if c < from { kept.push((c, m)); continue }
+        let to = c.to_i64() + by
+        if to >= from.to_i64() && to < s.cols.to_i64() { kept.push((to.to_u64(), m)) }
+    }
+    s.grid[s.row].marks = move kept
+}
+
+fn Screen.open_cells(mut s: Screen, n: u64) {
+    let k = std.num.min<u64>(n, s.cols - s.col)
+    s.clear_halves(s.col, s.col)
+    let c = s.cols
+    while c > s.col + k { c -= 1; s.grid[s.row].cells[c] = s.grid[s.row].cells[c - k] }
+    for i in s.col..s.col + k { s.grid[s.row].cells[i] = Cell { bg: s.pen.bg } }
+    let last = s.cols - 1
+    if s.grid[s.row].cells[last].attr & WIDE != 0 { s.grid[s.row].cells[last] = Cell { bg: s.pen.bg } }
+    s.shift_marks(s.col, k.to_i64())
+}
+
+fn Screen.drop_cells(mut s: Screen, n: u64) {
+    let k = std.num.min<u64>(n, s.cols - s.col)
+    s.clear_halves(s.col, s.col + k)
+    for i in s.col..s.cols { s.grid[s.row].cells[i] = if i + k < s.cols { s.grid[s.row].cells[i + k] } else { Cell { bg: s.pen.bg } } }
+    s.shift_marks(s.col, 0 - k.to_i64())
+    s.grid[s.row].wrapped = false
+}
+
+fn Screen.erase(mut s: Screen, row: u64, from: u64, to: u64) {
+    let keep = s.row
+    s.row = row
+    let end = std.num.min<u64>(to, s.cols)
+    if from < end {
+        s.clear_halves(from, end)
+        for i in from..end { s.grid[row].cells[i] = Cell { bg: s.pen.bg } }
+        if end == s.cols { s.grid[row].wrapped = false }
+    }
+    s.row = keep
+}
+
+// ---- Lines
+
+/// Down one line; at the bottom of the scrolling part everything moves up.
+fn Screen.feed_line(mut s: Screen) {
+    if s.row == s.bottom { s.scroll_up(1) } else if s.row + 1 < s.rows { s.row += 1 }
+}
+
+fn Screen.add_line(mut s: Screen, at: u64) { s.grid.insert(at, blank(s.cols, s.pen)) catch { _ => s.grid.push(blank(s.cols, s.pen)) } }
+
+fn Screen.scroll_up(mut s: Screen, n: u64) {
+    for _ in 0..std.num.min<u64>(n, s.bottom - s.top + 1) {
+        let l = s.grid.remove(s.top) catch { _ => return }
+        // Only what leaves at the top of the window is worth keeping.
+        if s.top == 0 && s.other is .None { s.keep(move l) }
+        s.add_line(s.bottom)
+    }
+}
+
+fn Screen.keep(mut s: Screen, move l: Line) {
+    s.history.push_back(move l)
+    while s.history.len() > s.limit { let _ = s.history.pop_front(); s.gone += 1 }
+}
+
+fn Screen.scroll_down(mut s: Screen, n: u64) {
+    for _ in 0..std.num.min<u64>(n, s.bottom - s.top + 1) {
+        let _ = s.grid.remove(s.bottom) catch { _ => return }
+        s.add_line(s.top)
+    }
+}
+
+/// Inserts (or removes) lines at the cursor, within the scrolling part.
+fn Screen.edit_lines(mut s: Screen, n: u64, add: bool) {
+    if s.row < s.top || s.row > s.bottom { return }
+    let top = s.top
+    s.top = s.row
+    // These lines were not read to the end; they do not belong in the history.
+    if add { s.scroll_down(n) } else {
+        for _ in 0..std.num.min<u64>(n, s.bottom - s.top + 1) { let _ = s.grid.remove(s.row) catch { _ => break }; s.add_line(s.bottom) }
+    }
+    s.top = top
+    s.col = 0; s.full = false
+}
+
+fn Screen.go(mut s: Screen, row: i64, col: i64) {
+    let (lo, hi) = if s.origin { (s.top, s.bottom) } else { (0u64, s.rows - 1) }
+    s.row = std.num.clamp<i64>(row + (if s.origin { s.top.to_i64() } else { 0 }), lo.to_i64(), hi.to_i64()).to_u64()
+    s.col = std.num.clamp<i64>(col, 0, s.cols.to_i64() - 1).to_u64()
+    s.full = false
+}
+
+/// Moves up or down, but not out of the scrolling part if the cursor is in it.
+fn Screen.vertical(mut s: Screen, by: i64) {
+    let lo = if s.row >= s.top { s.top } else { 0 }
+    let hi = if s.row <= s.bottom { s.bottom } else { s.rows - 1 }
+    s.row = std.num.clamp<i64>(s.row.to_i64() + by, lo.to_i64(), hi.to_i64()).to_u64()
+    s.full = false
+}
+
+fn Screen.sideways(mut s: Screen, by: i64) { s.col = std.num.clamp<i64>(s.col.to_i64() + by, 0, s.cols.to_i64() - 1).to_u64(); s.full = false }
+
+fn Screen.tab(mut s: Screen, n: u64, back: bool) {
+    for _ in 0..std.num.min<u64>(n, s.cols) {
+        if back { while s.col > 0 { s.col -= 1; if s.tabs[s.col] { break } } }
+        else { while s.col + 1 < s.cols { s.col += 1; if s.tabs[s.col] { break } } }
+    }
+    s.full = false
+}
+
+fn Screen.save(mut s: Screen) { s.saved = Saved { row: s.row, col: s.col, pen: s.pen, origin: s.origin, graphics: s.graphics, shift: s.shift } }
+
+fn Screen.restore(mut s: Screen) {
+    let k = s.saved
+    s.row = std.num.min<u64>(k.row, s.rows - 1); s.col = std.num.min<u64>(k.col, s.cols - 1)
+    s.pen = k.pen; s.origin = k.origin; s.graphics = k.graphics; s.shift = k.shift; s.full = false
+}
+
+/// Switches between the usual screen and the one without a history.
+fn Screen.switch(mut s: Screen, on: bool, clear: bool) {
+    if on == s.alternate() { if on && clear { for r in 0..s.rows { s.erase(r, 0, s.cols) } }; return }
+    if on {
+        let fresh: Vec<Line> = []
+        for _ in 0..s.rows { fresh.push(blank(s.cols, s.pen)) }
+        s.other = .Some(std.mem.replace(mut s.grid, move fresh))
+    } else if std.mem.replace(mut s.other, .None) is .Some(old) { s.grid = move old }
+    let k = s.saved
+    s.saved = s.other_saved
+    s.other_saved = k
+    s.top = 0; s.bottom = s.rows - 1; s.full = false
+}
+
+// ---- Size
+
+/// Gives the screen another size. Lines that were only cut by the old width are put together again.
+pub fn Screen.resize(mut s: Screen, cols: u64, rows: u64) {
+    if cols == 0 || rows == 0 || (cols == s.cols && rows == s.rows) { return }
+    if std.mem.replace(mut s.other, .None) is .Some(old) {
+        // The usual screen waits behind this one. It is laid out with its own cursor, the saved one.
+        let front = std.mem.replace(mut s.grid, move old)
+        let (row, col, full) = (s.row, s.col, s.full)
+        s.row = std.num.min<u64>(s.other_saved.row, s.rows - 1); s.col = std.num.min<u64>(s.other_saved.col, s.cols - 1); s.full = false
+        s.lay_out(cols, rows)
+        s.other_saved.row = s.row; s.other_saved.col = s.col
+        for l in mut front { fit(mut l, cols) }
+        while front.len() > rows { if row + 1 < front.len() { let _ = front.pop() catch { _ => break } } else { let _ = front.remove(0) catch { _ => break }; row = if row > 0 { row - 1 } else { 0 } } }
+        while front.len() < rows { front.push(blank(cols, Cell {})) }
+        s.other = .Some(std.mem.replace(mut s.grid, move front))
+        s.row = std.num.min<u64>(row, rows - 1); s.col = std.num.min<u64>(col, cols - 1); s.full = full && col + 1 == cols
+    } else { s.lay_out(cols, rows) }
+    s.cols = cols
+    s.rows = rows
+    s.top = 0; s.bottom = rows - 1
+    s.usual_tabs()
+}
+
+fn fit(mut l: Line, cols: u64) {
+    if l.cells.len() > cols { l.cells.truncate(cols); if l.cells[cols - 1].attr & WIDE != 0 { l.cells[cols - 1] = Cell {} } }
+    while l.cells.len() < cols { l.cells.push(Cell {}) }
+    l.wrapped = false
+    l.marks.retain(|m: (u64, u32)| -> bool { m.0 < cols })
+}
+
+/// Lays out history and grid for a new size and finds the cursor's new place.
+fn Screen.lay_out(mut s: Screen, cols: u64, rows: u64) {
+    // Empty lines under the cursor give way first.
+    while s.grid.len() > s.row + 1 && s.grid[s.grid.len() - 1].text(0, s.cols, true) == "" { let _ = s.grid.pop() catch { _ => break } }
+    let all: Vec<Line> = []
+    let old = std.mem.replace(mut s.history, std.VecDeque.new<Line>())
+    loop { let Some(l) = old.pop_front() else { break }; all.push(move l) }
+    let cursor_line = all.len() + s.row
+    for l in move std.mem.take(mut s.grid) { all.push(l) }
+    let out: Vec<Line> = []
+    let at_row: u64 = 0
+    let at_col = std.num.min<u64>(s.col, cols - 1)
+    if cols == s.cols { out = move all; at_row = cursor_line } else {
+        let cells: Vec<Cell> = []
+        let marks: Vec<(u64, u32)> = []
+        let cursor: Option<u64> = .None
+        for i in 0..all.len() {
+            let last = !all[i].wrapped || i + 1 == all.len()
+            let n = all[i].cells.len()
+            // A gap before a wide character that did not fit is not part of the text.
+            if last { while n > 0 && untouched(all[i].cells[n - 1]) && !(i == cursor_line && n <= s.col) { n -= 1 } }
+            else if n > 0 && i + 1 < all.len() && untouched(all[i].cells[n - 1]) && all[i + 1].cells.len() > 0 && all[i + 1].cells[0].attr & WIDE != 0 { n -= 1 }
+            if i == cursor_line { cursor = .Some(cells.len() + std.num.min<u64>(s.col, n)) }
+            for (c, m) in all[i].marks { if c < n { marks.push((cells.len() + c, m)) } }
+            for k in 0..n { cells.push(all[i].cells[k]) }
+            if !last { continue }
+            let from: u64 = 0
+            loop {
+                let to = std.num.min<u64>(from + cols, cells.len())
+                if to < cells.len() && to > from + 1 && cells[to].attr & TAIL != 0 { to -= 1 }
+                let l = Line { wrapped: to < cells.len() }
+                for k in from..to { l.cells.push(cells[k]) }
+                while l.cells.len() < cols { l.cells.push(Cell {}) }
+                for (c, m) in marks { if c >= from && c < to { l.marks.push((c - from, m)) } }
+                if cursor is .Some(c) && c >= from && (c < to || to == cells.len()) { at_row = out.len(); at_col = std.num.min<u64>(c - from, cols - 1); cursor = .None }
+                out.push(move l)
+                from = to
+                if from >= cells.len() { break }
+            }
+            cells.clear(); marks.clear()
+        }
+    }
+    let first = if out.len() > rows { out.len() - rows } else { 0 }
+    // The cursor stays in view.
+    if at_row < first { first = at_row }
+    let i: u64 = 0
+    for l in move out {
+        if i < first { s.keep(l) } else if s.grid.len() < rows { s.grid.push(l) }
+        i += 1
+    }
+    while s.grid.len() < rows { s.grid.push(blank(cols, Cell {})) }
+    s.row = std.num.min<u64>(at_row - first, rows - 1)
+    s.col = at_col
+    s.full = false
+}

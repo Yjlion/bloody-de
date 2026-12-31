@@ -1,0 +1,370 @@
+/// The control sequences of terminals like xterm.
+namespace term
+
+@derive(Copy, Eq)
+enum At { Ground, Escape, Between, Control, Command, Skip }
+
+struct Parser {
+    at: At = .Ground
+    /// Numbers of a control sequence. `subs` marks those that came after a colon.
+    nums: Vec<u32> = []
+    subs: Vec<bool> = []
+    some: bool = false
+    mark: u8 = 0
+    between: u8 = 0
+    text: Vec<u8> = []
+    /// An escape character arrived inside a command: a backslash ends it.
+    closing: bool = false
+    // A character of several bytes.
+    left: u64 = 0
+    ch: u32 = 0
+    least: u32 = 0
+}
+
+fn Parser.new() -> Parser { Parser {} }
+
+const MOST_NUMBERS: u64 = 32
+const MOST_TEXT: u64 = 4096
+
+/// Takes what a program printed.
+pub fn Screen.feed(mut s: Screen, data: [u8]) { for b in data { s.byte(b) } }
+
+fn Screen.byte(mut s: Screen, b: u8) {
+    if s.parser.left > 0 {
+        if b & 0xc0 == 0x80 {
+            s.parser.ch = s.parser.ch << 6 | (b & 0x3f).to_u32()
+            s.parser.left -= 1
+            if s.parser.left == 0 { let ch = s.parser.ch; s.put(if ch < s.parser.least || scalar(ch) != ch { 0xfffd } else { ch }) }
+            return
+        }
+        s.parser.left = 0
+        s.put(0xfffd)
+    }
+    match s.parser.at {
+        .Ground => {
+            if b < 32 || b == 127 { s.control(b) } else if b < 128 { s.put(b.to_u32()) }
+            else if b >= 0xc2 && b < 0xe0 { s.parser.left = 1; s.parser.ch = (b & 0x1f).to_u32(); s.parser.least = 0x80 }
+            else if b >= 0xe0 && b < 0xf0 { s.parser.left = 2; s.parser.ch = (b & 0x0f).to_u32(); s.parser.least = 0x800 }
+            else if b >= 0xf0 && b < 0xf5 { s.parser.left = 3; s.parser.ch = (b & 0x07).to_u32(); s.parser.least = 0x10000 }
+            else { s.put(0xfffd) }
+        }
+        .Command | .Skip => s.collect(b)
+        // Everything else can be broken off, and simple controls work even inside a sequence.
+        _ => {
+            if b == 0x1b { s.begin(); return }
+            if b == 0x18 || b == 0x1a { s.parser.at = .Ground; return }
+            if b < 32 { s.control(b); return }
+            if b >= 127 { if b > 127 { s.parser.at = .Ground }; return }
+            match s.parser.at {
+                .Escape => s.escape(b)
+                .Between => if b >= 0x30 { s.parser.at = .Ground; s.charset(b) } else { s.parser.between = b }
+                _ => s.parameter(b)
+            }
+        }
+    }
+}
+
+fn Screen.begin(mut s: Screen) {
+    s.parser.at = .Escape
+    s.parser.nums.clear(); s.parser.subs.clear(); s.parser.text.clear()
+    s.parser.some = false; s.parser.mark = 0; s.parser.between = 0; s.parser.closing = false
+}
+
+fn Screen.control(mut s: Screen, b: u8) {
+    match b {
+        7 => s.bell = true
+        8 => s.sideways(-1)
+        9 => s.tab(1, false)
+        10 | 11 | 12 => { s.full = false; if s.new_line { s.col = 0 }; s.feed_line() }
+        13 => { s.col = 0; s.full = false }
+        14 => s.shift = 1
+        15 => s.shift = 0
+        27 => s.begin()
+        _ => {}
+    }
+}
+
+/// Text that belongs to a command, up to a bell or `ESC \`.
+fn Screen.collect(mut s: Screen, b: u8) {
+    if s.parser.closing {
+        s.parser.closing = false
+        if b == '\\' { s.command() } else { s.begin(); s.byte(b) }
+        return
+    }
+    if b == 0x1b { s.parser.closing = true; return }
+    if b == 7 { s.command(); return }
+    if b == 0x18 || b == 0x1a { s.parser.at = .Ground; return }
+    if s.parser.at == .Command && s.parser.text.len() < MOST_TEXT { s.parser.text.push(b) }
+}
+
+fn Screen.escape(mut s: Screen, b: u8) {
+    s.parser.at = .Ground
+    match b {
+        '[' => s.parser.at = .Control
+        ']' => s.parser.at = .Command
+        'P' | 'X' | '^' | '_' => s.parser.at = .Skip
+        '7' => s.save()
+        '8' => s.restore()
+        'D' => { s.full = false; s.feed_line() }
+        'E' => { s.col = 0; s.full = false; s.feed_line() }
+        'H' => s.tabs[s.col] = true
+        'M' => { s.full = false; if s.row == s.top { s.scroll_down(1) } else if s.row > 0 { s.row -= 1 } }
+        'Z' => s.answer("\u{1b}[?62;22c")
+        'c' => { s.clean(); s.title = "" }
+        '=' => s.app_keypad = true
+        '>' => s.app_keypad = false
+        _ => if b < 0x30 { s.parser.at = .Between; s.parser.between = b }
+    }
+}
+
+fn Screen.charset(mut s: Screen, b: u8) {
+    match s.parser.between {
+        '(' => s.graphics[0] = b == '0'
+        ')' => s.graphics[1] = b == '0'
+        '#' => if b == '8' {
+            for r in 0..s.rows { s.grid[r] = Line { cells: Vec.filled(s.cols, Cell { ch: 'E' }) } }
+            s.row = 0; s.col = 0; s.full = false
+        }
+        _ => {}
+    }
+}
+
+fn Screen.parameter(mut s: Screen, b: u8) {
+    if b >= '0' && b <= '9' {
+        if s.parser.nums.len() == 0 { s.parser.nums.push(0); s.parser.subs.push(false) }
+        let i = s.parser.nums.len() - 1
+        s.parser.nums[i] = std.num.min<u32>(s.parser.nums[i] * 10 + (b - '0').to_u32(), 65535)
+        return
+    }
+    if b == ';' || b == ':' {
+        if s.parser.nums.len() == 0 { s.parser.nums.push(0); s.parser.subs.push(false) }
+        if s.parser.nums.len() < MOST_NUMBERS { s.parser.nums.push(0); s.parser.subs.push(b == ':') } else {
+            // Too many: what follows must not be added to the last one.
+            let i = s.parser.nums.len() - 1
+            s.parser.nums[i] = 0
+        }
+        return
+    }
+    if b >= 0x3c && b <= 0x3f { s.parser.mark = b; return }
+    if b < 0x30 { s.parser.between = b; return }
+    s.parser.at = .Ground
+    s.act(b)
+}
+
+/// Number `i`, or `usual` if it is missing or 0.
+fn Screen.num(s: Screen, i: u64, usual: u64) -> u64 {
+    if i >= s.parser.nums.len() { return usual }
+    let n = s.parser.nums[i].to_u64()
+    if n == 0 { usual } else { n }
+}
+
+fn Screen.act(mut s: Screen, b: u8) {
+    let n = s.num(0, 1)
+    let mark = s.parser.mark
+    let between = s.parser.between
+    if between == ' ' { if b == 'q' { s.shape = match s.num(0, 1) { 3 | 4 => .Underline, 5 | 6 => .Bar, _ => .Block } }; return }
+    if between == '!' { if b == 'p' && mark == 0 { s.soften() }; return }
+    if between == '$' {
+        // Is this mode known? Programs draw flicker-free if it is, and carry on if not.
+        if b == 'p' {
+            let known: Option<bool> = if mark == '?' { s.mode(s.num(0, 0)) } else { .None }
+            let state = match known { .None => "0", .Some(on) => if on { "1" } else { "2" } }
+            s.answer("\u{1b}[${if mark == '?' { "?" } else { "" }}${s.num(0, 0)};$state$$y")
+        }
+        return
+    }
+    if between != 0 { return }
+    if mark == '?' {
+        match b {
+            'h' | 'l' => for i in 0..s.parser.nums.len() { let m = s.parser.nums[i].to_u64(); s.set_mode(m, b == 'h') }
+            'J' => s.erase_screen(s.num(0, 0))
+            'K' => s.erase_line(s.num(0, 0))
+            'n' => if s.num(0, 0) == 6 { s.report_place("?") }
+            _ => {}
+        }
+        return
+    }
+    if mark == '>' { if b == 'c' && s.num(0, 0) == 0 { s.answer("\u{1b}[>1;10;0c") }; return }
+    if mark != 0 { return }
+    match b {
+        '@' => s.open_cells(n)
+        'A' => s.vertical(0 - n.to_i64())
+        'B' | 'e' => s.vertical(n.to_i64())
+        'C' | 'a' => s.sideways(n.to_i64())
+        'D' => s.sideways(0 - n.to_i64())
+        'E' => { s.vertical(n.to_i64()); s.col = 0 }
+        'F' => { s.vertical(0 - n.to_i64()); s.col = 0 }
+        'G' | '`' => { s.col = std.num.min<u64>(n, s.cols) - 1; s.full = false }
+        'H' | 'f' => s.go(n.to_i64() - 1, s.num(1, 1).to_i64() - 1)
+        'I' => s.tab(n, false)
+        'J' => s.erase_screen(s.num(0, 0))
+        'K' => s.erase_line(s.num(0, 0))
+        'L' => s.edit_lines(n, true)
+        'M' => s.edit_lines(n, false)
+        'P' => s.drop_cells(n)
+        'S' => s.scroll_up(n)
+        'T' => if s.parser.nums.len() < 2 { s.scroll_down(n) }
+        'X' => { s.erase(s.row, s.col, s.col + n); s.full = false }
+        'Z' => s.tab(n, true)
+        'b' => { let ch = s.last; for _ in 0..std.num.min<u64>(n, s.cols * s.rows) { s.put(ch) } }
+        'c' => if s.num(0, 0) == 0 { s.answer("\u{1b}[?62;22c") }
+        'd' => s.go(n.to_i64() - 1, s.col.to_i64())
+        'g' => match s.num(0, 0) { 0 => s.tabs[s.col] = false, 3 => for i in 0..s.cols { s.tabs[i] = false }, _ => {} }
+        'h' | 'l' => for i in 0..s.parser.nums.len() { match s.parser.nums[i] { 4 => s.insert = b == 'h', 20 => s.new_line = b == 'h', _ => {} } }
+        'm' => s.colour()
+        'n' => match s.num(0, 0) { 5 => s.answer("\u{1b}[0n"), 6 => s.report_place(""), _ => {} }
+        'r' => {
+            let top = n - 1
+            let bottom = std.num.min<u64>(s.num(1, s.rows), s.rows) - 1
+            if top < bottom { s.top = top; s.bottom = bottom; s.go(0, 0) }
+        }
+        's' => s.save()
+        'u' => s.restore()
+        // Only the size is told. A title that could be read back would let printed text type commands.
+        't' => if s.num(0, 0) == 18 { s.answer("\u{1b}[8;${s.rows};${s.cols}t") }
+        _ => {}
+    }
+}
+
+fn Screen.report_place(mut s: Screen, mark: str) {
+    let row = if s.origin { s.row - std.num.min<u64>(s.top, s.row) } else { s.row }
+    s.answer("\u{1b}[$mark${row + 1};${s.col + 1}R")
+}
+
+fn Screen.soften(mut s: Screen) {
+    s.pen = Cell {}; s.insert = false; s.origin = false; s.wrap = true; s.cursor = true; s.shape = .Block; s.app_cursor = false; s.app_keypad = false
+    s.top = 0; s.bottom = s.rows - 1; s.graphics = [false, false]; s.shift = 0; s.saved = Saved {}
+}
+
+fn Screen.erase_screen(mut s: Screen, what: u64) {
+    s.full = false
+    match what {
+        0 => { s.erase(s.row, s.col, s.cols); for r in s.row + 1..s.rows { s.erase(r, 0, s.cols) } }
+        1 => { for r in 0..s.row { s.erase(r, 0, s.cols) }; s.erase(s.row, 0, s.col + 1) }
+        2 => {
+            // What was on the screen can still be scrolled back to.
+            if s.other is .None {
+                let used = s.rows
+                while used > 0 && s.grid[used - 1].text(0, s.cols, true) == "" { used -= 1 }
+                for _ in 0..used { let l = s.grid.remove(0) catch { _ => break }; s.keep(move l); s.grid.push(blank(s.cols, s.pen)) }
+            }
+            for r in 0..s.rows { s.erase(r, 0, s.cols) }
+        }
+        3 => { s.gone += s.history.len(); s.history.clear() }
+        _ => {}
+    }
+}
+
+fn Screen.erase_line(mut s: Screen, what: u64) {
+    s.full = false
+    match what { 0 => s.erase(s.row, s.col, s.cols), 1 => s.erase(s.row, 0, s.col + 1), 2 => s.erase(s.row, 0, s.cols), _ => {} }
+}
+
+fn Screen.mode(s: Screen, m: u64) -> Option<bool> {
+    .Some(match m {
+        1 => s.app_cursor, 5 => s.reverse, 6 => s.origin, 7 => s.wrap, 25 => s.cursor, 47 | 1047 | 1049 => s.alternate(), 1000 => s.mouse == .Press, 1002 => s.mouse == .Drag
+        1003 => s.mouse == .All, 1004 => s.focus_reports, 1006 => s.mouse_sgr, 1007 => s.alternate_scroll, 2004 => s.bracketed, _ => return .None
+    })
+}
+
+fn Screen.set_mode(mut s: Screen, m: u64, on: bool) {
+    match m {
+        1 => s.app_cursor = on
+        5 => s.reverse = on
+        6 => { s.origin = on; s.go(0, 0) }
+        7 => { s.wrap = on; s.full = false }
+        25 => s.cursor = on
+        47 | 1047 => s.switch(on, false)
+        1048 => if on { s.save() } else { s.restore() }
+        1049 => if on { s.save(); s.switch(true, true) } else { if s.alternate() { s.switch(false, false) }; s.restore() }
+        1000 => s.mouse = if on { .Press } else { .Off }
+        1002 => s.mouse = if on { .Drag } else { .Off }
+        1003 => s.mouse = if on { .All } else { .Off }
+        1004 => s.focus_reports = on
+        1006 => s.mouse_sgr = on
+        1007 => s.alternate_scroll = on
+        2004 => s.bracketed = on
+        _ => {}
+    }
+}
+
+/// Colours and styles. Colours come as `38;5;N`, `38;2;R;G;B`, or with colons, where a colour space may stand before red.
+fn Screen.colour(mut s: Screen) {
+    let n = s.parser.nums.len()
+    if n == 0 { s.pen = Cell {}; return }
+    let i: u64 = 0
+    while i < n {
+        let v = s.parser.nums[i]
+        let after = i + 1
+        while after < n && s.parser.subs[after] { after += 1 }
+        match v {
+            0 => s.pen = Cell {}
+            1 => s.pen.attr = s.pen.attr | BOLD
+            2 => s.pen.attr = s.pen.attr | DIM
+            3 => s.pen.attr = s.pen.attr | ITALIC
+            4 | 21 => s.pen.attr = if v == 4 && after > i + 1 && s.parser.nums[i + 1] == 0 { s.pen.attr & ~UNDERLINE } else { s.pen.attr | UNDERLINE }
+            7 => s.pen.attr = s.pen.attr | INVERSE
+            8 => s.pen.attr = s.pen.attr | HIDDEN
+            9 => s.pen.attr = s.pen.attr | STRIKE
+            22 => s.pen.attr = s.pen.attr & ~(BOLD | DIM)
+            23 => s.pen.attr = s.pen.attr & ~ITALIC
+            24 => s.pen.attr = s.pen.attr & ~UNDERLINE
+            27 => s.pen.attr = s.pen.attr & ~INVERSE
+            28 => s.pen.attr = s.pen.attr & ~HIDDEN
+            29 => s.pen.attr = s.pen.attr & ~STRIKE
+            39 => s.pen.fg = 0
+            49 => s.pen.bg = 0
+            38 | 48 | 58 => {
+                let colons = after > i + 1
+                let end = if colons { after } else { n }
+                let got: Option<u32> = .None
+                if i + 2 < end && s.parser.nums[i + 1] == 5 { got = .Some(INDEXED | s.parser.nums[i + 2] & 255); if !colons { after = i + 3 } }
+                else if i + 4 < end && s.parser.nums[i + 1] == 2 {
+                    let k = if colons && after - i > 5 { i + 3 } else { i + 2 }
+                    got = .Some(DIRECT | (s.parser.nums[k] & 255) << 16 | (s.parser.nums[k + 1] & 255) << 8 | s.parser.nums[k + 2] & 255)
+                    if !colons { after = i + 5 }
+                } else if !colons { after = n }
+                if got is .Some(c) { if v == 38 { s.pen.fg = c } else if v == 48 { s.pen.bg = c } }
+            }
+            _ => {
+                if v >= 30 && v < 38 { s.pen.fg = INDEXED | v - 30 } else if v >= 40 && v < 48 { s.pen.bg = INDEXED | v - 40 }
+                else if v >= 90 && v < 98 { s.pen.fg = INDEXED | v - 82 } else if v >= 100 && v < 108 { s.pen.bg = INDEXED | v - 92 }
+            }
+        }
+        i = after
+    }
+}
+
+/// `NUMBER;TEXT`: the title, and questions about the colours. The clipboard (52) is out of reach on purpose.
+fn Screen.command(mut s: Screen) {
+    let skip = s.parser.at == .Skip
+    s.parser.at = .Ground
+    if skip { return }
+    let text = std.text.from_utf8_lossy(s.parser.text)
+    let cut = text.find(";") catch { _ => return }
+    let rest = text[cut + 1..text.len()].clone()
+    match text[0..cut] {
+        "0" | "2" => {
+            let out = ""
+            let n: u64 = 0
+            for c in rest.chars() { if n < 200 && c >= 32 && !(c >= 127 && c < 160) && !steers(c) { out.push_char(c); n += 1 } }
+            s.title = out
+        }
+        "10" => if rest == "?" { s.tell_colour(10, s.ink) }
+        "11" => if rest == "?" { s.tell_colour(11, s.paper) }
+        "12" => if rest == "?" { s.tell_colour(12, s.ink) }
+        _ => {}
+    }
+}
+
+/// Invisible characters that change the direction of text, which could make a title lie.
+fn steers(c: u32) -> bool { (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0x200e || c == 0x200f }
+
+fn Screen.tell_colour(mut s: Screen, what: u64, rgb: u32) {
+    let r = pair(rgb >> 16)
+    let g = pair(rgb >> 8)
+    let b = pair(rgb)
+    s.answer("\u{1b}]$what;rgb:$r$r/$g$g/$b$b\u{1b}\\")
+}
+
+fn pair(x: u32) -> str { std.enc.hex_str([(x & 255).to_u8()]) }

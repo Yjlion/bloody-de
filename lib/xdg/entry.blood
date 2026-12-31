@@ -287,11 +287,20 @@ pub fn App.launch(a: App, targets: [str]) needs { std.sys.Env, std.sys.Fs, std.s
     for words in a.commands(targets) {
         let argv = words.clone()
         if a.terminal {
-            argv = [std.sys.Env.var_non_empty("TERMINAL") ?? "x-terminal-emulator", "-e"]
+            argv = terminal()
             for w in words { argv.push(w.clone()) }
         }
         spawn(argv, a.dir)?
     }
+}
+
+/// The start of a command that runs a program in a terminal.
+fn terminal() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which("xdg-terminal-exec", .BinaryOnly) is .Some(_) { return ["xdg-terminal-exec"] }
+    if std.sys.Env.var_non_empty("TERMINAL") is .Some(t) { return [t, "-e"] }
+    // Debian's name for the terminal its administrator chose comes last: it may be a program for X11.
+    for t in ["bloody-terminal", "foot"] { if std.sys.which(t, .BinaryOnly) is .Some(_) { return [t.clone(), "-e"] } }
+    ["x-terminal-emulator", "-e"]
 }
 
 /// Runs a program in its own session, without waiting for it. `setsid` forks once more, so the

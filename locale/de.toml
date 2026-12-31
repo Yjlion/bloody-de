@@ -609,3 +609,13 @@ name = "Computername"
 processor = "Prozessor"
 memory = "Arbeitsspeicher"
 text = "bloody-de ist freie Software unter der MIT-Lizenz, geschrieben in der Sprache Blood."
+
+[term]
+title = "Terminal"
+new_tab = "Neuer Tab"
+not_started = "Das Programm konnte nicht gestartet werden"
+ended = "Das Programm endete mit Code {code}"
+paste_title = "Mehrere Zeilen einfügen?"
+paste_text = "Das Programm führt möglicherweise jede Zeile sofort als Befehl aus."
+close_title = "Terminal schließen?"
+close_text = "Darin läuft noch ein Programm, das dann beendet wird."

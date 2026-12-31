@@ -622,3 +622,13 @@ name = "Nombre del equipo"
 processor = "Procesador"
 memory = "Memoria"
 text = "bloody-de es software libre con licencia MIT, escrito en el lenguaje Blood."
+
+[term]
+title = "Terminal"
+new_tab = "Nueva pestaña"
+not_started = "No se pudo iniciar el programa"
+ended = "El programa terminó con el código {code}"
+paste_title = "¿Pegar varias líneas?"
+paste_text = "Es posible que el programa ejecute cada línea como una orden de inmediato."
+close_title = "¿Cerrar el terminal?"
+close_text = "Todavía hay un programa en ejecución y se detendrá."

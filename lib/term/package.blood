@@ -1,0 +1,14 @@
+/// `term`: a terminal: programs on a pseudo terminal, the screen they draw, and its picture in a window.
+Package {
+    name: "term"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloody_term_*"]
+        linux: Link { c_sources: ["pty.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] }
+    }
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}
