@@ -9,6 +9,7 @@ printf '[region]\nlanguage = "%s"\n[appearance]\nmode = "%s"\naccent = "%s"\n' "
 settings=$XDG_CONFIG_HOME/bloody-de/settings.toml
 fail() { echo "FAIL: $*"; code=1; }
 tree() { python3 tests/a11y.py "$1" > "$out/$1-tree$tag.txt" || fail "$1 accessibility tree"; }
+lacks() { ! python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 still shows $2"; }
 has() { python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 does not show $2"; }
 shot() { grim "$out/$1$tag.png"; }
 keys() { $PROBE keys "$@"; }
@@ -125,6 +126,69 @@ C
     keys +125 16 -125 w100; kill $p 2>/dev/null
 }
 
+# The terminal's text, which is long and changes, holds something.
+says() { python3 tests/a11y.py bloody-terminal --read "${2:-Text of Terminal}" | grep -F -- "$1" > /dev/null || fail "the terminal does not show $1"; }
+terminal() {
+    export SHELL=/bin/bash LC_ALL=C.UTF-8
+    # Arch's bash names the window after the folder.
+    printf "PS1='\$ '\nHISTFILE=\nunset PROMPT_COMMAND\n" > "$HOME/.bashrc"; mkdir -p "$HOME/deep/er"
+    cat > "$HOME/show.sh" <<'SH'
+printf '\033[1mbold\033[0m \033[4munder\033[0m \033[7minverse\033[0m \033[9mgone\033[0m \033[2mdim\033[0m\n'
+for i in 0 1 2 3 4 5 6 7; do printf "\033[3${i}mink$i \033[9${i}mINK$i \033[0;4${i}m  \033[0m "; done; echo
+for i in $(seq 0 4 255); do printf "\033[48;2;$i;$((255-i));160m \033[0m"; done; echo
+printf '\u250c\u2500\u2500\u252c\u2500\u2500\u2510 \u2554\u2550\u2550\u2557\n\u2502ab\u2502cd\u2502 \u2551ef\u2551 \u2591\u2592\u2593\u2588\u2584\u2580\n\u2514\u2500\u2500\u2534\u2500\u2500\u2518 \u255a\u2550\u2550\u255d\n'
+echo '日本語のテキスト|'; echo '你好,世界|'; echo 'السلام عليكم|'; echo 'שלום|'; printf 'e\u0301a\u0308|\n'
+SH
+    "$BIN/bloody-terminal" --working-directory "$HOME/deep" & p=$!; sleep 1.5
+    $PROBE type 'bash ~/show.sh'; keys w100 28 w600; shot terminal
+    [ -n "${LOOK:-}" ] && { keys +42 68 -42 w400; shot terminal-more; kill $p; return; }
+    tree bloody-terminal; says "日本語のテキスト|"; says "السلام عليكم|"
+    $PROBE type 'pwd; tty; tput cols; echo $TERM $COLORTERM > ~/kind'; keys w100 28 w400; says "$HOME/deep"; says /dev/pts/
+    [ "$(cat "$HOME/kind")" = "xterm-256color truecolor" ] || fail "TERM: $(cat "$HOME/kind")"
+    # Typed Arabic and Japanese arrive as typed; Ctrl+C, Alt and the arrow keys do their work.
+    $PROBE type 'printf %s "سلام 日本" > ~/typed'; keys w100 28 w200; [ "$(cat "$HOME/typed")" = "سلام 日本" ] || fail "typed text: $(cat "$HOME/typed")"
+    $PROBE type 'sleep 60; echo slept'; keys w100 28 w200 +29 46 -29 w200; $PROBE type 'one two'; keys +56 14 -56 w50; $PROBE type 'three'; keys 102 w50; $PROBE type 'echo '; keys w50 28 w300; says "one three"
+    $PROBE type 'echo '; (sleep 0.6; shot terminal-ime) & $PROBE ime にほん 日本; keys w100 28 w300; says "echo 日本"
+    # A program for the whole window that takes keys and the mouse, then back to the shell's text.
+    cat > "$HOME/full.py" <<'PY'
+import curses
+def run(w):
+    curses.mousemask(curses.ALL_MOUSE_EVENTS); curses.start_color(); curses.init_pair(1, curses.COLOR_WHITE, curses.COLOR_BLUE); w.bkgd(" ", curses.color_pair(1)); w.box(); got = []
+    while True:
+        k = w.getch()
+        got.append(str(curses.getmouse()[1:3]) if k == curses.KEY_MOUSE else curses.keyname(k).decode())
+        w.addstr(2, 3, " ".join(got) + " %dx%d" % (w.getmaxyx()[1], w.getmaxyx()[0])); w.refresh()
+        if k == ord("q"): return got
+print("got", *curses.wrapper(run))
+PY
+    $PROBE type 'python3 ~/full.py'; keys w100 28 w700 105 w50 63 w50 +29 18 -29 w100; $PROBE pointer 1280x720 300,300 w200; shot terminal-full; $PROBE type 'q'; sleep 0.4
+    says "one three"; says "got KEY_LEFT KEY_F(5) ^E (10, "
+    # Thousands of lines, looked through and searched.
+    s=$(date +%s%N); $PROBE type 'seq 100000; touch ~/printed'; keys w100 28; for i in $(seq 100); do [ -e "$HOME/printed" ] && break; sleep 0.1; done; [ -e "$HOME/printed" ] || fail "printing is too slow"
+    echo "printing 100000 lines took $((($(date +%s%N) - s) / 1000000)) ms"; sleep 0.5
+    keys +42 104 104 -42 w300; shot terminal-back
+    keys +29 +42 33 -42 -29 w300; $PROBE type '99123'; keys w100 28 w400; shot terminal-find; says 99123; $PROBE type 'x'; keys w100 28 w300; has bloody-terminal "was not found"; keys 1 w300
+    # Copying, then pasting: one line at once, several only after a question.
+    keys +29 38 -29 w200; $PROBE type 'bind "set enable-bracketed-paste off"; clear; echo copyme'; keys w100 28 w300; 
+    $PROBE type 'printf "echo p%s\n" 1 2'; keys w100 28 w300 +29 +42 30 46 -42 -29 w300 +29 +42 47 -42 -29 w500
+    has bloody-terminal "Paste several lines?"; tree bloody-terminal; shot terminal-paste; keys 1 w300; says 'echo p2'; python3 tests/a11y.py bloody-terminal --read 'Text of Terminal' | grep -c 'copyme' | grep -qx 1 || fail 'Cancel pasted all the same'
+    # A second tab starts in the same folder; closing one with a running program asks.
+    $PROBE type 'cd er'; keys w100 28 w200 +29 +42 20 -42 -29 w700; $PROBE type 'pwd > ~/where; sleep 77'; keys w100 28 w300; [ "$(cat "$HOME/where")" = "$HOME/deep/er" ] || fail "the new tab is in $(cat "$HOME/where")"
+    shot terminal-tabs; keys +29 +42 17 -42 -29 w400; has bloody-terminal "Close the terminal?"; keys 1 w200; pgrep -f 'sleep 77' > /dev/null || fail "Cancel stopped the program"
+    keys +29 +42 17 -42 -29 w400 15 w100 28 w500; pgrep -f 'sleep 77' > /dev/null && fail "the program outlived its tab"
+    keys +29 13 -29 w100 +29 13 -29 w300; grep "^size = 15" "$settings" > /dev/null || fail "the text size was not kept"; shot terminal-large
+    $PROBE type 'exit'; keys w100 28 w600; kill -0 $p 2>/dev/null && { fail "the window outlived its shell"; kill $p; }
+    wait $p 2>/dev/null
+    # Programs given on the command line. One that fails leaves its message.
+    "$BIN/bloody-terminal" -e sh -c 'echo ran > ~/ran; exit 0'; [ "$(cat "$HOME/ran" 2>/dev/null)" = ran ] || fail "-e did not run"
+    "$BIN/bloody-terminal" -e sh -c 'echo no good; exit 3' & p=$!; sleep 1.5; says "no good"; has bloody-terminal "ended with code 3"; keys +29 +42 17 -42 -29 w500; kill -0 $p 2>/dev/null && { fail "the ended terminal did not close"; kill $p; }
+    # What a program may not do: read or fill the clipboard, or answer in the user's name with the title.
+    cat > "$HOME/evil.sh" <<'SH'
+printf '\033]52;c;ZXZpbA==\a\033]2;evil title\a'; sleep 0.2; stty -icanon -echo min 0 time 3; printf '\033]52;c;?\a\033[21t'; head -c 200 | od -c > ~/got; stty sane; sleep 3
+SH
+    "$BIN/bloody-terminal" -e sh "$HOME/evil.sh" & p=$!; sleep 2.4; [ "$(cat "$HOME/got")" = 0000000 ] || fail "the terminal answered: $(cat "$HOME/got")"; kill $p
+}
+
 files() {
     dir=$HOME/work; mkdir -p "$dir/Photos" "$dir/Music/old" "$HOME/Documents"
     printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
@@ -175,9 +239,26 @@ files() {
     "$BIN/bloody-files" --choose-program "$dir/arrived.txt" & p=$!; sleep 1.5; has bloody-files Tester; tree bloody-files; shot files-with; kill $p
 }
 
-press() { python3 tests/a11y.py bloody-settings --press "$@" || fail "pressing $*"; }
+click() { $PROBE pointer 1280x720 "$(python3 tests/a11y.py bloody-settings --where 180 43 "$1")" w200; }
+who=bloody-settings
+press() { python3 tests/a11y.py $who --press "$@" || fail "pressing $*"; }
 called() { grep -F -- "$1" "$sys/calls" > /dev/null || fail "the system was not asked for: $1"; }
 holds() { grep -Fx -- "$1" "$settings" > /dev/null || fail "the settings do not hold $1"; }
+
+# Stand-ins for systemd, firewalld and the journal, whose system part needs a password.
+units() {
+    export JOURNAL_CALLS="$sys/calls" BLOODY_LIB="$PWD/session" BLOODY_JOURNAL="$sys/journal"
+    mkdir -p "$sys/journal/x"; touch "$sys/journal/x/system.journal"; chmod 000 "$sys/journal/x/system.journal"; cp tests/journalctl "$sys/bin/"
+    cat > "$sys/bin/pkexec" <<'SH'
+#!/bin/sh
+echo "pkexec $*" >> "$JOURNAL_CALLS"; shift
+[ ! -e "${JOURNAL_CALLS%/calls}/refuse" ] || exit 126
+BLOODY_JOURNAL=/none exec "$BLOODY_LIB/read-journal" "$@"
+SH
+    chmod +x "$sys/bin/pkexec"
+    python3 tests/units.py "$sys" system & units=$!; python3 tests/units.py "$sys" own & own=$!
+    for i in $(seq 50); do [ -e "$sys/units-system" ] && [ -e "$sys/units-own" ] && break; sleep 0.1; done
+}
 
 settings() {
     . tests/system.sh; mkdir -p "$XDG_CONFIG_HOME/autostart" "$XDG_DATA_HOME/applications"
@@ -186,10 +267,11 @@ settings() {
     sed 's/Surfer/Diver/' "$XDG_DATA_HOME/applications/surfer.desktop" > "$XDG_DATA_HOME/applications/diver.desktop"
     printf '[Desktop Entry]\nType=Application\nName=Backup\nExec=true\n' > "$XDG_CONFIG_HOME/autostart/backup.desktop"
     if [ -n "${LOOK:-}" ]; then
-        for page in ${PAGES:-network bluetooth looks wallpaper screens sound printers keyboard language access power clock startup programs about}; do
+        units
+        for page in ${PAGES:-network bluetooth looks wallpaper screens sound printers keyboard language access power clock startup programs firewall services logs about}; do
             "$BIN/bloody-settings" $page & p=$!; sleep 1.7; shot "settings-$page"; kill $p; wait $p 2>/dev/null
         done
-        kill $mock; return
+        kill $mock $units $own; return
     fi
     "$BIN/bloody-settings" network & p=$!; sleep 1.5; tree bloody-settings; has bloody-settings "Garden: Password"; has bloody-settings "enp1s0: 192.168.1.20"
     # A wrong password, then the right one; other addresses keep the password.
@@ -224,6 +306,97 @@ settings() {
     kill $p $mock
 }
 
-for app in ${APPS:-calc view edit files settings}; do $app; done
+# The pages about services, the journal and the firewall.
+admin() {
+    . tests/system.sh; units; work=$(mktemp -d)
+    # Each step needs the one before.
+    fail() { echo "FAIL: $*"; tail -5 "$sys/calls"; shot settings-failed; kill $p $mock $units $own; exit 1; }
+    "$BIN/bloody-settings" services & p=$!; sleep 1.5; has bloody-settings "ssh.service, Running"; lacks bloody-settings "broken.service, Failed"; shot settings-services
+    press "ssh.service, Running"; sleep 0.3; shot settings-unit; press "Start with the computer"; called "system DisableUnitFiles [['ssh.service'], 'False']"; called "system Reload []"
+    press Stop; called "system StopUnit ['ssh.service', 'replace']"; sleep 0.8; has bloody-settings "button 'Start'"; press Start; sleep 0.8; has bloody-settings "button 'Restart'"
+    # Without the password nothing happens, and a note says so.
+    touch "$sys/refuse"; press Restart; sleep 0.4; has bloody-settings "the password was not given"; shot settings-refused; rm "$sys/refuse"; press Close
+    press Failed; press "broken.service, Failed" Start; sleep 0.8; has bloody-settings "broken.service did not start properly"
+    # The log of one service, for which the system's journal needs the password.
+    press "Show the log"; sleep 0.8; called "pkexec /usr/lib/bloody-de/read-journal system --lines=500 --unit=broken.service --boot=0"; has bloody-settings "Failed to start: Datei"
+    press Services Running "dbus.service, Running" Stop; sleep 0.3; has bloody-settings "Without it you may lose your work"; shot settings-vital; press Cancel; grep "StopUnit \['dbus" "$sys/calls" && fail "D-Bus was stopped"
+    press "My own"; sleep 0.5; has bloody-settings "pipewire.service, Running"; press All "notes.service, Stopped" "Start at every login"; called "own EnableUnitFiles [['notes.service'], 'False', 'False']"; press Close
+    # Two hundred rows by keyboard.
+    press System; sleep 0.5; press All "backup.timer, Waiting" Close; keys w200 107 w300; has bloody-settings "ssh.service, Running"; shot settings-all
+    press Logs; sleep 0.8; lacks bloody-settings "News"; has bloody-settings "Only errors, "; has bloody-settings "weird: red bytes"; shot settings-logs; tree bloody-settings
+    press "Follow new entries"; sleep 1.5; has bloody-settings "sshd: News 1"; press "Stop following"; sleep 0.5; pgrep -f 'tests/journalctl|bin/journalctl' > /dev/null && fail "journalctl was left behind"
+    press "Everything" "Only errors"; sleep 0.6; has bloody-settings "1 entry"; press "Only errors" "Everything"; sleep 0.6
+    press "Show earlier entries"; sleep 0.8; has bloody-settings "700 entries"
+    press "Save to a file"; sleep 0.4; keys +29 30 -29; $PROBE type "$work/kept.log"; keys w100 28 w600; [ "$(grep -c 'Entry number' "$work/kept.log")" = 696 ] || fail "the log was not saved"
+    touch "$sys/refuse"; press "System log"; sleep 0.6; has bloody-settings "only be read with an administrator"; shot settings-logs-refused; rm "$sys/refuse"; press "Try again"; sleep 0.8; has bloody-settings "Entry number"
+    press Firewall; sleep 0.6; has bloody-settings "enp1s0: public"; shot settings-firewall; tree bloody-settings
+    press "Let in a service" kdeconnect; sleep 0.5; called "system now addService  ['public', 'kdeconnect', 0]"; called "system kept addService 0 ['kdeconnect']"; press "Remove: ssh"; sleep 0.4; called "system kept removeService 0 ['ssh']"
+    press "virbr0: trusted" home; sleep 0.5; called "system now changeZoneOfInterface  ['home', 'virbr0']"; called "system kept removeInterface 2 ['virbr0']"; called "system kept addInterface 1 ['virbr0']"
+    press "enp1s0: public" home; sleep 0.4; called "'zone': 'home'"
+    press "Usual zone: public" home; sleep 0.5; called "system now setDefaultZone  ['home']"; press "Zone: public" home; sleep 0.4; has bloody-settings "Remove: 8080 TCP"; $PROBE pointer 1280x720 s800,400 w300; press "Remove: 8080 TCP"; sleep 0.4; called "system kept removePort 1 ['8080', 'tcp']"
+    press UDP; click Port; $PROBE type 5353; sleep 0.2; press Open; sleep 0.5; called "system kept addPort 1 ['5353', 'udp']"
+    touch "$sys/refuse" "$sys/hide"; press "Remove: 5353 UDP"; sleep 0.5; has bloody-settings "the password was not given"; rm "$sys/refuse" "$sys/hide"
+    cp "$sys/calls" "$out/admin-calls.txt"
+    grep ERROR "$sys/calls" && fail "the services were called wrongly"
+    kill $p $mock $units $own
+}
+
+packages() {
+    . tests/system.sh; python3 tests/packagekit.py "$sys" & pk=$!; who=bloody-packages
+    for i in $(seq 50); do [ -e "$sys/packagekit" ] && break; sleep 0.1; done
+    fail() { echo "FAIL: $*"; tail -5 "$sys/calls"; shot packages-failed; kill $p $mock $pk; exit 1; }
+    if [ -n "${LOOK:-}" ]; then
+        "$BIN/bloody-packages" cow & p=$!; sleep 1.7; shot packages; press "cowsay"; sleep 0.4; shot packages-about; keys 28; kill $p $mock $pk; return
+    fi
+    "$BIN/bloody-packages" & p=$!; sleep 1.5; has $who "Type a name"; $PROBE type cow; keys w100 28 w500
+    has $who "'cowsay'"; has $who "cowsay-off, Installed"; shot packages; tree $who
+    # What comes along is shown before anything happens.
+    press cowsay; sleep 0.3; has $who "described at length"; has $who "Size: 1.2 MB"; shot packages-about
+    press Install; sleep 0.4; has $who "'perl'"; called "packagekit InstallPackages 6 ['cowsay']"; shot packages-plan; ! grep -F "InstallPackages 2" "$sys/calls" || fail "it did not wait for the answer"
+    press Cancel; sleep 0.3; press cowsay Install; sleep 0.3; press Install; sleep 0.5; called "packagekit InstallPackages 2 ['cowsay']"; has $who "Finished."; has $who "cowsay, Installed"
+    # Without the password nothing changes.
+    touch "$sys/refuse"; press cowsay-off,\ Installed Remove; sleep 0.3; press Remove; sleep 0.4; has $who "the password was not given"; has $who "cowsay-off, Installed"; rm "$sys/refuse"
+    # New keys and licences are asked about, also a second time if the first answer was no.
+    touch "$sys/key"; press xcowsay Install; sleep 0.3; press Install; sleep 0.4; has $who "1111 2222 3333"; shot packages-key; press Cancel; sleep 0.3; ! grep -F InstallSignature "$sys/calls" || fail "an unwanted key was taken"
+    press xcowsay Install; sleep 0.3; press Install; sleep 0.4; press "Trust it"; sleep 0.5; called "packagekit InstallSignature 1 ABCD1234 xcowsay;1.6;all;main"; has $who "xcowsay, Installed"
+    press Installed; sleep 0.5; press Search; sleep 0.3; $PROBE type eula; keys w100 28 w400; press eula-app Install; sleep 0.3; press Install; sleep 0.4; has $who "You must be nice"; press Accept; sleep 0.5; has $who "eula-app, Installed"
+    # Something the desktop needs.
+    press Installed; sleep 0.5; has $who "entries"; keys +29 38 -29; press labwc Remove; sleep 0.4; has $who "may not be able to log in again"; shot packages-vital; press Cancel; sleep 0.4
+    press Updates; sleep 0.5; has $who "openssl, Security"; has $who "'bash'"; press "Look for updates"; sleep 0.4; called "packagekit RefreshCache 0"; shot packages-updates
+    # A change can be stopped, and the window asks before it closes.
+    touch "$sys/slow"; press "Install all"; sleep 0.4; has $who "3.5.10"; press Install; sleep 0.9; has $who "Installing updates"; shot packages-working; keys +29 17 -29 w300; has $who "Close the window?"; press Cancel; press Stop; sleep 0.4; has $who "Stopped."; rm "$sys/slow"
+    press "Install all"; sleep 0.4; press Install; sleep 0.6; has $who "Restart the computer"; has $who "up to date"
+    press Sources; sleep 0.4; has $who "Extras"; press Extras; sleep 0.5; called "packagekit RepoEnable extra 1"; shot packages-sources; tree $who
+    grep ERROR "$sys/calls" && fail "PackageKit was called wrongly"
+    kill $pk; press Installed; sleep 0.6; has $who "PackageKit is not installed"
+    kill $p $mock; who=bloody-settings
+}
+
+flatpaks() {
+    . tests/system.sh; cp tests/flatpak "$sys/bin/"; export FLATPAK_DIR=$sys; who=bloody-flatpak
+    fail() { echo "FAIL: $*"; tail -5 "$sys/calls"; shot flatpak-failed; kill $p $mock; exit 1; }
+    if [ -n "${LOOK:-}" ]; then
+        flatpak remote-add --user flathub x; "$BIN/bloody-flatpak" calc & p=$!; sleep 2; shot flatpak; keys 15 15 28 w800; shot flatpak-about; kill $p $mock; return
+    fi
+    "$BIN/bloody-flatpak" & p=$!; sleep 1.5; press Sources; sleep 0.6; has $who "There are no sources yet"; shot flatpak-none; press "Add Flathub"; sleep 0.9; has $who "https://dl.flathub.org/repo/"
+    press Search; $PROBE type calc; keys w100 28 w900; has $who "2 entries"; shot flatpak; tree $who
+    python3 tests/a11y.py $who --press Calculator; sleep 0.8; has $who "read, change and delete all your files"; has $who "use these folders: /media"; has $who "Size: 5.5 MB"; shot flatpak-about
+    press Install; sleep 0.8; has $who "org.kde.Platform"; shot flatpak-plan; press Install; sleep 1.2; has $who "Finished."; has $who "Calculator, Installed"; called "flatpak install --user --or-update flathub org.kde.kalk//stable --assumeyes"
+    press Installed; sleep 0.7; has $who "org.kde.Platform, For other programs"
+    # Start it, and remove it with what it kept.
+    press Calculator Start; sleep 0.4; called "flatpak run org.kde.kalk"
+    press Calculator Remove; sleep 0.6; press "Also delete its settings and files"; shot flatpak-remove; press Remove; sleep 0.9; called "flatpak uninstall --user --delete-data org.kde.kalk/x86_64/stable --assumeyes"
+    press "Remove what is not needed"; sleep 0.6; has $who "org.kde.Platform"; press Remove; sleep 0.9; has $who "Nothing found"
+    # For everybody the password is needed.
+    press "For everybody"; sleep 0.6; press Sources; sleep 0.5; press "Add Flathub"; sleep 0.7; press Search; $PROBE type hello; keys w100 28 w900; touch "$sys/refuse"
+    press "حاسبة" Install; sleep 0.8; press Install; sleep 0.8; has $who "the password was not given"; rm "$sys/refuse"; called "flatpak install --system"
+    touch "$sys/slow"; press "حاسبة" Install; sleep 0.8; press Install; sleep 1.2; has $who "Installing"; shot flatpak-working; press Stop; sleep 0.6; has $who "Stopped."; rm "$sys/slow"; pgrep -f 'bin/flatpak' > /dev/null && fail "flatpak was left behind"
+    # An update.
+    printf '{"have": {"org.gnome.Calculator/x86_64/stable": "50.0", "org.gnome.Platform/x86_64/51": ""}, "remotes": {}}' > "$sys/system.json"
+    press Updates; sleep 0.8; has $who "Calculator"; press "Install all"; sleep 0.7; press Install; sleep 0.9; has $who "up to date"; called "flatpak update --system --assumeyes"
+    kill $p $mock; who=bloody-settings
+}
+
+for app in ${APPS:-calc view edit terminal files settings admin packages flatpaks}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

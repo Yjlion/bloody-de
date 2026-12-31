@@ -1,0 +1,285 @@
+/// Flatpak, through its command: there is no public interface for managing it. The lists come as columns; before a
+/// change, `flatpak` without `--assumeyes` says what it would do and does nothing.
+namespace software
+
+/// Runs a command with its messages on standard output, ends it when our end closes, and says at last how it ended.
+const RUNNER: str = """
+[ -n "$${LANG:-}$${LC_ALL:-}" ] || export LANG=C.UTF-8
+exec 3<&0
+"$$@" 2>&1 </dev/null 3<&- & p=$$!
+(cat <&3; kill $$p) >/dev/null 2>&1 &
+wait $$p; r=$$?; echo; echo "ended $$r"
+"""
+
+const FLATHUB: str = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+
+enum Step { Idle, Have, Show(List), About(Item), Size { item: Item, found: Detail }, Need(Item), Plan(Deed), Do(Deed), Switch { id: str, on: bool }, Hub }
+
+fn Step.changes(x: Step) -> bool { x is .Do(_) || x is .Switch { .. } || x is .Hub }
+
+pub struct Flatpak {
+    /// For all users, or only for this one.
+    pub system: bool = false
+    priv ask: system.Ask
+    priv step: Step = .Idle
+    priv next: Step = .Idle
+    priv lines: Vec<str> = []
+    /// What is installed, once it is known.
+    priv have: Option<Vec<Item>> = .None
+    pub percent: Option<u64> = .None
+}
+
+pub fn Flatpak.new() -> Flatpak { Flatpak { ask: system.Ask.new() } }
+pub fn Flatpak.fd(f: Flatpak) -> i32 { f.ask.fd() }
+
+fn Flatpak.start(mut f: Flatpak, move step: Step) -> bool needs { ipc.Sock } {
+    if f.step.changes() { f.next = move step; return true }
+    f.next = .Idle
+    // Searching and planning need to know what is there already.
+    if f.have is .None && (step is .Show(.Find(_)) || step is .Need(_) || step is .About(_)) { f.next = move step; f.step = .Have } else { f.step = move step }
+    f.begin()
+    true
+}
+
+fn Flatpak.begin(mut f: Flatpak) needs { ipc.Sock } {
+    f.lines.clear()
+    f.percent = .None
+    let who = if f.system { "--system" } else { "--user" }
+    let args: Vec<str> = match f.step.clone() {
+        .Idle => return
+        .Have | .Show(.Have) => ["list", "--columns=ref,name,description,version,origin,options"]
+        .Show(.Find(text)) => ["search", "--columns=application,name,description,version,branch,remotes", "--", text.trim().clone()]
+        .Show(.Updates) => ["remote-ls", "--updates", "--columns=ref,name,description,version,origin"]
+        .Show(.Sources) => ["remotes", "--show-disabled", "--columns=name,title,url,options"]
+        .About(i) | .Need(i) => if i.have { ["info", "--show-metadata", i.id.clone()] } else { ["remote-info", "--show-metadata", i.from.clone(), i.id.clone()] }
+        .Size { item, .. } => ["remote-info", item.from.clone(), item.id.clone()]
+        .Plan(d) => deed_args(d, false)
+        .Do(d) => deed_args(d, true)
+        .Switch { id, on } => ["remote-modify", if on { "--enable" } else { "--disable" }, id.clone()]
+        .Hub => ["remote-add", "--if-not-exists", "flathub", FLATHUB.clone()]
+    }
+    // Everything speaks the user's language but what is read from words.
+    let all: Vec<str> = ["env", "-u", "LC_ALL", "sh", "-c", RUNNER.clone(), "sh"]
+    if f.step is .Size { .. } { all.push("env"); all.push("LC_ALL=C.UTF-8") }
+    all.push("flatpak")
+    for i in 0..args.len() { all.push(args[i].clone()); if i == 0 { all.push(who.clone()) } }
+    f.ask.start(all)
+}
+
+fn deed_args(d: Deed, really: bool) -> Vec<str> {
+    let out: Vec<str> = match d {
+        .Add(i) => ["install", "--or-update", i.from.clone(), i.id.clone()]
+        .Drop { item, data } => if data && really { ["uninstall", "--delete-data", item.id.clone()] } else { ["uninstall", item.id.clone()] }
+        .Update => ["update"]
+        .Tidy => ["uninstall", "--unused"]
+    }
+    if really { out.push("--assumeyes") }
+    out
+}
+
+pub fn Flatpak.show(mut f: Flatpak, what: List) -> bool needs { ipc.Sock } { f.start(.Show(what.clone())) }
+pub fn Flatpak.about(mut f: Flatpak, i: Item) -> bool needs { ipc.Sock } { f.start(.About(i.clone())) }
+pub fn Flatpak.plan(mut f: Flatpak, d: Deed) -> bool needs { ipc.Sock } { f.start(if d is .Add(i) { .Need(i.clone()) } else { .Plan(d.clone()) }) }
+pub fn Flatpak.commit(mut f: Flatpak, d: Deed) -> bool needs { ipc.Sock } { f.start(.Do(d.clone())) }
+pub fn Flatpak.switch(mut f: Flatpak, id: str, on: bool) -> bool needs { ipc.Sock } { f.start(.Switch { id: id.clone(), on }) }
+pub fn Flatpak.add_flathub(mut f: Flatpak) -> bool needs { ipc.Sock } { f.start(.Hub) }
+/// Changes whose programs these are.
+pub fn Flatpak.of(mut f: Flatpak, system: bool) { f.system = system; f.have = .None }
+pub fn Flatpak.cancel(mut f: Flatpak) -> bool needs { ipc.Sock } { f.ask.stop(); f.have = .None; f.step = .Idle; f.go_on(); f.step is .Idle }
+
+fn Flatpak.go_on(mut f: Flatpak) needs { ipc.Sock } { if !(f.next is .Idle) { f.step = std.mem.replace(mut f.next, .Idle); f.begin() } }
+
+/// Takes in what arrived.
+pub fn Flatpak.news(mut f: Flatpak) -> Vec<News> needs { ipc.Sock } {
+    let (lines, over) = f.ask.lines()
+    let code: Option<i64> = .None
+    for l in lines {
+        if l.starts_with("ended ") { code = .Some(std.num.parse_i64(l[6..l.len()]) catch { _ => 1i64 }); break }
+        if f.step is .Do(_) && read_percent(l) is .Some(n) { f.percent = .Some(n) } else { f.lines.push(l.clone()) }
+    }
+    if code is .None && over { code = .Some(127) }
+    let Some(r) = code else { return [] }
+    f.ask.stop()
+    f.finish(r)
+}
+
+fn Flatpak.finish(mut f: Flatpak, code: i64) -> Vec<News> needs { ipc.Sock } {
+    let out: Vec<News> = []
+    let step = std.mem.replace(mut f.step, .Idle)
+    let lines = std.mem.replace(mut f.lines, [])
+    f.percent = .None
+    let bad = code != 0
+    if code == 127 { f.next = .Idle; return [News.Missing] }
+    match step {
+        .Idle => {}
+        .Have => f.have = .Some(if bad { [] } else { read_list(lines, true) })
+        .Show(what) => if bad { out.push(.Failed(reason(lines))) } else {
+            match what {
+                .Have => { let all = read_list(lines, true); f.have = .Some(all.clone()); out.push(.Items(all)) }
+                .Find(text) => { let all = f.read_found(lines); by_fit(mut all, text); out.push(.Items(move all)) }
+                .Updates => { let all = read_list(lines, false); out.push(.Items(move all)) }
+                .Sources => out.push(.Sources(read_remotes(lines)))
+            }
+        }
+        .About(i) => {
+            let d = read_rights(lines).0
+            d.text = i.about.clone()
+            out.push(.About(d.clone()))
+            if !i.have && !bad { f.next = .Size { item: i.clone(), found: d } }
+        }
+        .Size { found, .. } => { let d = found.clone(); d.size = read_size(lines); if d.size != "" { out.push(.About(d)) } }
+        .Need(i) => if bad { out.push(.Failed(reason(lines))) } else {
+            let need = read_rights(lines).1
+            let changes: Vec<Change> = [Change { does: .Add, name: i.name.clone(), version: i.version.clone() }]
+            let there = need == ""
+            if f.have is .Some(all) { for x in all { if x.id == need { there = true } } }
+            if !there { let p = need.split("/"); changes.push(Change { does: .Add, name: p[0].clone(), version: if p.len() > 2 { p[2].clone() } else { "" } }) }
+            out.push(.Planned(move changes))
+        }
+        .Plan(_) => { let c = read_plan(lines); if c.len() == 0 && bad { out.push(.Failed(reason(lines))) } else { out.push(.Planned(move c)) } }
+        .Do(_) | .Switch { .. } | .Hub => {
+            f.have = .None
+            if !bad { out.push(.Done) } else { let why = reason(lines); out.push(if why.contains("not allowed for user") { News.Refused } else { .Failed(why) }) }
+        }
+    }
+    f.go_on()
+    out
+}
+
+/// The last thing it said, which is why it stopped.
+fn reason(lines: [str]) -> str {
+    for k in 0..lines.len() {
+        let l = lines[lines.len() - 1 - k].trim()
+        if l == "" { continue }
+        for w in ["error: ", "Error: "] { if l.starts_with(w) { return l[w.len()..l.len()].clone() } }
+        return l.clone()
+    }
+    ""
+}
+
+fn cell(f: [str], i: u64) -> str { if i < f.len() && f[i] != "-" { f[i].trim().clone() } else { "" } }
+
+fn order_key(i: Item) -> str { if i.part { "1${i.name.lower()}" } else { "0${i.name.lower()}" } }
+
+/// Installed ones and updates have the same columns, but for the last.
+fn read_list(lines: [str], have: bool) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for l in lines {
+        let f = l.split("\t")
+        if f.len() < 5 { continue }
+        let id = cell(f, 0)
+        let part = id.starts_with("runtime/") || (have && cell(f, 5).contains("runtime"))
+        for w in ["app/", "runtime/"] { if id.starts_with(w) { id = id[w.len()..id.len()].clone() } }
+        let p = id.split("/")
+        if p.len() < 3 { continue }
+        let name = cell(f, 1)
+        out.push(Item { id: id.clone(), name: if name == "" { p[0].clone() } else { name }, about: cell(f, 2), version: if cell(f, 3) == "" { p[2].clone() } else { cell(f, 3) }, from: cell(f, 4), have, part })
+    }
+    out.sort_by(|a: Item, b: Item| -> std.Ordering { order_key(a).cmp(order_key(b)) })
+    out
+}
+
+fn Flatpak.read_found(f: Flatpak, lines: [str]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for l in lines {
+        let c = l.split("\t")
+        if c.len() < 6 { continue }
+        let i = Item { id: "${c[0]}//${c[4]}", name: if cell(c, 1) == "" { c[0].clone() } else { cell(c, 1) }, about: cell(c, 2), version: cell(c, 3), from: c[5].split(",")[0].clone() }
+        if f.have is .Some(all) { for x in all { let p = x.id.split("/"); if p[0] == c[0] && p[2] == c[4] { i.have = true; i.id = x.id.clone() } } }
+        out.push(i)
+    }
+    out
+}
+
+fn read_remotes(lines: [str]) -> Vec<Source> {
+    let out: Vec<Source> = []
+    for l in lines { let f = l.split("\t"); if f.len() >= 3 { out.push(Source { id: f[0].clone(), name: if cell(f, 1) == "" { f[0].clone() } else { cell(f, 1) }, place: cell(f, 2), on: !cell(f, 3).split(",").contains("disabled") }) } }
+    out
+}
+
+/// The numbered lines of what `flatpak` is about to do: number, mark, name, branch and a letter.
+fn read_plan(lines: [str]) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for l in lines {
+        let f = l.split("\t")
+        if f.len() < 5 || !f[0].trim().ends_with(".") { continue }
+        out.push(Change { does: match f[4].trim() { "r" => Does.Remove, "u" => .Update, _ => .Add }, name: cell(f, 2), version: cell(f, 3) })
+    }
+    out
+}
+
+/// How far everything is, from "Installing 2/3… 45%".
+fn read_percent(l: str) -> Option<u64> {
+    let done: Option<u64> = .None
+    let (at, of): (u64, u64) = (1, 1)
+    for w in l.replace("…", " ").replace("...", " ").split_whitespace() {
+        if w.ends_with("%") { done = .Some(std.num.parse_u64(w[0..w.len() - 1]) catch { _ => continue }) }
+        let p = w.split("/")
+        if p.len() == 2 { let (a, b) = (std.num.parse_u64(p[0]) catch { _ => 0u64 }, std.num.parse_u64(p[1]) catch { _ => 0u64 }); if a > 0 && b >= a { at = a; of = b } }
+    }
+    let Some(n) = done else { return .None }
+    .Some(((at - 1) * 100 + std.num.min<u64>(n, 100)) / of)
+}
+
+fn read_size(lines: [str]) -> str { for l in lines { if l.trim().starts_with("Download:") { return l.trim()[9..l.trim().len()].trim().replace("\u{a0}", " ") } }; "" }
+
+fn may(mut d: Detail, what: str) { if !d.rights.contains(what) { d.rights.push(what.clone()) } }
+
+/// What a program may do besides showing itself, from its metadata, and the runtime it needs.
+fn read_rights(lines: [str]) -> (Detail, str) {
+    let d = Detail {}
+    let need = ""
+    let part = ""
+    for l in lines {
+        if l.starts_with("[") { part = l.trim().clone(); continue }
+        let eq = l.find("=") catch { _ => continue }
+        let (key, value) = (l[0..eq].trim().clone(), l[eq + 1..l.len()].trim().clone())
+        if part == "[Application]" && key == "runtime" { need = value; continue }
+        // Commands outside, or the settings of everything else.
+        if part == "[Session Bus Policy]" { if key == "org.freedesktop.Flatpak" && (value == "talk" || value == "own") { may(mut d, "outside") }; continue }
+        if part != "[Context]" { continue }
+        for x in value.split(";") {
+            let w = x.trim()
+            if w == "" || w.starts_with("!") { continue }
+            match (key, w) {
+                ("shared", "network") => may(mut d, "network")
+                ("sockets", "x11") => may(mut d, "x11")
+                ("sockets", "pulseaudio") => may(mut d, "sound")
+                ("sockets", "session-bus") | ("sockets", "system-bus") => may(mut d, "outside")
+                ("devices", "all") => may(mut d, "devices")
+                ("filesystems", p) => {
+                    let folder = p.split(":")[0]
+                    if folder == "host" || folder == "/" || folder == "home" || folder == "~" { may(mut d, if p.ends_with(":ro") { "read_all" } else { "files_all" }) } else { may(mut d, "files"); d.folders.push(p.replace(":ro", "").replace(":create", "").replace(":rw", "")) }
+                }
+                _ => {}
+            }
+        }
+    }
+    (d, need)
+}
+
+test "lists of flatpak" {
+    let all = read_list(["org.bloody.Runtime/x86_64/1\tRuntime\t\t\tlocal\truntime", "org.bloody.Hello/x86_64/stable\tHello\tSays hello\t1.2\tlocal\tcurrent", ""], true)
+    assert all.len() == 2 && all[0].name == "Hello" && all[0].version == "1.2" && !all[0].part && all[1].part && all[1].version == "1"
+    let up = read_list(["app/org.bloody.Hello/x86_64/stable\tHello\t\t\tlocal"], false)
+    assert up[0].id == "org.bloody.Hello/x86_64/stable" && !up[0].have
+    let f = Flatpak.new()
+    f.have = .Some(all)
+    let found = f.read_found(["org.bloody.Hello\tHello\tSays hello\t1.3\tstable\tlocal,other", "org.kde.kalk\tCalculator\tA\t26\tstable\tflathub", "No matches found"])
+    assert found.len() == 2 && found[0].have && found[0].id == "org.bloody.Hello/x86_64/stable" && found[0].from == "local" && found[1].id == "org.kde.kalk//stable" && !found[1].have
+    let r = read_remotes(["flathub\tFlathub\thttps://dl.flathub.org/repo/\t", "local\t-\tfile:///tmp/repo\tdisabled,no-gpg-verify"])
+    assert r.len() == 2 && r[0].on && r[1].name == "local" && !r[1].on
+}
+
+test "what flatpak is going to do and how far it is" {
+    let c = read_plan([" 1.\t   \torg.bloody.Runtime\t1\tr", " 2.\t   \torg.bloody.Hello\tstable\ti\tlocal\t< 367 bytes", "Proceed? [Y/n]: n"])
+    assert c.len() == 2 && c[0].does == Does.Remove && c[1].name == "org.bloody.Hello" && c[1].does == Does.Add
+    assert read_percent("Installing 2/2…      50%  0 bytes/s") == .Some(75) && read_percent("Updating…  7%") == .Some(7) && read_percent("Looking for matches…") is .None
+    assert reason(["x", "error: No such ref", ""]) == "No such ref" && read_size(["  Download: 367\u{a0}bytes"]) == "367 bytes"
+}
+
+test "what a program may do" {
+    let (d, need) = read_rights(["[Application]", "runtime=org.x.Y/x86_64/1", "[Context]", "shared=network;ipc;", "sockets=wayland;pulseaudio;fallback-x11;", "filesystems=!host;/media:ro;xdg-music;", "devices=dri;", "[Session Bus Policy]", "org.freedesktop.Flatpak=talk", "[Extension x]", "shared=x11"])
+    assert need == "org.x.Y/x86_64/1" && d.rights == ["network", "sound", "files", "outside"].to_vec() && d.folders == ["/media", "xdg-music"].to_vec()
+    assert read_rights(["[Context]", "filesystems=host:ro;"]).0.rights == ["read_all"].to_vec()
+}

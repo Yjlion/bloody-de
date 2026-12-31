@@ -1,0 +1,66 @@
+#!/usr/bin/python3
+"""Plays flatpak. FLATPAK_DIR holds state.json and calls; FLATPAK_DIR/slow makes changes take their time and
+FLATPAK_DIR/refuse means that nobody gives the password for all users."""
+import json, os, sys, time
+D = os.environ["FLATPAK_DIR"]; a = sys.argv[1:]
+with open(D + "/calls", "a") as f: print("flatpak", *a, file=f)
+if a[0] == "run": sys.exit()
+S = D + ("/system.json" if "--system" in a else "/user.json")
+try: s = json.load(open(S))
+except OSError: s = {"have": {}, "remotes": {}}
+def keep(): json.dump(s, open(S, "w"))
+def fail(t): print("error: " + t); sys.exit(1)
+words = [x for x in a[1:] if not x.startswith("--")]
+go = "--assumeyes" in a
+apps = {"org.kde.kalk": ["Calculator", "A feature rich calculator", "26.12", "org.kde.Platform/x86_64/6.10", "shared=network;ipc;\nsockets=wayland;\nfilesystems=home;/media:ro;"],
+    "org.gnome.Calculator": ["Calculator", "Perform arithmetic", "51.1", "org.gnome.Platform/x86_64/51", "shared=ipc;\nsockets=wayland;"], "org.bloody.Hello": ["حاسبة", "Says hello", "2", "org.gnome.Platform/x86_64/51", "sockets=x11;pulseaudio;\ndevices=all;"]}
+def app(ref): return ref.split("/")[0]
+def table(l, op):
+    for i, r in enumerate(l): p = r.split("/"); print(f" {i + 1}.\t   \t{p[0]}\t{p[2]}\t{op}\tflathub\t< 1.0\u00a0MB")
+    if not go: print("\nProceed with these changes to the user installation? [Y/n]: n"); sys.exit(1)
+    if "--system" in a and os.path.exists(D + "/refuse"): fail("Flatpak system operation Deploy not allowed for user")
+    for i in range(len(l)):
+        for n in (0, 50, 100): print(f"Installing {i + 1}/{len(l)}… {n}%  1.0\u00a0MB/s", flush=True); time.sleep(0.6 if os.path.exists(D + "/slow") else 0.02)
+def needed(): return {apps[app(r)][3] for r in s["have"] if app(r) in apps}
+cmd = a[0]
+if cmd == "list":
+    for r, v in s["have"].items():
+        if app(r) in apps: x = apps[app(r)]; print(r, x[0], x[1], v, "flathub", "current", sep="\t")
+        else: print(r, app(r), "", "", "flathub", "runtime", sep="\t")
+elif cmd == "search":
+    if not s["remotes"]: print("No matches found"); sys.exit()
+    hit = [(k, x) for k, x in apps.items() if words[0].lower() in (k + x[0] + x[1]).lower()]
+    for k, x in hit: print(k, x[0], x[1], x[2], "stable", "flathub", sep="\t")
+    if not hit: print("No matches found")
+elif cmd == "remote-ls":
+    for r, v in s["have"].items():
+        if app(r) in apps and v != apps[app(r)][2]: x = apps[app(r)]; print("app/" + r, x[0], x[1], x[2], "flathub", sep="\t")
+elif cmd == "remotes":
+    for n, r in s["remotes"].items(): print(n, r[0], r[1], "" if r[2] else "disabled", sep="\t")
+elif cmd in ("remote-info", "info"):
+    x = apps.get(app(words[-1]))
+    if not x: fail("not there") if cmd == "remote-info" else print("[Runtime]\nname=" + app(words[-1]))
+    elif "--show-metadata" in a: print("[Application]\nname=%s\nruntime=%s\n\n[Context]\n%s" % (app(words[-1]), x[3], x[4]))
+    else: print("        ID: x\n  Download: 5.5\u00a0MB\n Installed: 20.1\u00a0MB")
+elif cmd == "install":
+    k = app(words[1]); l = [apps[k][3]] if apps[k][3] not in s["have"] else []; l.append(k + "/x86_64/stable")
+    if not go: fail("The application needs the runtime")
+    table(l, "i")
+    for r in l: s["have"][r] = apps[k][2] if app(r) == k else ""
+    keep()
+elif cmd == "update":
+    l = [r for r, v in s["have"].items() if app(r) in apps and v != apps[app(r)][2]]
+    if not l: print("Nothing to do."); sys.exit()
+    table(l, "u")
+    for r in l: s["have"][r] = apps[app(r)][2]
+    keep()
+elif cmd == "uninstall":
+    l = [r for r in s["have"] if app(r) not in apps and r not in needed()] if "--unused" in a else [words[0]]
+    if not l: print("Nothing unused to uninstall"); sys.exit()
+    if l[0] in needed() and go: fail("Can't remove it, it is needed")
+    table(l, "r")
+    for r in l: del s["have"][r]
+    keep()
+elif cmd == "remote-modify": s["remotes"][words[0]][2] = "--enable" in a; keep()
+elif cmd == "remote-add": s["remotes"][words[0]] = ["Flathub", "https://dl.flathub.org/repo/", True]; keep()
+else: fail("unknown " + cmd)

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Packages
+Name[es]=Paquetes
+Name[fr]=Paquets
+Name[de]=Pakete
+Name[pt_BR]=Pacotes
+Name[ru]=Пакеты
+Name[ar]=الحزم
+Name[he]=חבילות
+Name[zh_CN]=软件包
+Name[ja]=パッケージ
+Exec=bloody-packages
+Icon=bloody-packages
+Categories=System;PackageManager;
+Keywords=software;install;update;apt;pacman;packagekit;

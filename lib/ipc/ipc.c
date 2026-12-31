@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,6 +19,17 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+// Gives a descriptor a number that was not in use lately. A window's loop goes by the numbers: when one is closed
+// and the next gets its number at once, the loop takes both for the same and never hears of the new one.
+static int fresh_number(int fd) {
+    static atomic_uint turn;
+    if (fd < 0) return fd;
+    int moved = fcntl(fd, F_DUPFD_CLOEXEC, 64 + (int)(atomic_fetch_add(&turn, 1) % 896));
+    if (moved < 0) return fd;
+    close(fd);
+    return moved;
+}
+
 // A path starting with '@' names an abstract socket. Returns the descriptor or -errno.
 int32_t bloody_ipc_connect(const uint8_t *path, size_t len) {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
@@ -28,7 +40,7 @@ int32_t bloody_ipc_connect(const uint8_t *path, size_t len) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -errno;
     if (connect(fd, (struct sockaddr *)&a, size) < 0) { int e = errno; close(fd); return -e; }
-    return fd;
+    return fresh_number(fd);
 }
 
 // Sends all of `data`; `pass` (or -1) travels with the first byte. Returns 0 or -errno.
@@ -140,13 +152,13 @@ int32_t bloody_ipc_child(const uint8_t *argv, size_t len) {
         _exit(127);
     }
     int fd = (int)syscall(SYS_pidfd_open, p, 0);
-    return fd < 0 ? -errno : fd;
+    return fd < 0 ? -errno : fresh_number(fd);
 }
 
-// The exit status of a child that has ended (255 for a signal), or -1 while it runs.
 // Asks a program started with `bloody_ipc_child` to end.
 void bloody_ipc_child_stop(int32_t fd) { (void)syscall(SYS_pidfd_send_signal, fd, SIGTERM, NULL, 0); }
 
+// The exit status of a child that has ended (255 for a signal), or -1 while it runs.
 int32_t bloody_ipc_reap(int32_t fd) {
     siginfo_t i = { 0 };
     if (waitid(P_PIDFD, (id_t)fd, &i, WEXITED | WNOHANG) < 0) return 255;
@@ -199,7 +211,7 @@ int32_t bloody_ipc_spawn(const uint8_t *argv, size_t len) {
     close(sv[1]);
     if (p < 0) { close(sv[0]); return -e; }
     while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
-    return sv[0];
+    return fresh_number(sv[0]);
 }
 
 void bloody_ipc_close(int32_t fd) { if (fd >= 0) close(fd); }
@@ -208,7 +220,7 @@ uint32_t bloody_ipc_uid(void) { return getuid(); }
 // Watches directories for files that change, appear or go away. Returns the descriptor or -errno.
 int32_t bloody_ipc_watch_open(void) {
     int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-    return fd < 0 ? -errno : fd;
+    return fd < 0 ? -errno : fresh_number(fd);
 }
 
 int32_t bloody_ipc_watch_add(int32_t fd, const uint8_t *path, size_t len) {

@@ -40,7 +40,7 @@ def debian(work):
         doc = root / "usr/share/doc" / name
         doc.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "LICENSE", doc / "copyright")
-        for f in root.rglob("*"): f.chmod(0o755 if f.is_dir() or f.parent.name == "bin" else 0o644)
+        for f in root.rglob("*"): f.chmod(0o755 if f.is_dir() or f.stat().st_mode & 0o100 else 0o644)
         meta = root / "DEBIAN"
         meta.mkdir()
         deps = [f"{d[1:]} (= {version})" if d[0] == "=" else d for d in p.get("needs", []) + p.get("debian", [])]

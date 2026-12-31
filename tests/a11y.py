@@ -2,8 +2,10 @@
 """Walks an app's accessibility tree the way a screen reader does.
 
 a11y.py APP            prints the tree; fails on controls without a name
+a11y.py APP --read NAME        prints the text in the field NAME
 a11y.py APP --text NAME VALUE  waits until the field NAME holds VALUE
 a11y.py APP --where DX DY NAME...  prints the middle of controls
+a11y.py APP --focus NAME       moves the keyboard to a field
 a11y.py APP --exercise additionally drives tests/smoke's controls window
 """
 import sys, time
@@ -52,6 +54,10 @@ def main():
     enable()
     app = find_app(sys.argv[1])
     pump(0.3)
+    if "--read" in sys.argv:
+        field = by_name(app, sys.argv[sys.argv.index("--read") + 1]).get_text_iface()
+        print(Atspi.Text.get_text(field, 0, -1))
+        return
     if "--text" in sys.argv:
         name, want = sys.argv[-2:]
         for _ in range(50):
@@ -68,6 +74,9 @@ def main():
             e = by_name(app, name).get_extents(Atspi.CoordType.WINDOW)
             print(f"{dx + e.x + e.width // 2},{dy + e.y + e.height // 2}")
         return
+    if "--focus" in sys.argv:
+        by_name(app, sys.argv[sys.argv.index("--focus") + 1]).get_component_iface().grab_focus()
+        return pump(0.4)
     if "--press" in sys.argv:
         # Does what a screen reader does to press a control.
         for name in sys.argv[sys.argv.index("--press") + 1:]:
@@ -78,19 +87,27 @@ def main():
     for node, depth in walk(app):
         e = node.get_component_iface() and node.get_extents(Atspi.CoordType.WINDOW)
         box = f" {e.x},{e.y} {e.width}x{e.height}" if e else ""
-        print("  " * depth + f"{node.get_role_name()} {node.get_name()!r}{box} [{' '.join(states(node))}]")
+        print("  " * depth + f"{node.get_role_name()} {plain(node.get_name())!r}{box} [{' '.join(states(node))}]")
         if node.get_role() in INTERACTIVE and not node.get_name():
-            unnamed.append(node.get_role_name())
+            unnamed.append(f"{node.get_role_name()} in {node.get_parent().get_name()!r}{box}")
     if unnamed:
         sys.exit(f"FAIL: controls without a name: {unnamed}")
     if "--exercise" in sys.argv:
         exercise(app)
     print("ok: a11y")
 
+def plain(name):
+    """Without the invisible marks that keep names in their own direction."""
+    return "".join(c for c in name if c not in "\u2066\u2067\u2068\u2069")
+
 def by_name(app, name, button=False):
-    for node, _ in walk(app):
-        if node.get_name() == name and (not button or node.get_action_iface()):
+    found = [n for n, _ in walk(app) if plain(n.get_name()) == name and (not button or n.get_action_iface())]
+    # A row and the button that fills it have the same name.
+    for node in found:
+        if not button or node.get_role() != Atspi.Role.LIST_ITEM:
             return node
+    if found:
+        return found[0]
     sys.exit(f"FAIL: nothing is named {name!r}")
 
 def exercise(app):

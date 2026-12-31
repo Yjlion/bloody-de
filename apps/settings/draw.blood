@@ -37,6 +37,7 @@ fn pages(mut v: ui.View<Msg>, s: State) {
         for (p, name, symbol) in PAGES {
             // Bluetooth only shows where there is some.
             if p is .Bluetooth && s.air is .None { continue }
+            if p is .Firewall && !s.fire.there { continue }
             let on = p == s.page
             let bg = if on { ui.Color.over_srgb(ground, look.accent, 0.28) } else { ground }
             v.stack(name, ui.Box { h: .Fixed { pt: 36.0 } }) { mut v =>
@@ -55,6 +56,15 @@ fn page(mut v: ui.View<Msg>, s: State) {
     let title = ""
     for (p, name, _) in PAGES { if p == s.page { title = s.t("settings.$name") } }
     let st = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: 20.0, bottom: 24.0 } })
+    // Pages with a long list scroll only that.
+    if s.page is .Services || s.page is .Logs {
+        v.col("wide", ui.Box { style: st, h: .Fill, gap: 8.0 }) { mut v =>
+            v.text("title", title, v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) }))
+            v.describe_heading()
+            if s.page is .Services { services(mut v, s) } else { logs(mut v, s) }
+        }
+        return
+    }
     v.scroll("page-$title", ui.Box { style: st, h: .Fill, gap: 8.0 }) { mut v =>
         v.text("title", title, v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) }))
         v.describe_heading()
@@ -62,6 +72,7 @@ fn page(mut v: ui.View<Msg>, s: State) {
             .Language => language(mut v, s), .Looks => looks(mut v, s), .Wallpaper => wallpaper(mut v, s), .Access => access(mut v, s), .Screens => screens(mut v, s)
             .Keyboard => keyboard(mut v, s), .Sound => sound(mut v, s), .Network => network(mut v, s), .Bluetooth => bluetooth(mut v, s), .Printers => printers(mut v, s)
             .Power => power(mut v, s), .Startup => startup(mut v, s), .Clock => clock(mut v, s), .Programs => programs(mut v, s), .About => about(mut v, s)
+            .Firewall => firewall(mut v, s), .Services | .Logs => {}
         }
     }
 }
@@ -156,6 +167,7 @@ fn dialogs(mut v: ui.View<Msg>, s: State) {
     let title = match s.ask {
         .None => "", .Choose(c) => c.title.clone(), .Password { .. } => s.t("net.password"), .Hidden { .. } => s.t("net.hidden"), .Link(w) => w.title.clone(), .Question { name, .. } => name.clone()
         .Keep(_) => s.t("screens.keep_title"), .NewPrinter(_) => s.t("print.add"), .DropPrinter(_) => s.t("print.drop_title")
+        .Unit(name) | .Vital { name, .. } => name.clone(), .Entry(e) => e.who.clone(), .FireOff => s.t("firewall.off_title")
     }
     kit.dialog(mut v, "ask", true, title, look, Msg.Shut, { mut v =>
         match s.ask {
@@ -201,6 +213,10 @@ fn dialogs(mut v: ui.View<Msg>, s: State) {
                 ends(mut v, s, "common.cancel", "print.add", .Primary, .Print(.Go))
             }
             .DropPrinter(name) => { say(mut v, "what", s.ctx.tr.f("print.drop_text", [("name", name.clone())])); ends(mut v, s, "common.cancel", "settings.remove", .Danger, .Print(.DropSure)) }
+            .Unit(name) => unit_dialog(mut v, s, name)
+            .Vital { what, .. } => { say(mut v, "what", s.t("services.vital")); ends(mut v, s, "common.cancel", match what { .Stop => "services.stop", .Restart => "services.restart", _ => "services.no_boot" }, .Danger, .Svc(.DoSure(what))) }
+            .Entry(e) => entry_dialog(mut v, s, e)
+            .FireOff => { say(mut v, "what", s.t("firewall.off_text")); ends(mut v, s, "common.cancel", "firewall.turn_off", .Danger, .Fire(.TurnOff)) }
         }
     })
 }

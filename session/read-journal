@@ -1,0 +1,35 @@
+#!/bin/sh
+# Prints entries of the journal for the settings: read-journal own|system OPTION...
+# Whoever may not read the system's journal is asked for a password, and this script starts again as root. So it
+# takes no options but those that choose entries: journalctl itself could also delete the journal or start a pager.
+# "ready" comes first, once reading is allowed.
+set -eu
+[ "$(id -u)" != 0 ] || PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH SYSTEMD_PAGER= SYSTEMD_LOG_LEVEL=err
+which=${1:-}; [ $# = 0 ] || shift
+case $which in own) scope=--user;; system) scope=--system;; *) echo "own or system?" >&2; exit 2;; esac
+follow=
+for o; do
+    case $o in
+        --lines=*) case ${o#*=} in ''|*[!0-9]*) bad=1;; esac;;
+        --unit=*|--user-unit=*) case ${o#*=} in ''|*[!A-Za-z0-9:_.\\@-]*) bad=1;; esac;;
+        --priority=[0-7]|--boot=0|--boot=-1|--since=-1h|--since=today|--since=-7d|--grep=?*) ;;
+        --follow) follow=1;;
+        *) bad=1;;
+    esac
+    [ -z "${bad:-}" ] || { echo "read-journal: not allowed: $o" >&2; exit 2; }
+done
+if [ $which = system ] && [ "$(id -u)" != 0 ]; then
+    for f in ${BLOODY_JOURNAL:-/var/log/journal /run/log/journal}; do
+        for g in "$f"/*/system.journal; do
+            [ ! -e "$g" ] || [ -r "$g" ] || exec pkexec /usr/lib/bloody-de/read-journal system "$@"
+        done
+    done
+fi
+echo ready
+set -- $scope --quiet --no-pager --output=json --output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_COMM,_PID,_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,UNIT,USER_UNIT "$@"
+[ -n "$follow" ] || exec journalctl "$@" 2>/dev/null
+# Whoever started this cannot stop a program of root, but closes its input.
+journalctl "$@" 2>/dev/null &
+cat > /dev/null 2>&1 || true
+kill $! 2>/dev/null || true

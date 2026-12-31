@@ -99,9 +99,14 @@ fn Work.begin(mut w: Work, move s: Step) needs { ipc.Sock, std.sys.Fs } {
     let st = std.sys.Fs.stat(from) catch { _ => { w.miss(from); return } }
     w.size = if st.kind is .File { st.len } else { 0 }
     w.phase = if merge { .Merge } else { .Copy }
+    let kind_there = folder.disk_kind(dir, folder.mounts_text())
+    // Asking a server how far a copy is would hold up the window.
+    if folder.far_kind(kind_there) { w.size = 0 }
     // The copy gets its name once it is complete.
     w.part = if merge { to } else { free_name(dir, ".${xdg.base(from)}.part") }
-    w.child = ipc.Child.start(["cp", "-a", "-T", "--", from, w.part.clone()])
+    // Servers, phones and USB sticks keep no owners, permissions or links: files are copied as they are,
+    // and what a link leads to in its place.
+    w.child = ipc.Child.start(["cp", if folder.plain_kind(kind_there) { "-rL" } else { "-a" }, if folder.far_kind(kind_there) { "--no-preserve=timestamps" } else { "--preserve=timestamps" }, "-T", "--", from, w.part.clone()])
     w.now = .Some(move s)
 }
 

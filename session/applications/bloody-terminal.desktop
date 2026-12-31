@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[es]=Terminal
+Name[fr]=Terminal
+Name[de]=Terminal
+Name[pt_BR]=Terminal
+Name[ru]=Терминал
+Name[ar]=الطرفية
+Name[he]=מסוף
+Name[zh_CN]=终端
+Name[ja]=端末
+Exec=bloody-terminal
+Icon=bloody-terminal
+Categories=System;TerminalEmulator;
+Keywords=shell;command;console;
+X-TerminalArgExec=-e
+X-TerminalArgDir=--working-directory=

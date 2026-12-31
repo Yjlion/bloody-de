@@ -1,0 +1,88 @@
+/// What keys and the mouse send to a program, as xterm does it.
+namespace term
+
+/// The bytes for a key, or none if the terminal has no use for it. On Linux `cmd` is Ctrl and `ctrl` the Super key.
+pub fn key_bytes(s: Screen, key: ui.KeyIn, m: ui.Mods) -> str {
+    if m.ctrl { return "" }
+    let held: u64 = 1 + (if m.shift { 1u64 } else { 0u64 }) + (if m.opt { 2u64 } else { 0u64 }) + (if m.cmd { 4u64 } else { 0u64 })
+    let alt = if m.opt { "\u{1b}" } else { "" }
+    match key {
+        .Enter => if s.new_line { "$alt\r\n" } else { "$alt\r" }
+        .Tab => if m.shift { "\u{1b}[Z" } else { "$alt\t" }
+        .Escape => "$alt\u{1b}"
+        .Backspace => if m.cmd { "$alt\u{8}" } else { "$alt\u{7f}" }
+        .Space => if m.cmd { "$alt\0" } else { "$alt " }
+        .Up => arrow(s, "A", held)
+        .Down => arrow(s, "B", held)
+        .Right => arrow(s, "C", held)
+        .Left => arrow(s, "D", held)
+        .Home => arrow(s, "H", held)
+        .End => arrow(s, "F", held)
+        .Insert => tilde(2, held)
+        .Delete => tilde(3, held)
+        .PageUp => tilde(5, held)
+        .PageDown => tilde(6, held)
+        .F { n } => match n {
+            1 | 2 | 3 | 4 => { let letter = ["P", "Q", "R", "S"][n.to_u64() - 1].clone(); if held == 1 { "\u{1b}O$letter" } else { "\u{1b}[1;$held$letter" } }
+            5 => tilde(15, held), 6 => tilde(17, held), 7 => tilde(18, held), 8 => tilde(19, held), 9 => tilde(20, held), 10 => tilde(21, held), 11 => tilde(23, held), 12 => tilde(24, held)
+            _ => ""
+        }
+        .Char { ch } => {
+            if !m.cmd { let out = alt.clone(); out.push_char(scalar(ch)); return out }
+            let code: u32 = if ch >= 'a' && ch <= 'z' { ch - 'a' + 1 } else { match ch {
+                '@' | '2' => 0, '[' | '3' => 27, '\\' | '4' => 28, ']' | '5' => 29, '^' | '6' => 30, '_' | '7' | '/' | '-' => 31, '8' => 127, _ => return ""
+            } }
+            let out = alt.clone()
+            out.push_char(scalar(code))
+            out
+        }
+        .Hotkey { .. } => ""
+    }
+}
+
+fn arrow(s: Screen, letter: str, held: u64) -> str { if held > 1 { "\u{1b}[1;$held$letter" } else if s.app_cursor { "\u{1b}O$letter" } else { "\u{1b}[$letter" } }
+fn tilde(n: u64, held: u64) -> str { if held > 1 { "\u{1b}[$n;$held~" } else { "\u{1b}[$n~" } }
+
+/// A report about the mouse. `button`: 0 left, 1 middle, 2 right, 3 none, 64 and 65 the wheel.
+pub fn mouse_bytes(s: Screen, button: u64, down: bool, moved: bool, row: u64, col: u64, m: ui.Mods) -> Vec<u8> {
+    let code = button + (if moved { 32u64 } else { 0u64 }) + (if m.shift { 4u64 } else { 0u64 }) + (if m.opt { 8u64 } else { 0u64 }) + (if m.cmd { 16u64 } else { 0u64 })
+    let out: Vec<u8> = []
+    if s.mouse_sgr { for b in std.bytes.of_str("\u{1b}[<$code;${col + 1};${row + 1}${if down { "M" } else { "m" }}") { out.push(b) }; return out }
+    // The old form cannot say which button was released, nor name far places.
+    if !down { code = code - button + 3 }
+    if col > 222 || row > 222 { return out }
+    for b in [0x1bu8, '[', 'M', (32 + code).to_u8(), (33 + col).to_u8(), (33 + row).to_u8()] { out.push(b) }
+    out
+}
+
+/// Pasted text as it is sent. Nothing in it may end the brackets, or it could type commands.
+pub fn paste_bytes(s: Screen, text: str) -> str {
+    let plain = ""
+    for c in text.replace("\r\n", "\r").replace("\n", "\r").chars() { if c >= 32 && !(c >= 127 && c < 160) || c == '\r' || c == '\t' { plain.push_char(c) } }
+    if s.bracketed { "\u{1b}[200~$plain\u{1b}[201~" } else { plain }
+}
+
+test "keys" {
+    let s = Screen.new(4, 2)
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    assert key_bytes(s, .Up, none) == "\u{1b}[A" && key_bytes(s, .Up, ctrl) == "\u{1b}[1;5A" && key_bytes(s, .Delete, none) == "\u{1b}[3~"
+    assert key_bytes(s, .Char { ch: 'c' }, ctrl) == "\u{3}" && key_bytes(s, .Char { ch: 'x' }, ui.Mods { opt: true }) == "\u{1b}x" && key_bytes(s, .Space, ctrl) == "\0"
+    assert key_bytes(s, .F { n: 1 }, none) == "\u{1b}OP" && key_bytes(s, .F { n: 5 }, ui.Mods { shift: true }) == "\u{1b}[15;2~"
+    s.app_cursor = true
+    assert key_bytes(s, .Up, none) == "\u{1b}OA" && key_bytes(s, .Home, none) == "\u{1b}OH" && key_bytes(s, .Tab, ui.Mods { shift: true }) == "\u{1b}[Z"
+}
+
+test "pasting cannot type commands behind the brackets" {
+    let s = Screen.new(4, 2)
+    assert paste_bytes(s, "a\r\nb\u{1b}[201~\u{3}c") == "a\rb[201~c"
+    s.bracketed = true
+    assert paste_bytes(s, "a\u{1b}[201~\nrm") == "\u{1b}[200~a[201~\rrm\u{1b}[201~"
+}
+
+test "the mouse" {
+    let s = Screen.new(4, 2)
+    assert mouse_bytes(s, 0, true, false, 1, 2, ui.Mods {}) == [0x1bu8, '[', 'M', 32, 35, 34].to_vec()
+    s.mouse_sgr = true
+    assert std.text.from_utf8_lossy(mouse_bytes(s, 2, false, false, 1, 2, ui.Mods { cmd: true })) == "\u{1b}[<18;3;2m"
+}

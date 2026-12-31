@@ -1,0 +1,480 @@
+/// Drives, phones and network folders through GVfs, which mounts them and shows them to every program as a folder.
+/// Nothing here waits: the owner of a `Gvfs` calls `news` when `fd` is readable and then looks at its fields.
+namespace system
+
+const VFS: str = "org.gtk.vfs.Daemon"
+const VFS_TRACKER_PATH: str = "/org/gtk/vfs/mounttracker"
+const VFS_TRACKER: str = "org.gtk.vfs.MountTracker"
+const VFS_OPERATION: str = "org.gtk.vfs.MountOperation"
+const VFS_MONITOR: str = "org.gtk.Private.RemoteVolumeMonitor"
+const VFS_MONITOR_PATH: str = "/org/gtk/Private/RemoteVolumeMonitor"
+/// Where the services ask us for passwords.
+const VFS_ASK_PATH: str = "/org/bloody/mount"
+
+// ---- Addresses
+
+/// A place such as `sftp://ana@host/folder`, taken apart the way GVfs names it.
+@derive(Eq, Show)
+pub struct Spec { pub kind: str, pub items: Vec<(str, str)> = [], pub path: str = "/" }
+
+fn Spec.get(s: Spec, key: str) -> str { for (k, v) in s.items { if k == key { return v.clone() } }; "" }
+
+/// The kinds of server people can type.
+const SCHEMES: [str; 7] = ["sftp", "smb", "dav", "davs", "ftp", "ftps", "nfs"]
+
+/// Whether the text looks like the address of a server and not like a path.
+pub fn is_address(text: str) -> bool { for s in SCHEMES { if text.trim().lower().starts_with("$s://") { return true } }; text.trim().lower().starts_with("ssh://") }
+
+fn plain_text(x: str) -> str { let p = xdg.to_path("file:///$x"); p[1..p.len()].clone() }
+
+/// Reads an address. `.None` if it names no server, or for `smb` no shared folder. A password in it is dropped.
+pub fn parse_address(text: str) -> Option<Spec> {
+    let t = text.trim().clone()
+    let mark = t.find("://") catch { _ => return .None }
+    let scheme = t[0..mark].lower()
+    let rest = t[mark + 3..t.len()].clone()
+    let slash = rest.find("/") catch { _ => rest.len() }
+    let host = rest[0..slash].clone()
+    let path = plain_text(unslash(rest[slash..rest.len()]))
+    let user = ""
+    let domain = ""
+    if last_at(host) is .Some(at) {
+        user = host[0..at].clone()
+        host = host[at + 1..host.len()].clone()
+        let colon = user.find(":") catch { _ => user.len() }
+        user = plain_text(user[0..colon].clone())
+        if scheme == "smb" { let semi = user.find(";") catch { _ => user.len() }; if semi < user.len() { domain = user[0..semi].clone(); user = user[semi + 1..user.len()].clone() } }
+    }
+    let port = ""
+    // The last colon starts the port unless it is inside the brackets of an IPv6 address.
+    for i in 0..host.len() { if host.byte(i) == ':' && !host[i..host.len()].contains("]") && (host.starts_with("[") || !host[i + 1..host.len()].contains(":")) { port = host[i + 1..host.len()].clone(); host = host[0..i].clone(); break } }
+    for c in port.chars() { if c < '0' || c > '9' { return .None } }
+    host = plain_text(host).lower()
+    if host == "" || host.contains("/") || host.contains(" ") { return .None }
+    let s = Spec { kind: scheme.clone(), path: "/$path" }
+    match scheme {
+        "ssh" | "sftp" => s.kind = "sftp"
+        "ftp" | "ftps" | "nfs" | "mtp" | "gphoto2" | "afc" => {}
+        "dav" | "davs" => { s.kind = "dav"; s.items.push(("ssl", if scheme == "davs" { "true" } else { "false" })) }
+        "smb" => {
+            let end = path.find("/") catch { _ => path.len() }
+            if end == 0 { return .None }
+            s.kind = "smb-share"
+            s.items.push(("share", path[0..end].clone()))
+            s.path = "/${if end < path.len() { path[end + 1..path.len()].clone() } else { "" }}"
+        }
+        _ => return .None
+    }
+    s.items.push((if scheme == "smb" { "server" } else { "host" }, host))
+    if user != "" { s.items.push(("user", user)) }
+    if domain != "" { s.items.push(("domain", domain)) }
+    if port != "" { s.items.push(("port", port)) }
+    .Some(s)
+}
+
+fn last_at(x: str) -> Option<u64> { let i = x.len(); while i > 0 { i -= 1; if x.byte(i) == '@' { return .Some(i) } }; .None }
+
+fn unslash(x: str) -> str { let a: u64 = 0; let b = x.len(); while a < b && x.byte(a) == '/' { a += 1 }; while b > a && x.byte(b - 1) == '/' { b -= 1 }; x[a..b].clone() }
+
+/// The address as it is shown and kept: never with a password.
+pub fn Spec.address(s: Spec) -> str {
+    let scheme = match s.kind { "smb-share" => "smb", "dav" => if s.get("ssl") == "true" { "davs" } else { "dav" }, _ => s.kind.clone() }
+    let out = "$scheme://"
+    if s.get("domain") != "" { out.push("${xdg.encode_path(s.get("domain"))};") }
+    if s.get("user") != "" { out.push("${xdg.encode_path(s.get("user"))}@") }
+    out.push(if s.kind == "smb-share" { s.get("server") } else { s.get("host") })
+    if s.get("port") != "" { out.push(":${s.get("port")}") }
+    if s.kind == "smb-share" { out.push("/${xdg.encode_path(s.get("share"))}") }
+    if s.path != "/" { out.push(xdg.encode_path(s.path)) }
+    out
+}
+
+fn cstr(x: str) -> dbus.Value { let b: Vec<u8> = []; for c in std.bytes.of_str(x) { b.push(c) }; b.push(0); dbus.bytes(b) }
+
+fn text_of(v: dbus.Value) -> str { let b = v.raw(); if b.len() > 0 && b[b.len() - 1] == 0 { b.truncate(b.len() - 1) }; std.text.from_utf8_lossy(b) }
+
+fn Spec.value(s: Spec) -> dbus.Value {
+    let items: Vec<(str, dbus.Value)> = [("type", cstr(s.kind))]
+    for (k, v) in s.items { items.push((k.clone(), cstr(v))) }
+    dbus.Value.Struct([cstr(s.path), dbus.dict(move items)])
+}
+
+/// Whether a mount is the one an address means: everything the address says agrees.
+fn Spec.meets(s: Spec, m: Spec) -> bool {
+    if s.kind != m.kind { return false }
+    for (k, v) in s.items { if m.get(k).lower() != v.lower() { return false } }
+    true
+}
+
+// ---- What is there
+
+@derive(Eq, Show)
+struct Mount { owner: str, object: str, name: str, visible: bool, fuse: str, spec: Spec, start: str }
+
+/// A drive's part, a phone or a camera, from one of the monitors.
+@derive(Eq, Show)
+struct Volume { monitor: str, id: str, name: str, uri: str, can_mount: bool, drive: str, ejects: bool, mount: str = "", root: str = "" }
+
+/// One line for a side bar. `path` is empty while it is not mounted.
+@derive(Eq, Show)
+pub struct Spot { pub id: str, pub name: str, pub icon: str, pub path: str, pub can_eject: bool }
+
+fn read_mounts(all: dbus.Value) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for m in all.items() {
+        let f = m.items()
+        if f.len() < 12 { continue }
+        let sp = f[10].items()
+        if sp.len() < 2 { continue }
+        let spec = Spec { kind: "", path: text_of(sp[0]) }
+        for e in sp[1].items() { let kv = e.items(); if kv.len() == 2 { let (k, v) = (kv[0].text(), text_of(kv[1].plain())); if k == "type" { spec.kind = v } else { spec.items.push((k, v)) } } }
+        out.push(Mount { owner: f[0].text(), object: f[1].text(), name: f[2].text(), visible: f[8].truthy(), fuse: text_of(f[9]), spec: move spec, start: text_of(f[11]) })
+    }
+    out
+}
+
+fn read_volumes(monitor: str, reply: [dbus.Value]) -> Vec<Volume> {
+    let out: Vec<Volume> = []
+    if reply.len() < 3 { return out }
+    for v in reply[1].items() {
+        let f = v.items()
+        if f.len() < 10 { continue }
+        let x = Volume { monitor: monitor.clone(), id: f[0].text(), name: f[1].text(), uri: f[5].text(), can_mount: f[6].truthy(), drive: f[8].text(), mount: f[9].text(), ejects: false }
+        for d in reply[0].items() { let g = d.items(); if g.len() > 5 && g[0].text() == x.drive { x.ejects = g[4].truthy() } }
+        for m in reply[2].items() { let g = m.items(); if g.len() > 7 && (g[0].text() == x.mount || g[7].text() == x.id) { x.mount = g[0].text(); if g[5].text().starts_with("file://") { x.root = xdg.to_path(g[5].text()) } } }
+        out.push(move x)
+    }
+    out
+}
+
+// ---- Talking to the services
+
+/// Something only the user knows. `flags`: 1 password, 2 user name, 4 domain, 16 a guest is welcome.
+pub struct Riddle { pub text: str, pub user: str = "", pub domain: str = "", pub flags: u64 = 0, pub choices: Vec<str> = [], call: Option<dbus.Message> = .None, monitor: str = "", op: str = "" }
+
+enum Want { Mounts, List(str), Open, Close { name: str, server: bool }, Nothing }
+
+enum Aim { Server(Spec), Volume { monitor: str, id: str } }
+
+pub struct Gvfs {
+    priv bus: Option<dbus.Bus> = .None
+    priv monitors: Vec<str> = []
+    priv mounts: Vec<Mount> = []
+    priv volumes: Vec<Volume> = []
+    priv waiting: Vec<(u32, Want)> = []
+    priv stale: bool = false
+    priv aim: Option<Aim> = .None
+    /// The mount was made; now its folder has to show up.
+    priv opened: bool = false
+    priv count: u64 = 0
+    /// Waits for `answer`, `choose` or `give_up`.
+    pub riddle: Option<Riddle> = .None
+    /// Something that was opened can be entered here. Take it.
+    pub go: Option<str> = .None
+    /// The address that was opened, for the list of servers. Take it.
+    pub joined: str = ""
+    /// Why something did not work: the service's own words, or `no_folder`. Take it.
+    pub wrong: str = ""
+    /// What can now be unplugged. Take it.
+    pub freed: str = ""
+    /// The server that was left. Take it.
+    pub left: str = ""
+}
+
+pub fn Gvfs.new() -> Gvfs { Gvfs {} }
+
+/// Starts asking what there is, if GVfs is installed.
+pub fn Gvfs.open(mut g: Gvfs) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    for d in xdg.data_dirs() {
+        let dir = "$d/gvfs/remote-volume-monitors"
+        for e in (std.sys.Fs.list(dir) catch { _ => continue }) {
+            for line in (std.sys.Fs.read_text("$dir/${e.name}") catch { _ => continue }).split("\n") {
+                // Online accounts are set up in GNOME's own settings, which we do not have.
+                if line.starts_with("DBusName=") && !line.contains("Goa") { let n = line[9..line.len()].trim().clone(); if !g.monitors.contains(n) { g.monitors.push(n) } }
+            }
+        }
+    }
+    if g.monitors.len() == 0 { return }
+    let b = dbus.Bus.session() catch { _ => return }
+    let ok: bool = try { b.watch("type='signal',interface='$VFS_TRACKER'")?; b.watch("type='signal',interface='$VFS_MONITOR'")?; true } catch { _ => false }
+    if !ok { b.close(); return }
+    g.bus = .Some(move b)
+    g.ask_all()
+}
+
+/// Whether servers can be reached.
+pub fn Gvfs.there(g: Gvfs) -> bool { g.bus is .Some(_) }
+
+pub fn Gvfs.fd(g: Gvfs) -> i32 { if g.bus is .Some(b) { b.conn.fd } else { -1 } }
+
+/// Something is being opened.
+pub fn Gvfs.busy(g: Gvfs) -> bool { g.aim is .Some(_) }
+
+fn Gvfs.send(mut g: Gvfs, dest: str, path: str, iface: str, member: str, move body: Vec<dbus.Value>, move why: Want) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut g.bus, .None) else { return }
+    let id = b.send(dbus.Message { kind: .Call, dest: dest.clone(), path: path.clone(), iface: iface.clone(), member: member.clone(), body: move body }) catch { _ => { b.close(); return } }
+    g.waiting.push((id, move why))
+    g.bus = .Some(move b)
+}
+
+fn Gvfs.ask_all(mut g: Gvfs) needs { ipc.Sock } {
+    g.stale = false
+    g.send(VFS, VFS_TRACKER_PATH, VFS_TRACKER, "ListMounts2", [dbus.Value.Bool(false)], .Mounts)
+    for i in 0..g.monitors.len() { let m = g.monitors[i].clone(); g.send(m, VFS_MONITOR_PATH, VFS_MONITOR, "List", [], .List(m.clone())) }
+}
+
+fn Gvfs.asking(g: Gvfs) -> bool { for (_, w) in g.waiting { if w is .Mounts | .List(_) { return true } }; false }
+
+/// Whether the error only says that it is mounted already.
+fn mounted_already(m: dbus.Message) -> bool { m.error.ends_with(".Code17") || m.error.contains("AlreadyMounted") }
+/// The user said no, and knows it.
+fn told_already(m: dbus.Message) -> bool { m.error.ends_with(".Code30") || m.error.ends_with(".Code19") || m.error.contains("FailedHandled") || m.error.contains("Cancelled") }
+
+/// Takes in what arrived. Returns whether the places may have changed.
+pub fn Gvfs.news(mut g: Gvfs) -> bool needs { ipc.Sock } {
+    let changed = false
+    loop {
+        let Some(b) = std.mem.replace(mut g.bus, .None) else { return true }
+        let got: Option<dbus.Message> = .None
+        let alive: bool = try { got = b.next(0)?; true } catch { _ => false }
+        if !alive { b.close(); g.mounts.clear(); g.volumes.clear(); g.waiting.clear(); g.aim = .None; g.riddle = .None; return true }
+        g.bus = .Some(move b)
+        let Some(m) = got else { break }
+        if m.kind == dbus.Kind.Call { g.asked(move m); continue }
+        if m.kind == dbus.Kind.Signal {
+            if m.iface == VFS_MONITOR && m.member.starts_with("MountOp") { g.asked_by_monitor(m) } else if m.iface == VFS_TRACKER || m.iface == VFS_MONITOR { g.stale = true }
+            continue
+        }
+        for i in 0..g.waiting.len() {
+            if g.waiting[i].0 != m.reply_to { continue }
+            let (_, why) = g.waiting.remove(i) catch { _ => break }
+            if g.replied(m, why) { changed = true }
+            break
+        }
+    }
+    if g.stale && !g.asking() { g.ask_all() }
+    g.settle()
+    changed
+}
+
+fn Gvfs.replied(mut g: Gvfs, m: dbus.Message, why: Want) -> bool needs { ipc.Sock } {
+    let bad = m.kind == dbus.Kind.Failure
+    match why {
+        .Mounts => { g.mounts = if bad { [] } else { read_mounts(m.arg(0)) }; true }
+        .List(monitor) => {
+            g.volumes.retain(|v: Volume| -> bool { v.monitor != monitor })
+            if !bad { for v in read_volumes(monitor, m.body) { g.volumes.push(v.clone()) } }
+            true
+        }
+        .Open => {
+            g.riddle = .None
+            if bad && !mounted_already(m) { if g.aim is .Some(_) && !told_already(m) { g.wrong = m.arg(0).text() }; g.aim = .None } else { g.opened = true; g.stale = true }
+            false
+        }
+        .Close { name, server } => { if bad { if !told_already(m) { g.wrong = m.arg(0).text() } } else { if server { g.left = name.clone() } else { g.freed = name.clone() }; g.stale = true }; false }
+        .Nothing => false
+    }
+}
+
+/// The folder for what was opened, once GVfs lists it.
+fn Gvfs.settle(mut g: Gvfs) {
+    if !g.opened || g.stale || g.asking() { return }
+    g.opened = false
+    let Some(aim) = std.mem.replace(mut g.aim, .None) else { return }
+    let path = match aim {
+        .Server(s) => { g.joined = s.address(); g.path_of(s) }
+        .Volume { monitor, id } => { let p = ""; for v in g.volumes { if v.monitor == monitor && v.id == id { p = g.volume_path(v) } }; p }
+    }
+    if path == "" { g.wrong = "no_folder"; g.joined = "" } else { g.go = .Some(path) }
+}
+
+fn below(root: str, path: str) -> str { let p = unslash(path); if p == "" { root.clone() } else { "$root/$p" } }
+
+fn Gvfs.path_of(g: Gvfs, s: Spec) -> str {
+    for m in g.mounts {
+        if !s.meets(m.spec) || m.fuse == "" { continue }
+        if s.path == "/" { return below(m.fuse, m.start) }
+        // The mount may itself start at a folder of the server.
+        let top = unslash(m.spec.path)
+        let want = unslash(s.path)
+        return below(m.fuse, if top != "" && (want == top || want.starts_with("$top/")) { want[top.len()..want.len()].clone() } else if top != "" { "" } else { want })
+    }
+    ""
+}
+
+fn Gvfs.volume_path(g: Gvfs, v: Volume) -> str {
+    if v.root != "" { return v.root.clone() }
+    if v.uri != "" && parse_address(v.uri) is .Some(s) { for m in g.mounts { if s.meets(m.spec) { return m.fuse.clone() } } }
+    ""
+}
+
+/// Whether a path is on something that is mounted. Does not look at the disk, which may not answer.
+pub fn Gvfs.holds(g: Gvfs, path: str) -> bool { for m in g.mounts { if m.fuse != "" && (path == m.fuse || path.starts_with("${m.fuse}/")) { return true } }; false }
+
+/// Whether a path is on the spot with this id, whose own path may be a folder further down.
+pub fn Gvfs.covers(g: Gvfs, id: str, path: str) -> bool {
+    let top = ""
+    for v in g.volumes { if id == "volume:${v.monitor}:${v.id}" { top = g.volume_path(v) } }
+    for m in g.mounts { if id == "mount:${m.owner}:${m.object}" || (top != "" && m.fuse != "" && top.starts_with(m.fuse)) { top = m.fuse.clone() } }
+    top != "" && (path == top || path.starts_with("$top/"))
+}
+
+/// Everything for the side bar: drives and devices, then servers.
+pub fn Gvfs.spots(g: Gvfs) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let held: Vec<str> = []
+    for v in g.volumes {
+        let path = g.volume_path(v)
+        if path == "" && !v.can_mount { continue }
+        if path != "" { held.push(path.clone()) }
+        let icon = if v.monitor.contains("MTP") || v.monitor.contains("Afc") { "drive" } else if v.monitor.contains("GPhoto2") { "picture" } else { "drive" }
+        out.push(Spot { id: "volume:${v.monitor}:${v.id}", name: v.name.clone(), icon, path, can_eject: v.ejects || v.mount != "" })
+    }
+    for m in g.mounts {
+        if !m.visible || m.fuse == "" || held.contains(m.fuse) { continue }
+        out.push(Spot { id: "mount:${m.owner}:${m.object}", name: m.name.clone(), icon: "globe", path: below(m.fuse, m.start), can_eject: true })
+    }
+    out
+}
+
+/// Starts opening a server. The outcome comes as `go`, `wrong` or `riddle`.
+pub fn Gvfs.join(mut g: Gvfs, s: Spec) needs { ipc.Sock } {
+    let me = if g.bus is .Some(b) { b.name.clone() } else { return }
+    g.aim = .Some(.Server(s.clone()))
+    g.opened = false
+    g.send(VFS, VFS_TRACKER_PATH, VFS_TRACKER, "MountLocation", [s.value(), dbus.Value.Struct([dbus.s(me), dbus.Value.Path(VFS_ASK_PATH)])], .Open)
+}
+
+/// Starts mounting a drive or device from `spots`.
+pub fn Gvfs.mount(mut g: Gvfs, id: str) needs { ipc.Sock } {
+    for i in 0..g.volumes.len() {
+        let v = g.volumes[i].clone()
+        if id != "volume:${v.monitor}:${v.id}" { continue }
+        if v.uri != "" && parse_address(v.uri) is .Some(s) { g.join(s); g.aim = .Some(.Volume { monitor: v.monitor.clone(), id: v.id.clone() }); return }
+        g.aim = .Some(.Volume { monitor: v.monitor.clone(), id: v.id.clone() })
+        g.opened = false
+        g.count += 1
+        g.send(v.monitor, VFS_MONITOR_PATH, VFS_MONITOR, "VolumeMount", [dbus.s(v.id), dbus.s(""), dbus.Value.U32(0), dbus.s("bloody:${g.count}")], .Open)
+        return
+    }
+}
+
+/// Unmounts, and ejects what can be ejected. `freed` or `wrong` says how it went.
+pub fn Gvfs.eject(mut g: Gvfs, id: str) needs { ipc.Sock } {
+    let none = dbus.Value.U32(0)
+    for i in 0..g.volumes.len() {
+        let v = g.volumes[i].clone()
+        if id != "volume:${v.monitor}:${v.id}" { continue }
+        if v.ejects { g.send(v.monitor, VFS_MONITOR_PATH, VFS_MONITOR, "DriveEject", [dbus.s(v.drive), dbus.s(""), none, dbus.s("")], .Close { name: v.name.clone(), server: false }); return }
+        if v.mount != "" { g.send(v.monitor, VFS_MONITOR_PATH, VFS_MONITOR, "MountUnmount", [dbus.s(v.mount), dbus.s(""), none, dbus.s("")], .Close { name: v.name.clone(), server: false }); return }
+        let at = g.volume_path(v)
+        for k in 0..g.mounts.len() { if at != "" && g.mounts[k].fuse == at { let m = g.mounts[k].clone(); g.leave(m); return } }
+    }
+    for i in 0..g.mounts.len() { let m = g.mounts[i].clone(); if id == "mount:${m.owner}:${m.object}" { g.leave(m); return } }
+}
+
+fn Gvfs.leave(mut g: Gvfs, m: Mount) needs { ipc.Sock } { g.send(m.owner, m.object, "org.gtk.vfs.Mount", "Unmount", [dbus.s(""), dbus.Value.Path("/"), dbus.Value.U32(0)], .Close { name: m.name.clone(), server: m.spec.kind != "mtp" && m.spec.kind != "gphoto2" && m.spec.kind != "afc" }) }
+
+// ---- Questions
+
+fn choices_of(v: dbus.Value) -> Vec<str> { let out: Vec<str> = []; for c in v.items() { out.push(c.text()) }; out }
+
+/// A mounting service calls us.
+fn Gvfs.asked(mut g: Gvfs, move m: dbus.Message) needs { ipc.Sock } {
+    // Only while something is being opened: nobody else has a reason to ask for a password.
+    let known = m.iface == VFS_OPERATION && m.path == VFS_ASK_PATH && g.aim is .Some(_)
+    if known && m.member == "AskPassword" { g.riddle = .Some(Riddle { text: m.arg(0).text(), user: m.arg(1).text(), domain: m.arg(2).text(), flags: m.arg(3).int().to_u64(), call: .Some(move m) }); return }
+    if known && m.member == "AskQuestion" { g.riddle = .Some(Riddle { text: m.arg(0).text(), choices: choices_of(m.arg(1)), call: .Some(move m) }); return }
+    let Some(b) = std.mem.replace(mut g.bus, .None) else { return }
+    if known && m.member == "Aborted" { g.riddle = .None; b.reply(m, []) catch { _ => {} } } else { b.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "no such method") catch { _ => {} } }
+    g.bus = .Some(move b)
+}
+
+/// Monitors ask by signal, and take the answer as a call.
+fn Gvfs.asked_by_monitor(mut g: Gvfs, m: dbus.Message) {
+    // The signal comes to us alone and names the monitor first, then the number we gave the question.
+    let from = match g.aim { .Some(.Volume { monitor, id: _ }) => monitor.clone(), _ => return }
+    let op = m.arg(1).text()
+    if m.arg(0).text() != from || op != "bloody:${g.count}" { return }
+    match m.member {
+        "MountOpAskPassword" => g.riddle = .Some(Riddle { text: m.arg(2).text(), user: m.arg(3).text(), domain: m.arg(4).text(), flags: m.arg(5).int().to_u64(), monitor: m.sender.clone(), op })
+        "MountOpAskQuestion" => g.riddle = .Some(Riddle { text: m.arg(2).text(), choices: choices_of(m.arg(3)), monitor: m.sender.clone(), op })
+        "MountOpAborted" => g.riddle = .None
+        _ => {}
+    }
+}
+
+fn Gvfs.reply(mut g: Gvfs, r: Riddle, handled: bool, user: str, domain: str, password: str, choice: u32, guest: bool) needs { ipc.Sock } {
+    if r.call is .Some(m) {
+        let Some(b) = std.mem.replace(mut g.bus, .None) else { return }
+        let yes = dbus.Value.Bool(true)
+        let gone = dbus.Value.Bool(!handled)
+        let body: Vec<dbus.Value> = if m.member == "AskQuestion" { [yes, gone, dbus.Value.U32(choice)] } else { [yes, gone, dbus.s(password), dbus.s(user), dbus.s(domain), dbus.Value.Bool(guest), dbus.Value.U32(0)] }
+        b.reply(m, move body) catch { _ => {} }
+        g.bus = .Some(move b)
+        return
+    }
+    // The monitors want the password with its closing zero byte, in base64.
+    let raw: Vec<u8> = []
+    for c in std.bytes.of_str(password) { raw.push(c) }
+    raw.push(0)
+    let packed = std.enc.base64_str(raw, .Standard)
+    g.send(r.monitor, VFS_MONITOR_PATH, VFS_MONITOR, "MountOpReply", [dbus.s(r.op), dbus.Value.I32(if handled { 0 } else { 1 }), dbus.s(user), dbus.s(domain), dbus.s(packed), dbus.Value.I32(0), dbus.Value.I32(choice.to_i32()), dbus.Value.Bool(guest)], .Nothing)
+}
+
+/// Answers a riddle that asks for a password. It is not kept anywhere.
+pub fn Gvfs.answer(mut g: Gvfs, user: str, domain: str, password: str, guest: bool) needs { ipc.Sock } { if std.mem.replace(mut g.riddle, .None) is .Some(r) { g.reply(r, true, user, domain, password, 0, guest) } }
+
+/// Answers a riddle with choices.
+pub fn Gvfs.choose(mut g: Gvfs, i: u64) needs { ipc.Sock } { if std.mem.replace(mut g.riddle, .None) is .Some(r) { g.reply(r, true, "", "", "", i.to_u32(), false) } }
+
+pub fn Gvfs.give_up(mut g: Gvfs) needs { ipc.Sock } { g.aim = .None; if std.mem.replace(mut g.riddle, .None) is .Some(r) { g.reply(r, false, "", "", "", 0, false) } }
+
+// ---- Tests
+
+test "addresses of servers" {
+    let Some(a) = parse_address(" sftp://Ana%20B:geheim@Host.lan:2222/srv/my%20files/ ") else { assert false; return }
+    assert a.kind == "sftp" && a.get("host") == "host.lan" && a.get("user") == "Ana B" && a.get("port") == "2222" && a.path == "/srv/my files"
+    assert a.address() == "sftp://Ana%20B@host.lan:2222/srv/my%20files"
+    let Some(b) = parse_address("smb://WG;ana@nas/share/deep/er") else { assert false; return }
+    assert b.kind == "smb-share" && b.get("server") == "nas" && b.get("share") == "share" && b.get("domain") == "WG" && b.path == "/deep/er" && b.address() == "smb://WG;ana@nas/share/deep/er"
+    let Some(c) = parse_address("davs://[fe80::1]:81/r") else { assert false; return }
+    assert c.kind == "dav" && c.get("ssl") == "true" && c.get("host") == "[fe80::1]" && c.get("port") == "81" && c.address() == "davs://[fe80::1]:81/r"
+    let Some(d) = parse_address("ssh://h") else { assert false; return }
+    assert d.address() == "sftp://h" && d.path == "/"
+    for bad in ["smb://nas", "smb://nas/", "sftp://", "sftp:///x", "http://x/", "sftp://h:2x/", "/home", "sftp://a b/"] { assert parse_address(bad) is .None }
+    assert is_address("SFTP://x") && !is_address("/sftp://") && !is_address("file:///x")
+}
+
+fn sample_mount(fuse: str, prefix: str, start: str) -> dbus.Value {
+    dbus.Value.Struct([dbus.s(":1.9"), dbus.Value.Path("/org/gtk/vfs/mount/1"), dbus.s("ana on host"), dbus.s(""), dbus.s(""), dbus.s(""), dbus.s(""), dbus.s(""), dbus.Value.Bool(true), cstr(fuse),
+        Spec { kind: "sftp", items: [("host", "host"), ("user", "ana")], path: prefix.clone() }.value(), cstr(start)])
+}
+
+test "where a server's folder is" {
+    let g = Gvfs { mounts: read_mounts(dbus.array("(x)", [sample_mount("/run/g/sftp:host=host", "/", "/home/ana")])) }
+    let s = parse_address("sftp://host") ?? Spec { kind: "" }
+    let deep = parse_address("sftp://ana@host/srv/x") ?? Spec { kind: "" }
+    let other = parse_address("sftp://boris@host") ?? Spec { kind: "" }
+    assert g.path_of(s) == "/run/g/sftp:host=host/home/ana" && g.path_of(deep) == "/run/g/sftp:host=host/srv/x" && g.path_of(other) == ""
+    let spots = g.spots()
+    assert spots.len() == 1 && spots[0].name == "ana on host" && spots[0].path.ends_with("/home/ana") && spots[0].can_eject
+    let h = Gvfs { mounts: read_mounts(dbus.array("(x)", [sample_mount("/run/g/x", "/srv", "/")])) }
+    assert h.path_of(deep) == "/run/g/x/x"
+}
+
+/// A struct from words: `+` and `-` are yes and no, everything else is text.
+fn row(words: [str]) -> dbus.Value {
+    let out: Vec<dbus.Value> = []
+    for w in words { out.push(match w { "+" => dbus.Value.Bool(true), "-" => dbus.Value.Bool(false), _ => dbus.s(w) }) }
+    dbus.Value.Struct(move out)
+}
+
+test "drives from a monitor" {
+    let drives = dbus.array("(x)", [row(["d1", "USB", "", "", "+", "-", "+", "+", "+", "-", "-", "-"])])
+    let volumes = dbus.array("(x)", [row(["v1", "STICK", "", "", "", "", "+", "+", "d1", "m1"]), row(["v2", "Other", "", "", "", "", "+", "+", "d2", ""])])
+    let mounts = dbus.array("(x)", [row(["m1", "STICK", "", "", "", "file:///media/ana/MY%20STICK", "+", "v1"])])
+    let g = Gvfs { volumes: read_volumes("org.x", [move drives, move volumes, move mounts]) }
+    let s = g.spots()
+    assert s.len() == 2 && s[0].path == "/media/ana/MY STICK" && s[0].can_eject && s[1].path == "" && !s[1].can_eject && s[1].id == "volume:org.x:v2"
+}

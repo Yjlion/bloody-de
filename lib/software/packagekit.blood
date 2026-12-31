@@ -1,0 +1,271 @@
+/// The distribution's packages, through PackageKit. It does one thing after the other, each in a "transaction".
+namespace software
+
+const PK: str = "org.freedesktop.PackageKit"
+const PK_PATH: str = "/org/freedesktop/PackageKit"
+const PK_JOB: str = "org.freedesktop.PackageKit.Transaction"
+
+// Bits of PackageKit.
+const ONLY_SIGNED: u64 = 2
+const SIMULATE: u64 = 4
+const INSTALLED: u64 = 4
+const NOT_ALLOWED: i64 = 48
+
+enum Job { Idle, Show(List), Look, About(str), Plan(Deed), Do(Deed), Switch { id: str, on: bool }, Key(Deed), Licence(Deed) }
+
+fn Job.changes(j: Job) -> bool { j is .Do(_) || j is .Key(_) || j is .Licence(_) || j is .Switch { .. } }
+
+enum Want { Made(u64), Called(u64), Name, Nothing }
+
+pub struct PackageKit {
+    priv talk: system.Talk<Want>
+    /// "apt", "alpm" and so on.
+    pub kind: str = ""
+    priv job: Job = .Idle
+    /// Waits until a change is finished.
+    priv next: Job = .Idle
+    priv turn: u64 = 0
+    priv path: str = ""
+    priv items: Vec<Item> = []
+    priv changes: Vec<Change> = []
+    priv sources: Vec<Source> = []
+    priv error: Option<(i64, str)> = .None
+    priv question: Option<Question> = .None
+    /// What the answer to a question needs: kind and package of a key, or the licence.
+    priv token: (i64, str, str)
+    priv updates: Vec<str> = []
+    /// 0 to 100, or `.None` if nobody knows.
+    pub percent: Option<u64> = .None
+    /// The computer has to start again for some changes. Stays until then.
+    pub restart: bool = false
+}
+
+pub fn PackageKit.new() -> PackageKit { PackageKit { talk: system.Talk.new(), token: (0, "", "") } }
+
+pub fn PackageKit.fd(p: PackageKit) -> i32 { p.talk.fd() }
+
+fn PackageKit.connect(mut p: PackageKit) -> bool needs { ipc.Sock, std.sys.Env } {
+    if p.talk.there() { return true }
+    if !p.talk.open(true) { return false }
+    p.talk.watch("type='signal',sender='$PK'")
+    p.talk.watch("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$PK'")
+    p.talk.send(PK, PK_PATH, "org.freedesktop.DBus.Properties", "Get", [dbus.s(PK), dbus.s("BackendName")], .Name)
+    true
+}
+
+/// Starts something. What only shows is given up for it; what changes the computer is finished first.
+fn PackageKit.start(mut p: PackageKit, move job: Job) -> bool needs { ipc.Sock, std.sys.Env } {
+    if !p.connect() { return false }
+    if p.job.changes() { p.next = move job; return true }
+    p.drop()
+    p.job = move job
+    p.begin()
+    true
+}
+
+fn PackageKit.begin(mut p: PackageKit) needs { ipc.Sock } {
+    p.turn += 1
+    p.path = ""
+    p.items.clear(); p.changes.clear(); p.sources.clear()
+    p.error = .None; p.question = .None; p.percent = .None
+    p.talk.send(PK, PK_PATH, PK, "CreateTransaction", [], .Made(p.turn))
+}
+
+/// Gives up on what runs. Some searches take minutes and would hold up everything after them.
+fn PackageKit.drop(mut p: PackageKit) needs { ipc.Sock } {
+    if p.path != "" { p.talk.send(PK, p.path, PK_JOB, "Cancel", [], .Nothing) }
+    p.path = ""
+    p.job = .Idle
+}
+
+pub fn PackageKit.show(mut p: PackageKit, what: List) -> bool needs { ipc.Sock, std.sys.Env } { p.start(.Show(what.clone())) }
+/// Asks the sources for news, then shows the updates.
+pub fn PackageKit.look(mut p: PackageKit) -> bool needs { ipc.Sock, std.sys.Env } { p.start(.Look) }
+pub fn PackageKit.about(mut p: PackageKit, id: str) -> bool needs { ipc.Sock, std.sys.Env } { p.start(.About(id.clone())) }
+pub fn PackageKit.plan(mut p: PackageKit, d: Deed) -> bool needs { ipc.Sock, std.sys.Env } { p.start(.Plan(d.clone())) }
+pub fn PackageKit.commit(mut p: PackageKit, d: Deed) -> bool needs { ipc.Sock, std.sys.Env } { p.start(.Do(d.clone())) }
+pub fn PackageKit.switch(mut p: PackageKit, id: str, on: bool) -> bool needs { ipc.Sock, std.sys.Env } { p.start(.Switch { id: id.clone(), on }) }
+/// Asks to stop a change. PackageKit does so only while nothing can break.
+pub fn PackageKit.cancel(mut p: PackageKit) needs { ipc.Sock } { if p.path != "" { p.talk.send(PK, p.path, PK_JOB, "Cancel", [], .Nothing) } }
+
+/// The answer to a question.
+pub fn PackageKit.answer(mut p: PackageKit, d: Deed, q: Question) -> bool needs { ipc.Sock, std.sys.Env } { p.start(if q is .Key { .. } { .Key(d.clone()) } else { .Licence(d.clone()) }) }
+
+fn PackageKit.call(mut p: PackageKit, member: str, move body: Vec<dbus.Value>) needs { ipc.Sock } { p.talk.send(PK, p.path, PK_JOB, member, move body, .Called(p.turn)) }
+
+fn one(id: str) -> dbus.Value { dbus.strings([id.clone()]) }
+
+/// The transaction is there: says what it is for.
+fn PackageKit.fill(mut p: PackageKit) needs { ipc.Sock } {
+    p.call("SetHints", [dbus.strings(["interactive=true", "background=false", "supports-plural-signals=true"])])
+    let all = dbus.Value.U64(0)
+    match p.job.clone() {
+        .Idle => {}
+        .Show(.Find(text)) => { let words: Vec<str> = []; for w in text.lower().split_whitespace() { words.push(w.clone()) }; p.call("SearchNames", [all, dbus.strings(words)]) }
+        .Show(.Have) => p.call("GetPackages", [dbus.Value.U64(INSTALLED)])
+        .Show(.Updates) => p.call("GetUpdates", [all])
+        .Show(.Sources) => p.call("GetRepoList", [all])
+        .Look => p.call("RefreshCache", [dbus.Value.Bool(false)])
+        .About(id) => p.call("GetDetails", [one(id)])
+        .Plan(d) => p.deed(d, ONLY_SIGNED | SIMULATE)
+        .Do(d) => p.deed(d, ONLY_SIGNED)
+        .Switch { id, on } => p.call("RepoEnable", [dbus.s(id), dbus.Value.Bool(on)])
+        .Key(_) => p.call("InstallSignature", [dbus.Value.U32(p.token.0.to_u32()), dbus.s(p.token.1), dbus.s(p.token.2)])
+        .Licence(_) => p.call("AcceptEula", [dbus.s(p.token.1)])
+    }
+}
+
+fn PackageKit.deed(mut p: PackageKit, d: Deed, flags: u64) needs { ipc.Sock } {
+    let how = dbus.Value.U64(flags)
+    match d {
+        .Add(i) => p.call("InstallPackages", [how, one(i.id)])
+        // Not what depends on nothing any more: that may be wanted for something else.
+        .Drop { item, .. } => p.call("RemovePackages", [dbus.Value.U64(flags & SIMULATE), one(item.id), dbus.Value.Bool(true), dbus.Value.Bool(false)])
+        .Update => { let ids = p.updates.clone(); p.call("UpdatePackages", [how, dbus.strings(ids)]) }
+        .Tidy => {}
+    }
+}
+
+/// `name;version;arch;source`
+fn read_id(id: str, about: str) -> Item {
+    let f = id.split(";")
+    let from = if f.len() > 3 { f[3].clone() } else { "" }
+    // For installed packages apt says first how they came here.
+    for w in ["installed:", "auto:", "manual:", "+auto:", "+manual:"] { if from.starts_with(w) { from = from[w.len()..from.len()].clone() } }
+    Item { id: id.clone(), name: f[0].clone(), version: if f.len() > 1 { f[1].clone() } else { "" }, about: about.clone(), from }
+}
+
+/// What happens to a package in a plan. Whatever PackageKit does not name clearly counts as what was asked for,
+/// so that nothing is left out.
+fn does(info: i64, d: Deed) -> Option<Does> {
+    match info & 65535 {
+        11 => .Some(.Update), 12 | 19 => .Some(.Add), 13 | 15 => .Some(.Remove), 20 => .Some(.Back)
+        10 | 14 | 16 | 17 | 18 | 21 | 22 => .None
+        _ => .Some(match d { .Add(_) => Does.Add, .Drop { .. } => .Remove, _ => .Update })
+    }
+}
+
+fn PackageKit.take(mut p: PackageKit, info: i64, id: str, about: str) {
+    let i = read_id(id, about)
+    match p.job {
+        .Plan(d) => if does(info, d) is .Some(x) {
+            for c in p.changes { if c.name == i.name && c.does == x { return } }
+            p.changes.push(Change { does: x, name: i.name.clone(), version: i.version.clone() })
+        }
+        .Show(what) => {
+            // An update says in the lower half what it is and in the upper half how much it matters.
+            let kind = info & 65535
+            if what is .Updates && kind == 9 { return }
+            i.have = kind == 1 || what is .Have
+            i.urgent = what is .Updates && (kind == 8 || info / 65536 == 8)
+            // What is installed stands for its newer versions, too.
+            for n in 0..p.items.len() { if p.items[n].name == i.name && same_arch(p.items[n].id, id) && what is .Find(_) { if i.have { p.items[n] = i }; return } }
+            p.items.push(i)
+        }
+        _ => {}
+    }
+}
+
+fn same_arch(a: str, b: str) -> bool { let (x, y) = (a.split(";"), b.split(";")); x.len() > 2 && y.len() > 2 && x[2] == y[2] }
+
+/// Takes in what arrived.
+pub fn PackageKit.news(mut p: PackageKit) -> Vec<News> needs { ipc.Sock } {
+    let out: Vec<News> = []
+    loop {
+        let Some((m, why)) = p.talk.next() else { break }
+        let bad = m.kind == dbus.Kind.Failure
+        if why is .Some(w) {
+            match w {
+                .Name => p.kind = m.arg(0).plain().text()
+                .Made(turn) => if turn == p.turn && !(p.job is .Idle) {
+                    if bad { p.job = .Idle; out.push(if m.error.contains("ServiceUnknown") || m.error.contains("NameHasNoOwner") { News.Missing } else { .Failed(m.arg(0).text()) }) } else { p.path = m.arg(0).text(); p.fill() }
+                } else if !bad { p.talk.send(PK, m.arg(0).text(), PK_JOB, "Cancel", [], .Nothing) }
+                .Called(turn) => if bad && turn == p.turn && p.path != "" { p.path = ""; p.job = .Idle; out.push(if system.not_allowed(m) { News.Refused } else { .Failed(m.arg(0).text()) }) }
+                .Nothing => {}
+            }
+            continue
+        }
+        if m.member == "NameOwnerChanged" && m.arg(2).text() == "" {
+            // It ends by itself after a while without work. With work, something went wrong.
+            if p.path != "" { p.path = ""; p.job = .Idle; out.push(.Failed("")) }
+            continue
+        }
+        if p.path == "" || m.path != p.path { continue }
+        match m.member {
+            "Package" => p.take(m.arg(0).int(), m.arg(1).text(), m.arg(2).text())
+            "Packages" => for x in m.arg(0).items() { let f = x.items(); if f.len() == 3 { p.take(f[0].int(), f[1].text(), f[2].text()) } }
+            "Details" => out.push(.About(read_details(m.arg(0))))
+            "RepoDetail" => if p.job is .Show(.Sources) { p.sources.push(Source { id: m.arg(0).text(), name: m.arg(1).text(), on: m.arg(2).truthy() }) }
+            "PropertiesChanged" => if m.arg(1).at("Percentage") is .Some(x) { let n = x.plain().int(); p.percent = if n >= 0 && n <= 100 { .Some(n.to_u64()) } else { .None } }
+            "ErrorCode" => p.error = .Some((m.arg(0).int(), m.arg(1).text()))
+            "RepoSignatureRequired" => { p.token = (m.arg(7).int(), m.arg(4).text(), m.arg(0).text()); p.question = .Some(.Key { source: m.arg(1).text(), url: m.arg(2).text(), who: m.arg(3).text(), id: if m.arg(5).text() != "" { m.arg(5).text() } else { m.arg(4).text() } }) }
+            "EulaRequired" => { p.token = (0, m.arg(0).text(), ""); p.question = .Some(.Licence { name: read_id(m.arg(1).text(), "").name, text: m.arg(3).text() }) }
+            "RequireRestart" => if m.arg(0).int() == 4 || m.arg(0).int() == 6 { p.restart = true }
+            "Finished" => p.finish(m.arg(0).int(), mut out)
+            _ => {}
+        }
+    }
+    out
+}
+
+fn PackageKit.finish(mut p: PackageKit, exit: i64, mut out: Vec<News>) needs { ipc.Sock } {
+    let job = std.mem.replace(mut p.job, .Idle)
+    p.path = ""
+    p.percent = .None
+    // Old lists do as well if the sources cannot be reached; but it is said.
+    if job is .Look {
+        if exit != 1 { p.report(exit, mut out) }
+        p.job = .Show(.Updates)
+        p.begin()
+        return
+    }
+    if exit == 1 {
+        match job {
+            .Show(.Sources) => out.push(.Sources(std.mem.replace(mut p.sources, [])))
+            .Show(what) => {
+                let all = std.mem.replace(mut p.items, [])
+                if what is .Updates { p.updates.clear(); for i in all { p.updates.push(i.id.clone()) } }
+                by_fit(mut all, if what is .Find(text) { text.clone() } else { "" })
+                out.push(.Items(move all))
+            }
+            .Plan(_) => out.push(.Planned(std.mem.replace(mut p.changes, [])))
+            .Do(_) | .Switch { .. } => out.push(.Done)
+            .Key(d) | .Licence(d) => { p.job = .Do(d.clone()); p.begin(); return }
+            _ => {}
+        }
+    } else { p.report(exit, mut out) }
+    if !(p.next is .Idle) { p.job = std.mem.replace(mut p.next, .Idle); p.begin() }
+}
+
+fn PackageKit.report(mut p: PackageKit, exit: i64, mut out: Vec<News>) {
+    let (code, text) = std.mem.replace(mut p.error, .None) ?? (0i64, "")
+    if (exit == 4 || exit == 5) && std.mem.replace(mut p.question, .None) is .Some(q) { out.push(.Asked(q)); return }
+    out.push(if exit == 3 { News.Stopped } else if exit == 8 { .Unsigned } else if code == NOT_ALLOWED { .Refused } else { .Failed(text.trim().clone()) })
+}
+
+fn word(v: dbus.Value, key: str) -> str { if v.at(key) is .Some(x) { x.plain().text() } else { "" } }
+
+fn read_details(v: dbus.Value) -> Detail {
+    let licence = word(v, "license")
+    Detail { text: word(v, "description"), licence: if licence == "unknown" { "" } else { licence }, url: word(v, "url"), bytes: if v.at("size") is .Some(x) { x.plain().int().to_u64() } else { 0 } }
+}
+
+test "package names" {
+    let i = read_id("cowsay;3.03+dfsg2-8;all;+manual:debian-stable-main", "cow")
+    assert i.name == "cowsay" && i.version == "3.03+dfsg2-8" && i.from == "debian-stable-main" && i.about == "cow"
+    assert read_id("x", "").version == "" && same_arch("a;1;amd64;x", "a;2;amd64;y") && !same_arch("a;1;i386;x", "a;2;amd64;y")
+}
+
+test "a search shows a package once, and a plan leaves nothing out" {
+    let p = PackageKit.new()
+    p.job = .Show(.Find("cow"))
+    p.take(2, "cow;2;all;main", ""); p.take(1, "cow;1;all;installed:main", ""); p.take(2, "cow;3;all;main", ""); p.take(2, "cow;3;i386;main", "")
+    assert p.items.len() == 2 && p.items[0].have && p.items[0].version == "1"
+    p.job = .Plan(.Drop { item: p.items[0].clone(), data: false })
+    p.take(13, "cow;1;all;x", ""); p.take(13, "cow;1;all;x", ""); p.take(12, "bull;1;all;x", ""); p.take(10, "calf;1;all;x", ""); p.take(99, "ox;1;all;x", "")
+    assert p.changes.len() == 3 && p.changes[1].does == Does.Add && p.changes[2].does == Does.Remove
+    p.items.clear()
+    p.job = .Show(.Updates)
+    p.take(524296, "a;1;all;x", ""); p.take(5, "b;1;all;x", ""); p.take(9, "c;1;all;x", "")
+    assert p.items.len() == 2 && p.items[0].urgent && !p.items[1].urgent
+}

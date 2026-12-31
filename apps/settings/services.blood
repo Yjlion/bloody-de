@@ -1,0 +1,125 @@
+/// The page with the services and timers of systemd.
+namespace settings
+
+struct SvcPage { list: system.Services, own: bool = false, filter: u64 = 0, find: str = "", shown: Vec<u64> = [], rows: kit.Rows }
+
+enum SvcMsg {
+    News
+    Again
+    Own(bool)
+    Filter(u64)
+    Find(str)
+    Rows(kit.RowsAct)
+    Do(system.UnitDo)
+    DoSure(system.UnitDo)
+    /// Its entries in the journal.
+    Log
+}
+
+/// The names of the filters, in the order of `SvcPage.filter`.
+const SVC_FILTERS: [str; 3] = ["running", "failed", "all"]
+
+fn wide_id() -> ui.Id { at().child("main").child("side").child("wide") }
+
+/// How high a list on a page can be, with `bars` lines of controls above it.
+fn State.list_room(s: State, bars: f32) -> f32 { s.h - 84.0 - bars * 44.0 - (if s.note != "" { 40.0 } else { 0.0 }) }
+
+fn State.svc_filter(mut s: State) {
+    let want = s.svc.find.trim().lower()
+    s.svc.shown.clear()
+    for i in 0..s.svc.list.units.len() {
+        let u = s.svc.list.units[i]
+        let fits = if s.svc.filter == 0 { u.runs() } else if s.svc.filter == 1 { u.failed() } else { true }
+        if fits && (want == "" || u.name.lower().contains(want) || u.about.lower().contains(want)) { s.svc.shown.push(i) }
+    }
+    s.fit_lists()
+}
+
+fn State.fit_lists(mut s: State) {
+    if s.page is .Services { let (n, h) = (s.svc.shown.len(), s.list_room(1.0)); s.svc.rows.fit(n, h) }
+    if s.page is .Logs { let (n, h) = (s.logs.all.len(), s.list_room(2.0)); s.logs.rows.fit(n, h) }
+}
+
+fn State.unit(s: State, name: str) -> Option<system.Unit> { for u in s.svc.list.units { if u.name == name { return .Some(u.clone()) } }; .None }
+
+fn State.svc_do(mut s: State, move m: SvcMsg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match m {
+        .News => {
+            if s.svc.list.news() { s.svc_filter() }
+            if std.mem.replace(mut s.svc.list.refused, false) { s.say(s.t("settings.refused"), mut cmds) }
+            if std.mem.replace(mut s.svc.list.wrong, .None) is .Some((name, why)) { if why == "" { s.say(s.ctx.tr.f("services.broke", [("name", name)]), mut cmds) } else { s.failed(why, mut cmds) } }
+        }
+        .Again => s.svc.list.refresh()
+        .Own(own) => { s.svc.own = own; s.svc.rows.to_top(); s.svc.list.open(own); s.svc_filter() }
+        .Filter(i) => { s.svc.filter = i; s.svc.rows.to_top(); s.svc_filter() }
+        .Find(t) => { s.svc.find = t; s.svc.rows.to_top(); s.svc_filter() }
+        .Rows(a) => match s.svc.rows.act(move a) {
+            .Chose(i) => if i < s.svc.shown.len() { s.note = ""; s.ask = .Unit(s.svc.list.units[s.svc.shown[i]].name.clone()); cmds.focus(button_id("no")) }
+            .Moved => cmds.focus(s.svc.rows.id_of(wide_id().child("list")))
+            .Nothing => {}
+        }
+        .Do(what) => if s.ask is .Unit(name) {
+            let n = name.clone()
+            let stops = what is .Stop || what is .Restart || what is .NoBoot
+            if stops && system.is_vital(n) { s.ask = .Vital { name: n, what }; cmds.focus(button_id("no")) } else { s.note = ""; s.svc.list.change(n, what) }
+        }
+        .DoSure(what) => if s.ask is .Vital { name, .. } { let n = name.clone(); s.svc.list.change(n, what); s.ask = .Unit(n); cmds.focus(button_id("no")) }
+        .Log => if s.ask is .Unit(name) {
+            let n = name.clone()
+            s.ask = .None
+            s.logs.q = system.LogQuery { system: !s.svc.own, unit: n }
+            s.logs.find = ""
+            s.enter(.Logs)
+            s.focus_page(mut cmds)
+        }
+    }
+}
+
+fn unit_state(s: State, u: system.Unit) -> str {
+    s.t(if u.active == "failed" { "services.failed" } else if u.active == "activating" { "services.starting" } else if u.active == "deactivating" { "services.stopping" } else if !u.runs() { "services.stopped" } else if u.timer() { "services.waiting" } else if u.sub == "exited" { "services.done" } else { "services.runs" })
+}
+
+fn services(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.row("bar", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center }) { mut v =>
+        kit.segments(mut v, "whose", [s.t("services.system"), s.t("services.own")], if s.svc.own { 1 } else { 0 }, 180.0, look, { i => Msg.Svc(.Own(i == 1)) })
+        let names: Vec<str> = []
+        for f in SVC_FILTERS { names.push(s.t("services.$f")) }
+        kit.segments(mut v, "which", names, s.svc.filter, 240.0, look, { i => Msg.Svc(.Filter(i)) })
+        kit.input(mut v, "find", s.t("settings.find"), s.svc.find, look, { move x => Msg.Svc(.Find(x)) })
+    }
+    if s.svc.list.fd() < 0 { small(mut v, s, "none", s.t("services.none")); return }
+    if s.svc.shown.len() == 0 { small(mut v, s, "none", s.t(if s.svc.filter == 1 && s.svc.find == "" { "services.no_failed" } else { "settings.nothing" })); return }
+    s.svc.rows.draw(mut v, "list", s.t("settings.services"), look
+        { i => let u = s.svc.list.units[s.svc.shown[i]]; "${u.name}, ${unit_state(s, u)}" }
+        { mut v, i =>
+            let u = s.svc.list.units[s.svc.shown[i]]
+            kit.icon(mut v, "mark", if u.timer() { "clock" } else if u.failed() { "warning" } else { "app" }, 18.0, if u.failed() { look.danger() } else if u.runs() { look.accent_text() } else { t.muted })
+            v.col("about", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                v.text_box("name", "\u{2066}${u.short()}\u{2069}", .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+                v.text_box("what", if u.about == u.name || u.about == "" { "\u{2066}${u.name}\u{2069}" } else { "\u{2068}${u.about}\u{2069}" }, .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+            }
+            v.text_box("state", unit_state(s, u), .Fixed { pt: 110.0 }, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if u.failed() { look.danger() } else { t.muted }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+        }
+        { move a => Msg.Svc(.Rows(move a)) })
+}
+
+/// The dialog about one service.
+fn unit_dialog(mut v: ui.View<Msg>, s: State, name: str) {
+    let u = s.unit(name) ?? system.Unit { name: name.clone() }
+    if u.about != "" && u.about != u.name { say(mut v, "about", u.about) }
+    small(mut v, s, "state", unit_state(s, u))
+    v.describe_live_polite()
+    if u.can_boot() { toggle(mut v, s, "boot", s.t(if s.svc.own { "services.at_login" } else { "services.at_boot" }), u.boots(), .Svc(.Do(if u.boots() { .NoBoot } else { .Boot }))) } else { small(mut v, s, "fixed", s.t(if u.boot == "masked" { "services.masked" } else { "services.by_others" })) }
+    if s.note != "" { bad(mut v, s, s.note) }
+    v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        button(mut v, s, "log", s.t("services.log"), .Svc(.Log))
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        if u.runs() {
+            kit.button(mut v, "stop", s.t("services.stop"), .{ kind: .Danger }, s.ctx.look, .Svc(.Do(.Stop)))
+            button(mut v, s, "restart", s.t("services.restart"), .Svc(.Do(.Restart)))
+        } else if u.boot != "masked" { button(mut v, s, "start", s.t("services.start"), .Svc(.Do(.Start))) }
+        kit.button(mut v, "no", s.t("common.close"), .{ kind: .Secondary }, s.ctx.look, .Shut)
+    }
+}

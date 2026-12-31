@@ -48,7 +48,7 @@ pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
 
 /// Opens a terminal in a folder.
 pub fn terminal(dir: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    for t in ["xdg-terminal-exec", "foot", "kitty", "alacritty", "konsole", "gnome-terminal", "xterm"] {
+    for t in ["xdg-terminal-exec", "bloody-terminal", "foot", "kitty", "alacritty", "konsole", "gnome-terminal", "xterm"] {
         if std.sys.which(t, .BinaryOnly) is .None { continue }
         xdg.spawn([t.clone()], dir) catch { _ => continue }
         return true

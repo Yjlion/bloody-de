@@ -1,0 +1,15 @@
+/// `software`: the window that both the package manager and the Flatpak manager show, and what stands behind it.
+Package {
+    name: "software"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "shell" }
+        Dep { name: "dbus" }
+        Dep { name: "system" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,187 @@
+/// Drives, phones and servers in the file manager, and folders that are read by a helper program.
+namespace files
+
+/// Paths in the side bar that are no folders yet.
+const OPENS: str = "open:"
+const JOIN: str = "connect:"
+
+/// Everything for the side bar.
+fn State.all_places(s: State) -> Vec<folder.Place> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<folder.Place> = []
+    // GVfs names its own mounts better than their folders do, and never waits for a server that is gone.
+    for p in folder.places(s.ctx.tr, !s.gv.there()) { out.push(p.clone()) }
+    for x in s.gv.spots() {
+        let known = false
+        for i in 0..out.len() { if x.path != "" && out[i].path == x.path { known = true; out[i].name = x.name.clone(); if x.can_eject { out[i].eject = x.id.clone() } } }
+        if !known { out.push(folder.Place { name: x.name.clone(), icon: x.icon.clone(), path: if x.path == "" { "$OPENS${x.id}" } else { x.path.clone() }, eject: if x.path != "" && x.can_eject { x.id.clone() } else { "" } }) }
+    }
+    out
+}
+
+/// Starts reading a folder that may take long.
+fn State.fetch(mut s: State, dir: str) needs { ipc.Sock } {
+    if dir != s.list.dir { s.list.fill(dir, .Some([])) }
+    s.incoming.clear()
+    s.loading = true
+    s.reader.start(["bloody-files", "--list", dir.clone()])
+    if s.reader.fd() < 0 { s.loading = false; s.list.fill(dir, .None) }
+}
+
+/// Takes in what the helper found so far.
+fn State.fetched(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    let (lines, over) = s.reader.lines()
+    let whole = false
+    for l in lines { if l == "." { whole = true } else if folder.parse_entry(l, s.list.dir, s.types) is .Some(e) { s.incoming.push(e) } }
+    // The last line tells a folder that was read from one that could not be.
+    if whole { s.whole = true }
+    if !over { return }
+    s.loading = false
+    let dir = s.list.dir.clone()
+    let all = std.mem.replace(mut s.incoming, [])
+    s.list.fill(dir, if std.mem.replace(mut s.whole, false) { .Some(move all) } else { .None })
+    s.pick_wanted()
+    s.to_list(mut cmds)
+}
+
+/// Picks entries by path, now or as soon as they are listed.
+fn State.pick_wanted(mut s: State) {
+    if s.loading || s.wanted.len() == 0 { return }
+    s.list.pick_none()
+    for i in 0..s.list.items.len() { if s.wanted.contains(s.list.items[i].path) { s.list.items[i].picked = true; s.list.cursor = i } }
+    s.wanted.clear()
+    s.list.reveal()
+}
+
+fn State.pick(mut s: State, path: str) { s.wanted = [path.clone()]; s.pick_wanted() }
+
+/// Prints what is in a folder, for `fetch`.
+fn print_folder(dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let types = xdg.load_types()
+    let out = ""
+    for n in (std.sys.Fs.list(dir) catch { _ => return }) { if folder.look_at(folder.join(dir, n.name), types) is .Some(e) { out.push(e.line()); out.push("\n") } }
+    out.push(".\n")
+    std.sys.Stdio.write_out(std.bytes.of_str(out)) catch { _ => {} }
+}
+
+fn State.join(mut s: State, address: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    if !s.gv.there() { s.dialog = .None; s.say(s.ctx.t("files.no_gvfs"), mut cmds); return }
+    let Some(spec) = system.parse_address(address) else {
+        s.wrong = s.ctx.t(if address.trim().lower().starts_with("smb://") { "files.no_share" } else { "files.bad_address" })
+        s.name = address.clone()
+        s.dialog = .Join
+        cmds.focus(field_id())
+        return
+    }
+    s.dialog = .None
+    s.path = .None
+    s.wrong = ""
+    s.note = s.ctx.tr.f("files.connecting", [("name", spec.address())])
+    s.gv.join(spec)
+    s.to_list(mut cmds)
+}
+
+/// After news from GVfs.
+fn State.heard(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let had = s.gv.riddle is .Some(_)
+    if s.gv.news() {
+        s.places = s.all_places()
+        // The folder went away with its drive or server.
+        if !s.in_trash() && !s.loading && s.list.dir != "" && s.lost() { let note = s.note.clone(); s.past.clear(); s.go(xdg.home(), mut cmds); s.note = note }
+    }
+    if s.gv.riddle is .Some(r) && !had {
+        s.user = r.user.clone()
+        s.domain = r.domain.clone()
+        s.secret.wipe()
+        s.guest = false
+        cmds.focus(if r.choices.len() > 0 { button_id("cancel") } else if r.flags & 2 != 0 && r.user == "" { panel_id().child("user") } else { panel_id().child("password") })
+    }
+    let joined = std.mem.replace(mut s.gv.joined, "")
+    if joined != "" && s.keep && !s.ctx.settings.servers.contains(joined) {
+        s.ctx.settings.servers.push(joined)
+        let _ = shell.save_value("files.servers", shell.quoted_list(s.ctx.settings.servers))
+    }
+    let wrong = std.mem.replace(mut s.gv.wrong, "")
+    if wrong != "" { s.say(if wrong == "no_folder" { s.ctx.t("files.no_folder") } else { wrong }, mut cmds) }
+    let freed = std.mem.replace(mut s.gv.freed, "")
+    if freed != "" { s.say(s.ctx.tr.f("files.ejected", [("name", freed)]), mut cmds) }
+    let left = std.mem.replace(mut s.gv.left, "")
+    if left != "" { s.say(s.ctx.tr.f("files.left", [("name", left)]), mut cmds) }
+    if std.mem.replace(mut s.gv.go, .None) is .Some(dir) { s.note = ""; s.places = s.all_places(); s.go(dir, mut cmds) }
+}
+
+/// Whether the folder shown was on something that is gone.
+fn State.lost(s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if s.on_server { !folder.is_far(s.list.dir) || !s.under_place() } else { !shell.is_dir(s.list.dir) }
+}
+
+fn State.under_place(s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let Some(top) = folder.gvfs_folder(folder.mounts_text()) else { return true }
+    if !s.list.dir.starts_with("$top/") { return true }
+    if s.gv.there() { return s.gv.holds(s.list.dir) }
+    for e in (std.sys.Fs.list(top) catch { _ => return false }) { let at = folder.join(top, e.name); if s.list.dir == at || s.list.dir.starts_with("$at/") { return true } }
+    false
+}
+
+fn State.eject(mut s: State, id: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    for p in s.places {
+        if p.eject != id { continue }
+        s.note = if id.starts_with("volume:") { s.ctx.tr.f("files.ejecting", [("name", p.name.clone())]) } else { "" }
+        // Nothing here may keep it busy.
+        if s.gv.covers(id, s.list.dir) { let note = s.note.clone(); s.reader.stop(); s.loading = false; s.go(xdg.home(), mut cmds); s.note = note }
+        break
+    }
+    s.gv.eject(id)
+}
+
+/// The dialog with a password or a question from a server.
+fn riddle(mut v: ui.View<Msg>, s: State, r: system.Riddle) {
+    let look = s.ctx.look
+    let lines: Vec<str> = []
+    for l in r.text.split("\n") { if l.trim() != "" { lines.push(l.trim().clone()) } }
+    let title = if lines.len() > 0 { lines[0].clone() } else { s.ctx.t("files.connect") }
+    kit.dialog(mut v, "ask", true, title, look, Msg.GiveUp, { mut v =>
+        for i in 1..std.num.max<u64>(lines.len(), 1) { say(mut v, "line$i", lines[i]) }
+        if r.choices.len() > 0 {
+            v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+                kit.button(mut v, "cancel", s.ctx.t("common.cancel"), .{ kind: .Secondary }, look, .GiveUp)
+                // The last choice is always the one to turn back, which our own button already is.
+                for i in 0..r.choices.len() - 1 { kit.button(mut v, "choice$i", r.choices[i], .{ kind: .Danger }, look, .Choice(i)) }
+            }
+        } else {
+            if r.flags & 16 != 0 { kit.checkbox(mut v, "guest", s.ctx.t("files.guest"), if s.guest { .Checked } else { .Unchecked }, .Guest, look) }
+            if !s.guest {
+                if r.flags & 2 != 0 { kit.input(mut v, "user", s.ctx.t("files.user"), s.user, look, { move x => Msg.User(x) }); v.on_key(.Enter, ui.Mods {}, .Solve) }
+                if r.flags & 4 != 0 { kit.input(mut v, "domain", s.ctx.t("files.domain"), s.domain, look, { move x => Msg.Domain(x) }); v.on_key(.Enter, ui.Mods {}, .Solve) }
+                kit.secret_input(mut v, "password", s.ctx.t("files.password"), s.secret, look, { move x => Msg.Secret(move x) })
+                v.on_key(.Enter, ui.Mods {}, .Solve)
+            }
+            v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+                kit.button(mut v, "cancel", s.ctx.t("common.cancel"), .{ kind: .Secondary }, look, .GiveUp)
+                kit.button(mut v, "yes", s.ctx.t("files.connect_now"), .{ kind: .Primary }, look, .Solve)
+            }
+        }
+    })
+}
+
+/// What the dialog for an address shows between its title and its buttons.
+fn join_fields(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.input(mut v, "name", s.ctx.t("files.address"), s.name, look, { move x => Msg.Name(x) })
+    v.on_key(.Enter, ui.Mods {}, .Accept)
+    if s.wrong != "" { v.text("wrong", s.wrong, v.style(ui.Style { color: .Some(look.danger()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })); v.describe_live_polite() }
+    else { v.text("hint", s.ctx.tr.f("files.address_hint", [("examples", "\u{2066}sftp://ana@example.org  smb://server/share  davs://example.org/files\u{2069}")]), v.style(ui.Style { color: .Some(look.colors().muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })) }
+    kit.checkbox(mut v, "keep", s.ctx.t("files.keep_server"), if s.keep { .Checked } else { .Unchecked }, .KeepServer, look)
+    let all = s.ctx.settings.servers
+    if all.len() > 0 {
+        v.scroll("servers", ui.Box { h: .Fixed { pt: std.num.min<f32>(all.len().to_f32() * 36.0, 180.0) }, gap: 2.0 }) { mut v =>
+            for i in 0..all.len() {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
+                    v.col("open", ui.Box { h: .Hug }) { mut v => kit.labelled_icon_button(mut v, "server", "globe", "\u{2066}${all[i]}\u{2069}", kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Join(all[i].clone())) }
+                    kit.icon_button(mut v, "drop", s.ctx.tr.f("files.drop_server", [("name", all[i].clone())]), "close", .Sm, .Ghost, look, .DropServer(i))
+                }
+            }
+        }
+    }
+}

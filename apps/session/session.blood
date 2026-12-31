@@ -67,6 +67,9 @@ fn prepare() -> u8 needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, s
     if has != lang && locale_for(lang) is .Some(l) { ipc.set_env("LANG", l); ipc.set_env("LC_ALL", "") }
     ipc.set_env("LANGUAGE", lang.replace("-", "_"))
     ipc.set_env("QT_QPA_PLATFORM", std.sys.Env.var_non_empty("QT_QPA_PLATFORM") ?? "wayland;xcb")
+    let data = ""
+    for d in xdg.data_dirs() { if d != xdg.data_home() { if data != "" { data.push(":") }; data.push(d) } }
+    ipc.set_env("XDG_DATA_DIRS", data)
     // Without 3D the compositor's simple renderer is faster, and some virtual cards show torn tiles with the other.
     if std.sys.Env.var_non_empty("WLR_RENDERER") is .None && system.simple_graphics() { ipc.set_env("WLR_RENDERER", "pixman") }
     shell.write_labwc(s) catch { _ => { say("cannot write to ${shell.labwc_folder()}"); return 1 } }
@@ -75,7 +78,7 @@ fn prepare() -> u8 needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, s
     1
 }
 
-const EXPORTED: [str; 14] = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "BLOODY_LANGUAGE", "BLOODY_DATA", "LANG", "LANGUAGE", "XCURSOR_THEME", "XCURSOR_SIZE", "QT_QPA_PLATFORM", "PATH"]
+const EXPORTED: [str; 15] = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "BLOODY_LANGUAGE", "BLOODY_DATA", "LANG", "LANGUAGE", "XCURSOR_THEME", "XCURSOR_SIZE", "QT_QPA_PLATFORM", "PATH", "XDG_DATA_DIRS"]
 
 /// Tells programs that D-Bus and systemd start about this session.
 fn export_env() needs { std.sys.Env, std.sys.Process } {

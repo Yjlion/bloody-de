@@ -5,17 +5,17 @@
 namespace settings
 
 @derive(Copy, Eq)
-enum Page { Language, Looks, Wallpaper, Access, Screens, Keyboard, Sound, Network, Bluetooth, Printers, Power, Startup, Clock, Programs, About }
+enum Page { Language, Looks, Wallpaper, Access, Screens, Keyboard, Sound, Network, Bluetooth, Printers, Power, Startup, Clock, Programs, Firewall, Services, Logs, About }
 
 /// The pages with their names in messages and on the command line, and their symbols.
-const PAGES: [(Page, str, str); 15] = [
-    (.Network, "network", "wifi-3"), (.Bluetooth, "bluetooth", "bluetooth"), (.Looks, "looks", "palette"), (.Wallpaper, "wallpaper", "picture"), (.Screens, "screens", "desktop")
+const PAGES: [(Page, str, str); 18] = [
+    (.Network, "network", "wifi-3"), (.Bluetooth, "bluetooth", "bluetooth"), (.Firewall, "firewall", "shield"), (.Looks, "looks", "palette"), (.Wallpaper, "wallpaper", "picture"), (.Screens, "screens", "desktop")
     (.Sound, "sound", "volume-2"), (.Printers, "printers", "printer"), (.Keyboard, "keyboard", "keyboard"), (.Language, "language", "globe"), (.Access, "access", "access")
-    (.Power, "power", "lock"), (.Clock, "clock", "clock"), (.Startup, "startup", "play"), (.Programs, "programs", "apps"), (.About, "about", "info")
+    (.Power, "power", "lock"), (.Clock, "clock", "clock"), (.Startup, "startup", "play"), (.Programs, "programs", "apps"), (.Services, "services", "app"), (.Logs, "logs", "list"), (.About, "about", "info")
 ]
 
 /// What a list of choices is for.
-enum What { Language, Layout, Zone, Mode(u64), Turn(u64), Fit, Lock, Dark, Program(u64), Startup, Proxy, Printer(system.Choice) }
+enum What { Language, Layout, Zone, Mode(u64), Turn(u64), Fit, Lock, Dark, Program(u64), Startup, Proxy, Printer(system.Choice), LogUnit, LogLevel, LogPeriod, FireDefault, FireShown, FireFace(str), FireAllow }
 
 struct Chooser { what: What, title: str, all: Vec<(str, str)>, now: str, find: str = "", at: u64 = 0 }
 
@@ -33,6 +33,11 @@ enum Ask {
     Keep(u64)
     NewPrinter(Adding)
     DropPrinter(str)
+    /// A service, and one that should not be stopped lightly.
+    Unit(str)
+    Vital { name: str, what: system.UnitDo }
+    Entry(system.LogEntry)
+    FireOff
 }
 
 struct Wire { title: str, profile: str, device: str, point: str, active: str, wifi: bool, address: system.Address, wrong: str = "" }
@@ -128,6 +133,10 @@ enum Msg {
     Day(str)
     Hour(str)
     SetClock
+    // Pages with parts of their own.
+    Svc(SvcMsg)
+    Log(LogMsg)
+    Fire(FireMsg)
 }
 
 struct State {
@@ -182,6 +191,10 @@ struct State {
     picker: Option<folder.Picker> = .None
     pics: shell.Pictures
     facts: Vec<(str, str)> = []
+    // Pages with parts of their own.
+    svc: SvcPage
+    logs: LogPage
+    fire: FirePage
 }
 
 /// Kinds of files and addresses with the message for each. The first kind stands for the others.
@@ -243,6 +256,25 @@ fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { s
         .Startup => { title = "startup.add"; for a in s.apps { if !a.no_display { all.push((a.id.clone(), a.name.clone())) } } }
         .Proxy => { title = "net.proxy"; for p in ["none", "manual", "auto"] { all.push((p.clone(), s.t("net.proxy_$p"))) }; now = s.ctx.settings.proxy_mode.clone() }
         .Printer(c) => { title = c.label.clone(); for x in c.values { all.push((x.clone(), x.clone())) }; now = c.now.clone() }
+        .LogUnit => {
+            title = "logs.which"
+            all.push(("", s.t("logs.any_service")))
+            let names: Vec<str> = []
+            for r in s.logs.all { if r.entry.unit != "" && !names.contains(r.entry.unit) { names.push(r.entry.unit.clone()) } }
+            if s.logs.q.unit != "" && !names.contains(s.logs.q.unit) { names.push(s.logs.q.unit.clone()) }
+            names.sort()
+            for n in names { all.push((n.clone(), n.clone())) }
+            now = s.logs.q.unit.clone()
+        }
+        .LogLevel => { title = "logs.level"; for (name, l) in LOG_LEVELS { all.push(("$l", s.t(name))) }; now = "${s.logs.q.level}" }
+        .LogPeriod => { title = "logs.when"; for p in LOG_PERIODS { all.push((p.clone(), s.t("logs.$p"))) }; now = s.logs.q.period.clone() }
+        .FireDefault | .FireShown | .FireFace(_) => {
+            title = if what is .FireDefault { "firewall.default" } else { "firewall.zone" }
+            for z in s.fire.list.zones { all.push((z.clone(), z.clone())) }
+            now = if what is .FireDefault { s.fire.list.zone.clone() } else { s.fire.list.shown.clone() }
+            if what is .FireFace(face) { for (i, z) in s.fire.list.active { if i == face { now = z.clone() } } }
+        }
+        .FireAllow => { title = "firewall.allow"; for k in s.fire.list.known { if !s.fire.list.services.contains(k) { all.push((k.clone(), k.clone())) } } }
     }
     if all.len() == 0 { return }
     let c = Chooser { what: move what, title: if s.ctx.tr.has(title) { s.t(title) } else { title }, all: move all, now: now.clone() }
@@ -275,6 +307,13 @@ fn State.pick(mut s: State, move what: What, id: str, mut cmds: ui.Cmds<Msg>) ne
         .Startup => { for a in s.apps { if a.id == id { xdg.add_autostart(a) catch { _ => s.failed("", mut cmds) } } }; s.read_starters() }
         .Proxy => { let _ = shell.save_text("proxy.mode", id) }
         .Printer(c) => { run_quietly(["lpoptions", "-p", s.printer.clone(), "-o", "${c.key}=$id"]); s.choices_ask.start(["lpoptions", "-p", s.printer.clone(), "-l"]) }
+        .LogUnit => { s.logs.q.unit = id.clone(); s.log_read() }
+        .LogLevel => { s.logs.q.level = std.num.parse_u64(id) catch { _ => 7u64 }; s.log_read() }
+        .LogPeriod => { s.logs.q.period = id.clone(); s.log_read() }
+        .FireDefault => s.fire.list.set_default(id)
+        .FireShown => s.fire.list.show(id)
+        .FireFace(face) => s.fire_face(face, id, mut cmds)
+        .FireAllow => s.fire.list.allow(id, true)
     }
 }
 
@@ -608,7 +647,13 @@ fn State.enter(mut s: State, p: Page) needs { ipc.Sock, std.sys.Clock, std.sys.E
         s.looking = ""
         if std.mem.replace(mut s.bus, .None) is .Some(b) { system.look_around(mut b, adapter, false); s.bus = .Some(move b) }
     }
+    if left is .Services && !(p is .Services) { s.svc.list.close() }
+    if left is .Logs && !(p is .Logs) { s.logs.ask.stop() }
+    if left is .Firewall && !(p is .Firewall) { s.fire.list.close() }
     match p {
+        .Services => { let own = s.svc.own; s.svc.list.open(own); s.svc_filter() }
+        .Logs => s.log_read()
+        .Firewall => { s.read_services(); s.fire.list.open() }
         .Network => { s.read_services(); s.scan() }
         .Bluetooth => s.read_services()
         .Clock => { s.read_services(); s.read_clock(); s.fill_clock() }
@@ -675,7 +720,12 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             // The panel names a network that somebody wants to join.
             if s.wanted != "" && s.net is .Some(n) { let w = s.wanted.clone(); s.wanted = ""; for i in 0..n.wifi.len() { if n.wifi[i].name == w { cmds.send(.Wifi(i)) } } }
         }
-        .Page(p) => if !(p == s.page) { s.ask = .None; s.enter(p) }
+        .Page(p) => if !(p == s.page) {
+            s.ask = .None
+            // Whoever comes from a service sees only its entries, whoever comes from here all of them.
+            if s.logs.q.unit != "" { s.logs.q = system.LogQuery {} }
+            s.enter(p)
+        }
         .Shut => {
             if s.ask is .Keep(_) { s.displays_back(); return }
             if std.mem.replace(mut s.ask, .None) is .Question { from, what, .. } && !(what is .Type(_)) { s.reply(from, false, "") }
@@ -714,12 +764,13 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             let kinds: Vec<folder.Filter> = [folder.Filter { name: s.t("looks.pictures"), kinds: ["image/*"] }]
             let p = folder.Picker.new(.Open, xdg.user_dir(.Pictures) ?? "", paper_id(), s.ctx.tr, "", kinds, true)
             if p.wants is .Some(id) { cmds.focus(id) }
+            s.logs.saving = false
             s.picker = .Some(move p)
         }
         .PaperPick(a) => if std.mem.replace(mut s.picker, .None) is .Some(q) {
             let p = move q
             match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) {
-                .Files(f) => { if f.len() > 0 { let _ = shell.save_text("appearance.wallpaper", f[0]) }; s.focus_page(mut cmds) }
+                .Files(f) => { if f.len() > 0 && s.logs.saving { let to = f[0].clone(); s.save_logs(to, mut cmds) } else if f.len() > 0 { let _ = shell.save_text("appearance.wallpaper", f[0]) }; s.focus_page(mut cmds) }
                 .Cancelled => s.focus_page(mut cmds)
                 .Waiting => { if std.mem.replace(mut p.wants, .None) is .Some(id) { cmds.focus(id) }; s.picker = .Some(move p) }
             }
@@ -801,8 +852,12 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             let ahead = (shown - real + 86400 * 2 + 450) / 900 * 900 - 86400 * 2
             s.send(system.clock_change(local - ahead), .Other)
         } else { s.say(s.t("clock.bad"), mut cmds) }
+        .Svc(m) => s.svc_do(move m, mut cmds)
+        .Log(m) => s.log_do(move m, mut cmds)
+        .Fire(m) => s.fire_do(move m, mut cmds)
     }
     if s.bus_waiting() { s.news(mut cmds) }
+    s.fit_lists()
     if std.mem.replace(mut s.picker, .None) is .Some(q) { let p = move q; p.resize(s.w, s.h); p.list.prepare(s.ctx.tr, shell.local_now().date); s.picker = .Some(move p) }
 }
 
@@ -817,12 +872,18 @@ fn State.field(mut s: State, which: str, text: str) {
     }
 }
 
-fn State.focus_page(s: State, mut cmds: ui.Cmds<Msg>) { for (p, name, _) in PAGES { if p == s.page { cmds.focus(at().child("main").child("nav").child(name).child("go")) } } }
+fn State.focus_page(s: State, mut cmds: ui.Cmds<Msg>) {
+    // Back to the row that was pressed.
+    if s.page is .Services && s.svc.shown.len() > 0 { cmds.focus(s.svc.rows.id_of(wide_id().child("list"))); return }
+    if s.page is .Logs && s.logs.all.len() > 0 { cmds.focus(s.logs.rows.id_of(wide_id().child("list"))); return }
+    for (p, name, _) in PAGES { if p == s.page { cmds.focus(at().child("main").child("nav").child(name).child("go")) } } }
 
 fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
     let s = State {
         ctx: shell.Context.open(), secret: kit.Secret.new(), now: shell.local_now(), pics: shell.Pictures.new(), printing: system.Printing {}, wanted: wifi.clone()
         displays_ask: system.Ask.new(), printing_ask: system.Ask.new(), choices_ask: system.Ask.new()
+        svc: SvcPage { list: system.Services.new(), rows: kit.Rows {} }, logs: LogPage { q: system.LogQuery {}, rows: kit.Rows { step: 28.0 }, ask: system.Ask.new() }
+        fire: FirePage { list: system.Firewall.new(), there: system.has_firewall() }
     }
     let bus: Option<dbus.Bus> = try { .Some(dbus.Bus.system()?) } catch { _ => .None }
     if move bus is .Some(b) {
@@ -848,6 +909,9 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
             if s.displays_ask.fd() >= 0 { sh.fd(s.displays_ask.fd(), .DisplaysRead) }
             if s.printing_ask.fd() >= 0 { sh.fd(s.printing_ask.fd(), .Printing) }
             if s.choices_ask.fd() >= 0 { sh.fd(s.choices_ask.fd(), .Options) }
+            if s.svc.list.fd() >= 0 { sh.fd(s.svc.list.fd(), .Svc(.News)); sh.every("services", std.time.millis(5000), .Svc(.Again)) }
+            if s.logs.ask.fd() >= 0 { sh.fd(s.logs.ask.fd(), .Log(.News)) }
+            if s.fire.list.fd() >= 0 { sh.fd(s.fire.list.fd(), .Fire(.News)) }
             if s.sound is .Some(a) && a.fd() >= 0 { sh.fd(a.fd(), .Audio) }
             if s.ask is .Keep(_) { sh.every("tick", std.time.millis(1000), .Tick) }
             if s.page is .Clock { sh.every("second", std.time.millis(1000), .Second) }

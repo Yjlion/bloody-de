@@ -1,0 +1,415 @@
+/// `bloody-terminal`: shells and programs in tabs. `-e COMMAND…` runs a program instead of the shell,
+/// `--working-directory DIR` starts there.
+namespace terminal
+
+enum Msg {
+    Settings
+    Window(ui.WindowInfo)
+    Act(term.Act)
+    /// A tab's program printed something.
+    Out(u64)
+    /// A tab's program ended.
+    Ended(u64)
+    /// A program whose tab was closed ended.
+    Gone(u64)
+    Flush
+    New
+    Tab(u64)
+    NextTab(i64)
+    Close(u64)
+    Quit
+    AskYes
+    AskBack
+    Copy
+    Paste
+    All
+    Find
+    FindText(str)
+    FindStep(bool)
+    Escape
+    More
+    Size(f64)
+}
+
+struct Tab {
+    id: u64
+    t: term.Term
+    /// Runs one program and not a shell.
+    single: bool = false
+    /// Printed or rang while another tab was shown.
+    news: bool = false
+    done: bool = false
+}
+
+@derive(Eq)
+enum Ask { None, Close(u64), Quit, Paste(str) }
+
+struct State {
+    ctx: shell.Context
+    tabs: Vec<Tab> = []
+    at: u64 = 0
+    next: u64 = 0
+    host: u64 = 0
+    w: f32 = 860.0
+    h: f32 = 540.0
+    active: bool = false
+    /// The keyboard is in the terminal and not on a button.
+    typing: bool = true
+    fresh: bool = true
+    finding: bool = false
+    find: str = ""
+    note: str = ""
+    more: bool = false
+    ask: Ask = .None
+    leaving: Vec<ipc.Child> = []
+}
+
+const TOP: f32 = 42.0
+const FINDER: f32 = 48.0
+
+fn root() -> ui.Id { ui.Id.root().child("root") }
+fn main_id() -> ui.Id { root().child("all").child("main") }
+fn text_id() -> ui.Id { main_id().child("text") }
+fn ask_id() -> ui.Id { root().child("all").child("ask").child("center").child("middle").child("panel").child("buttons").child("back") }
+fn more_id() -> ui.Id { root().child("all").child("place").child("more").child("new") }
+
+fn State.add(mut s: State, argv: [str], dir: str) needs { term.Tty } {
+    let t = term.Term.new(term.Pty.start(argv, dir, 80, 24), 80, 24)
+    if t.pty.fd < 0 { s.note = s.ctx.t("term.not_started") }
+    s.next += 1
+    s.tabs.push(Tab { id: s.next, t: move t, single: argv.len() > 0 })
+    s.at = s.tabs.len() - 1
+}
+
+/// The folder the current tab's program is in.
+fn State.dir(s: State) -> str needs { std.sys.Env, std.sys.Fs, term.Tty } {
+    if s.at < s.tabs.len() {
+        let front = s.tabs[s.at].t.pty.front()
+        for pid in [front, s.tabs[s.at].t.pty.pid] {
+            if pid <= 0 { continue }
+            let d = std.sys.Fs.resolve("/proc/$pid/cwd") catch { _ => continue }
+            if shell.is_dir(d) { return d }
+        }
+    }
+    xdg.home()
+}
+
+fn State.name(s: State, i: u64) -> str {
+    let title = s.tabs[i].t.screen.title.trim()
+    if title == "" { s.ctx.t("term.title") } else { title.clone() }
+}
+
+/// Whether closing this tab would stop something.
+fn State.busy(s: State, i: u64) -> bool needs { term.Tty } {
+    let tab = s.tabs[i]
+    if tab.done || tab.t.pty.fd < 0 { return false }
+    let front = tab.t.pty.front()
+    tab.single || (front > 0 && front != tab.t.pty.pid)
+}
+
+/// Where a tab with this number is.
+fn State.find_tab(s: State, id: u64) -> Option<u64> { for i in 0..s.tabs.len() { if s.tabs[i].id == id { return .Some(i) } }; .None }
+
+fn State.drop_tab(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) needs { term.Tty } {
+    let gone = s.tabs.remove(i) catch { _ => return }
+    let tab = move gone
+    tab.t.pty.close()
+    if !tab.done { s.leaving.push(tab.t.pty.child) }
+    if s.at > i || (s.at >= s.tabs.len() && s.at > 0) { s.at -= 1 }
+    if s.tabs.len() == 0 { cmds.quit(); return }
+    s.tabs[s.at].news = false
+}
+
+/// Fits the current terminal into what the bars leave.
+fn State.fit(mut s: State) needs { term.Tty, ui.WindowHost } {
+    if s.at >= s.tabs.len() { return }
+    s.tabs[s.at].t.host = s.host
+    s.tabs[s.at].t.size = s.ctx.settings.terminal_size.to_f32()
+    s.tabs[s.at].t.arrange(s.w, std.num.max<f32>(s.h - TOP - (if s.finding { FINDER } else { 0.0 }), 20.0))
+}
+
+fn State.paste(mut s: State, mut cmds: ui.Cmds<Msg>) needs { term.Tty, ui.WindowHost } {
+    let Some(text) = ui.engine.host_clipboard_read(s.host) else { return }
+    if s.tabs[s.at].t.risky(text) { s.ask = .Paste(text); cmds.focus(ask_id()) } else { s.tabs[s.at].t.paste(text); cmds.focus(text_id()) }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, term.Tty, ui.WindowHost } {
+    if s.tabs.len() == 0 { return }
+    if s.ask != .None && !(m is .AskYes | .AskBack | .Window(_) | .Settings | .Out(_) | .Ended(_) | .Gone(_) | .Flush) { return }
+    match m {
+        .Settings => { let _ = s.ctx.refresh() }
+        .Window(info) => {
+            s.w = info.w; s.h = info.h
+            if info.focused && s.fresh { s.fresh = false; cmds.focus(text_id()) }
+            s.active = info.focused
+        }
+        .Act(a) => {
+            match a {
+                .Focus(on) => s.typing = on
+                .Down { button, .. } => { s.more = button is .Right && s.tabs[s.at].t.screen.mouse == .Off; s.note = "" }
+                _ => {}
+            }
+            s.tabs[s.at].t.act(move a)
+            if std.mem.replace(mut s.tabs[s.at].t.wants_paste, false) { s.paste(mut cmds) }
+            return
+        }
+        .Out(id) => if s.find_tab(id) is .Some(i) {
+            if !s.tabs[i].t.read() { s.tabs[i].t.pty.close() }
+            if std.mem.replace(mut s.tabs[i].t.screen.bell, false) && i != s.at { s.tabs[i].news = true }
+            return
+        }
+        .Ended(id) => if s.find_tab(id) is .Some(i) && s.tabs[i].t.pty.child.ended() is .Some(code) {
+            // The last words may still be on their way. A program in the background may hold the terminal open for ever.
+            for _ in 0..64 { if !s.tabs[i].t.read() { break } }
+            s.tabs[i].done = true
+            // One program that failed at once leaves its message to be read.
+            if s.tabs[i].single && code != 0 {
+                s.tabs[i].t.pty.close()
+                let at = i == s.at
+                if at { s.note = s.ctx.tr.f("term.ended", [("code", s.ctx.tr.number(std.num.max<i32>(code, 0).to_u64()))]) } else { s.tabs[i].news = true }
+            } else {
+                if s.ask is .Close(_) { s.ask = .None }
+                s.drop_tab(i, mut cmds)
+                cmds.focus(text_id())
+            }
+        }
+        .Gone(i) => if i < s.leaving.len() && s.leaving[i].ended() is .Some(_) { let _ = s.leaving.remove(i) catch { _ => return } }
+        .Flush => for i in 0..s.tabs.len() { s.tabs[i].t.pty.flush() }
+        .New => { let dir = s.dir(); s.more = false; s.add([], dir); cmds.focus(text_id()) }
+        .Tab(i) => if i < s.tabs.len() { s.at = i; s.tabs[i].news = false; s.note = ""; cmds.focus(text_id()) }
+        .NextTab(by) => { let n = s.tabs.len().to_i64(); s.at = ((s.at.to_i64() + by + n) % n).to_u64(); s.tabs[s.at].news = false; s.note = ""; cmds.focus(text_id()) }
+        .Close(i) => if i < s.tabs.len() {
+            s.more = false
+            if s.busy(i) { s.at = i; s.ask = .Close(s.tabs[i].id); cmds.focus(ask_id()) } else { s.drop_tab(i, mut cmds); cmds.focus(text_id()) }
+        }
+        .Quit => {
+            for i in 0..s.tabs.len() { if s.busy(i) { s.at = i; s.ask = .Quit; cmds.focus(ask_id()); return } }
+            for i in 0..s.tabs.len() { s.tabs[i].t.pty.close() }
+            cmds.quit()
+        }
+        .AskYes => match std.mem.replace(mut s.ask, .None) {
+            .Close(id) => { if s.find_tab(id) is .Some(i) { s.drop_tab(i, mut cmds) }; cmds.focus(text_id()) }
+            .Quit => { for i in 0..s.tabs.len() { s.tabs[i].t.pty.close() }; cmds.quit() }
+            .Paste(text) => { s.tabs[s.at].t.paste(text); cmds.focus(text_id()) }
+            .None => {}
+        }
+        .AskBack => { s.ask = .None; cmds.focus(text_id()) }
+        .Copy => { s.more = false; let text = s.tabs[s.at].t.selected(); if text != "" { let _ = ui.engine.host_clipboard_write(s.host, text) }; cmds.focus(text_id()) }
+        .Paste => { s.more = false; s.paste(mut cmds) }
+        .All => { s.more = false; s.tabs[s.at].t.select_all(); cmds.focus(text_id()) }
+        .Find => { s.more = false; s.finding = true; s.note = ""; cmds.focus(main_id().child("finder").child("what")) }
+        .FindText(t) => { s.find = t; s.note = "" }
+        .FindStep(up) => { let found = s.find == "" || s.tabs[s.at].t.find(s.find, up); s.note = if found { "" } else { s.ctx.tr.f("edit.not_found", [("text", s.find.clone())]) } }
+        .Escape => { s.more = false; s.finding = false; s.note = ""; cmds.focus(text_id()) }
+        .More => { s.more = !s.more; cmds.focus(if s.more { more_id() } else { text_id() }) }
+        .Size(by) => {
+            s.ctx.settings.terminal_size = if by == 0.0 { 13.0 } else { std.num.clamp<f64>(s.ctx.settings.terminal_size + by, 8.0, 40.0) }
+            let _ = shell.save_value("terminal.size", "${s.ctx.settings.terminal_size}")
+        }
+    }
+    s.fit()
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    s.ctx.root(mut v, 0.0) { mut v =>
+        if s.at < s.tabs.len() {
+            v.stack("all", ui.Box { h: .Fill }) { mut v =>
+                v.col("main", ui.Box { h: .Fill }) { mut v =>
+                    top(mut v, s)
+                    if s.finding { finder(mut v, s) }
+                    s.tabs[s.at].t.draw(mut v, "text", s.ctx.tr.f("edit.text_of", [("name", s.name(s.at))]), look, s.active && s.typing && s.ask == .None, { move a => Msg.Act(move a) })
+                }
+                if s.more { more(mut v, s) }
+                if s.ask != .None { question(mut v, s) }
+            }
+            if s.ask == .None { shortcuts(mut v, s) }
+        }
+    }
+}
+
+fn shortcuts(mut v: ui.View<Msg>, s: State) {
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 't' }, both, .New)
+    v.key(.Char { ch: 'w' }, both, .Close(s.at))
+    v.key(.Char { ch: 'q' }, both, .Quit)
+    v.key(.Char { ch: 'c' }, both, .Copy)
+    v.key(.Char { ch: 'v' }, both, .Paste)
+    v.key(.Char { ch: 'a' }, both, .All)
+    v.key(.Char { ch: 'f' }, both, .Find)
+    for m in [ctrl, both] { v.key(.Char { ch: '+' }, m, .Size(1.0)); v.key(.Char { ch: '=' }, m, .Size(1.0)) }
+    v.key(.Char { ch: '-' }, ctrl, .Size(-1.0))
+    v.key(.Char { ch: '0' }, ctrl, .Size(0.0))
+    v.key(.PageDown, ctrl, .NextTab(1))
+    v.key(.PageUp, ctrl, .NextTab(-1))
+    v.key(.Tab, ctrl, .NextTab(1))
+    v.key(.Tab, both, .NextTab(-1))
+    v.key(.F { n: 10 }, ui.Mods { shift: true }, .More)
+    // In the terminal Escape belongs to the program.
+    if !s.typing { v.key(.Escape, ui.Mods {}, .Escape) }
+}
+
+fn top(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.07)
+    let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets { left: 6.0, right: 6.0, top: 5.0, bottom: 0.0 }, clip_children: true })
+    let note_w: f32 = if s.note == "" { 0.0 } else { std.num.min<f32>(s.w * 0.4, 300.0) }
+    let each = std.num.min<f32>((s.w - 130.0 - note_w) / s.tabs.len().to_f32() - 4.0, 220.0)
+    v.row("top", ui.Box { style: st, h: .Fixed { pt: TOP }, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..s.tabs.len() {
+            let on = i == s.at
+            let name = s.name(i)
+            let bg = if on { t.bg } else { ground }
+            v.stack_ix(i, ui.Box { w: .Fixed { pt: std.num.max<f32>(each, 20.0) }, h: .Fill }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.05)), color: .Some(if on { t.text } else { t.muted }), radius: 6.0, font: ui.Font.sized(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), pad: ui.Insets { left: 12.0, right: 34.0, top: 8.0, bottom: 6.0 } })
+                v.button_box("tab", if s.tabs[i].news { "• $name" } else { name.clone() }, .Fill, .Fill, face, .Tab(i))
+                v.describe_label(name)
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                if each > 70.0 {
+                    v.row("end", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+                        kit.icon_button(mut v, "close", s.ctx.tr.f("edit.close_tab", [("name", name)]), "close", .Sm, .Ghost, look, .Close(i))
+                    }
+                }
+            }
+        }
+        kit.icon_button(mut v, "new", s.ctx.t("term.new_tab"), "plus", .Sm, .Ghost, look, .New)
+        v.spacer("mid", .Fill, .Fixed { pt: 1.0 })
+        if s.note != "" {
+            v.text_box("note", s.note, .Fixed { pt: note_w }, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) }))
+            v.describe_live_polite()
+        }
+        kit.icon_button(mut v, "find", s.ctx.t("files.find"), "search", .Sm, .Ghost, look, .Find)
+        kit.icon_button(mut v, "more", s.ctx.t("edit.more"), "more", .Sm, .Ghost, look, .More)
+        v.describe(if s.more { ui.EXPANDED } else { 0u8 }, "")
+    }
+}
+
+fn finder(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(8.0, 6.0) })
+    v.row("finder", ui.Box { style: st, h: .Fixed { pt: FINDER }, gap: 4.0, align: .Center }) { mut v =>
+        kit.input(mut v, "what", s.ctx.t("edit.find_what"), s.find, look, { move x => Msg.FindText(x) })
+        v.on_key(.Enter, ui.Mods {}, .FindStep(true))
+        v.on_key(.Enter, ui.Mods { shift: true }, .FindStep(false))
+        kit.icon_button(mut v, "previous", s.ctx.t("edit.previous"), "up", .Md, .Ghost, look, .FindStep(true))
+        kit.icon_button(mut v, "next", s.ctx.t("edit.next"), "down", .Md, .Ghost, look, .FindStep(false))
+        kit.icon_button(mut v, "close_find", s.ctx.t("edit.close_find"), "close", .Md, .Ghost, look, .Escape)
+    }
+}
+
+fn more(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 8.0, top: TOP + 2.0, bottom: 0.0 } })
+    v.row("place", ui.Box { style: pad, h: .Hug }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+        let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface), radius: 10.0, border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(12.0) })
+        v.col("more", ui.Box { style: card, w: .Fixed { pt: 250.0 }, h: .Hug, gap: 8.0 }) { mut v =>
+            kit.button(mut v, "new", s.ctx.t("term.new_tab"), .{ kind: .Secondary }, look, .New)
+            if s.tabs[s.at].t.has_selection() { kit.button(mut v, "copy", s.ctx.t("files.copy"), .{ kind: .Secondary }, look, .Copy) }
+            kit.button(mut v, "paste", s.ctx.t("files.paste"), .{ kind: .Secondary }, look, .Paste)
+            kit.button(mut v, "all", s.ctx.t("files.all"), .{ kind: .Secondary }, look, .All)
+            v.row("size", ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
+                v.text_box("label", s.ctx.t("edit.size"), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+                kit.icon_button(mut v, "smaller", s.ctx.t("edit.smaller"), "minus", .Md, .Ghost, look, .Size(-1.0))
+                v.text("now", s.ctx.tr.decimal("${s.ctx.settings.terminal_size}"), v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }))
+                kit.icon_button(mut v, "larger", s.ctx.t("edit.larger"), "plus", .Md, .Ghost, look, .Size(1.0))
+            }
+        }
+    }
+}
+
+fn shorten(l: str) -> str {
+    let end: u64 = 0
+    for _ in 0..100 { if end >= l.len() { return l.clone() }; end = l.next_grapheme(end) }
+    "${l[0..end]}…"
+}
+
+fn question(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let pasting = s.ask is .Paste(_)
+    kit.dialog(mut v, "ask", true, s.ctx.t(if pasting { "term.paste_title" } else { "term.close_title" }), look, Msg.AskBack, { mut v =>
+        v.text("what", s.ctx.t(if pasting { "term.paste_text" } else { "term.close_text" }), v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+        if s.ask is .Paste(text) {
+            // The first lines, so that something hidden behind harmless text shows.
+            let lines = text.trim_end().split("\n")
+            for i in 0..std.num.min<u64>(lines.len(), 8) {
+                let l = lines[i].trim_end().clone()
+                v.text_box("line$i", shorten(l), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO) }))
+            }
+            if lines.len() > 8 { v.text("rest", "…", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO) })) }
+        }
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+            kit.button(mut v, "back", s.ctx.t("common.cancel"), .{ kind: .Secondary }, look, .AskBack)
+            kit.button(mut v, "yes", s.ctx.t(if pasting { "files.paste" } else { "common.close" }), .{ kind: if pasting { .Primary } else { .Danger } }, look, .AskYes)
+        }
+    })
+}
+
+/// The program to run, if any, and the folder to start in.
+fn read_args(args: [str]) -> (Vec<str>, str) {
+    let argv: Vec<str> = []
+    let dir = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--working-directory" { if i < args.len() { dir = args[i].clone() }; i += 1; continue }
+        if a.starts_with("--working-directory=") { dir = a[20..a.len()].clone(); continue }
+        if !(a == "-e" || a == "--") { i -= 1 }
+        while i < args.len() { argv.push(args[i].clone()); i += 1 }
+    }
+    // Some programs pass a whole command line as one word.
+    if argv.len() == 1 && argv[0].contains(" ") { argv = ["/bin/sh", "-c", argv[0].clone()] }
+    (argv, dir)
+}
+
+fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, term.Tty, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open() }
+    let (argv, dir) = read_args(std.os.args())
+    if dir != "" { dir = xdg.to_path(dir) } else { dir = std.sys.Fs.resolve(".") catch { _ => xdg.home() } }
+    s.add(argv, dir)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Bloody Terminal", s.ctx.window(860.0, 560.0, 300.0, 200.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.on_close(.Quit)
+            sh.fd(s.ctx.fd(), .Settings)
+            let waiting = false
+            for tab in s.tabs {
+                if tab.t.pty.fd >= 0 { sh.fd(tab.t.pty.fd, .Out(tab.id)) }
+                if !tab.done && tab.t.pty.child.fd >= 0 { sh.fd(tab.t.pty.child.fd, .Ended(tab.id)) }
+                if tab.t.pty.pending() { waiting = true }
+            }
+            for i in 0..s.leaving.len() { sh.fd(s.leaving[i].fd, .Gone(i)) }
+            if waiting { sh.every("flush", std.time.millis(15), .Flush) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        if s.tabs.len() == 0 { continue }
+        let title = "${s.name(s.at)} – ${s.ctx.t("term.title")}"
+        if s.name(s.at) == s.ctx.t("term.title") { title = s.ctx.t("term.title") }
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            s.host = w.host_handle()
+        })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, term.Tty } { run() }; 0 }
+
+test "command lines" {
+    let (a, d) = read_args(["--working-directory", "/tmp", "-e", "vi", "-e", "a b"])
+    assert d == "/tmp" && a == ["vi", "-e", "a b"].to_vec()
+    let (b, e) = read_args(["--working-directory=/x y", "-e", "ls -l | less"])
+    assert e == "/x y" && b == ["/bin/sh", "-c", "ls -l | less"].to_vec()
+    let (c, f) = read_args([])
+    assert c.len() == 0 && f == ""
+}

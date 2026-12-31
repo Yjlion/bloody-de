@@ -131,7 +131,11 @@ fn State.app_of(s: State, id: str) -> Option<xdg.App> {
 fn State.watch_apps(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
     s.apps = xdg.menu_apps(s.ctx.tr.lang)
     s.apps_watch.clear()
-    for d in xdg.data_dirs() { let _ = s.apps_watch.add("$d/applications") }
+    for d in xdg.data_dirs() {
+        // Where there is no such folder yet, the one it would appear in.
+        let at = "$d/applications"
+        while !s.apps_watch.add(at) && at.len() > 1 { at = xdg.parent(at) }
+    }
 }
 
 fn State.show(mut s: State, p: Popup) needs { ipc.Sock, std.sys.Clock, std.sys.Fs } {

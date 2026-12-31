@@ -1,0 +1,139 @@
+namespace term
+
+/// A screen after some output.
+fn after(cols: u64, rows: u64, text: str) -> Screen { let s = Screen.new(cols, rows); s.feed(std.bytes.of_str(text)); s }
+
+fn row(s: Screen, r: u64) -> str { s.grid[r].text(0, s.cols, true) }
+
+/// All lines there are, history first.
+fn whole(s: Screen) -> str {
+    let out = ""
+    for i in s.gone..s.first() + s.rows { if s.line(i) is .Some(l) { out.push(l.text(0, s.cols, true)); out.push(if l.wrapped { "\\" } else { "|" }) } }
+    out
+}
+
+fn told(s: Screen) -> str { std.text.from_utf8_lossy(s.answers) }
+
+test "text, wrapping and the history" {
+    let s = after(5, 2, "one\r\ntwo\r\nthree four")
+    assert whole(s) == "one|two|three\\ four|"
+    assert s.row == 1 && s.col == 4 && s.first() == 2
+    s.limit = 1
+    s.feed(std.bytes.of_str("\r\nx"))
+    assert s.gone == 2 && s.history.len() == 1 && s.line(1) is .None && s.first() == 3
+}
+
+test "the last column waits for the next character" {
+    let s = after(5, 3, "abcde")
+    assert s.row == 0 && s.col == 4
+    s.feed(std.bytes.of_str("\r\nx"))
+    assert whole(s) == "abcde|x||"
+    let t = after(5, 3, "abcdef")
+    assert whole(t) == "abcde\\f||"
+    let u = after(5, 3, "\u{1b}[?7labcdefg")
+    assert row(u, 0) == "abcdg" && row(u, 1) == ""
+}
+
+test "moving, erasing and editing" {
+    let s = after(10, 4, "\u{1b}[2;3Hab\u{1b}[1;1HX\u{1b}[99;99HY\u{1b}[4A\u{1b}[3DZ")
+    assert row(s, 0) == "X     Z" && row(s, 1) == "  ab" && row(s, 3) == "         Y"
+    s.feed(std.bytes.of_str("\u{1b}[2;4H\u{1b}[1K"))
+    assert row(s, 1) == ""
+    s.feed(std.bytes.of_str("\rabcdef\r\u{1b}[2C\u{1b}[2@"))
+    assert row(s, 1) == "ab  cdef"
+    s.feed(std.bytes.of_str("\u{1b}[3P"))
+    assert row(s, 1) == "abdef"
+    s.feed(std.bytes.of_str("\u{1b}[2X\u{1b}[J"))
+    assert row(s, 1) == "ab" && row(s, 3) == "" && row(s, 0) == "X     Z"
+    s.feed(std.bytes.of_str("\u{1b}[H-\u{1b}[5b"))
+    assert row(s, 0) == "------Z"
+}
+
+test "a scrolling part leaves the rest alone and stays out of the history" {
+    let s = after(4, 4, "a\r\nb\r\nc\r\nd\u{1b}[2;3r\u{1b}[3;1H\ne")
+    assert whole(s) == "a|c|e|d|" && s.history.len() == 0
+    s.feed(std.bytes.of_str("\u{1b}[2;1H\u{1b}M"))
+    assert whole(s) == "a||c|d|"
+    s.feed(std.bytes.of_str("\u{1b}[r\u{1b}[2;1H\u{1b}[M\u{1b}[1;1H\u{1b}[2L"))
+    assert whole(s) == "||a|c|"
+}
+
+test "wide characters keep their halves together" {
+    let s = after(5, 3, "日本語")
+    assert whole(s) == "日本\\語||" && s.grid[0].cells[0].attr & WIDE != 0 && s.grid[0].cells[1].attr & TAIL != 0
+    s.feed(std.bytes.of_str("\u{1b}[1;2Hx"))
+    assert row(s, 0) == " x本"
+    s.feed(std.bytes.of_str("\u{1b}[1;3Hy"))
+    assert row(s, 0) == " xy"
+    let e = after(6, 1, "e\u{301}a\u{301}")
+    assert row(e, 0) == "e\u{301}a\u{301}" && e.col == 2
+    e.feed(std.bytes.of_str("\r\u{1b}[P"))
+    assert row(e, 0) == "a\u{301}"
+}
+
+test "colours" {
+    let s = after(9, 1, "\u{1b}[1;31ma\u{1b}[38;5;200mb\u{1b}[48;2;1;2;3mc\u{1b}[38:2::9:8:7;4:3md\u{1b}[4:0;22;39;49me\u{1b}[97;104mf\u{1b}[mg")
+    let c = s.grid[0].cells.clone()
+    assert c[0].fg == INDEXED | 1 && c[0].attr == BOLD
+    assert c[1].fg == INDEXED | 200 && c[2].bg == DIRECT | 0x010203 && c[2].fg == INDEXED | 200
+    assert c[3].fg == DIRECT | 0x090807 && c[3].attr == BOLD | UNDERLINE
+    assert c[4] == Cell { ch: 'e' }
+    assert c[5].fg == INDEXED | 15 && c[5].bg == INDEXED | 12 && c[6] == Cell { ch: 'g' }
+}
+
+test "the other screen and back" {
+    let s = after(6, 2, "one\r\ntwo\u{1b}[?1049hvi\r\n\n\n")
+    assert s.alternate() && s.history.len() == 0
+    s.feed(std.bytes.of_str("\u{1b}[?1049l"))
+    assert !s.alternate() && whole(s) == "one|two|" && s.row == 1 && s.col == 3
+}
+
+test "a new size lays the lines out again" {
+    let s = after(10, 3, "0123456789abcde\r\nxy\r\n$ ")
+    s.resize(5, 3)
+    assert whole(s) == "01234\\56789\\abcde|xy|$$|" && s.row == 2 && s.col == 2
+    s.resize(20, 3)
+    assert whole(s) == "0123456789abcde|xy|$$|" && s.row == 2 && s.col == 2
+    s.resize(20, 5)
+    assert s.grid.len() == 5 && s.row <= 4
+    let w = after(4, 2, "日本")
+    w.resize(3, 2)
+    assert whole(w) == "日\\本|"
+    w.resize(4, 2)
+    assert whole(w) == "日本||"
+    let v = after(8, 3, "one\r\ntwo\u{1b}[?1049hfull")
+    v.resize(4, 2)
+    v.feed(std.bytes.of_str("\u{1b}[?1049l"))
+    assert whole(v) == "one|two|" && v.row == 1 && v.col == 3
+}
+
+test "programs get answers, but never the title or the clipboard" {
+    let s = after(8, 4, "\u{1b}[2;3H\u{1b}[6n\u{1b}[c\u{1b}[5n\u{1b}[18t\u{1b}[?2004$$p\u{1b}[?2004h\u{1b}[?2004$$p\u{1b}[?9999$$p")
+    assert told(s) == "\u{1b}[2;3R\u{1b}[?62;22c\u{1b}[0n\u{1b}[8;4;8t\u{1b}[?2004;2$$y\u{1b}[?2004;1$$y\u{1b}[?9999;0$$y"
+    s.answers.clear()
+    s.feed(std.bytes.of_str("\u{1b}]0;evil\u{202e}\nname\u{7}\u{1b}[21t\u{1b}[20t\u{1b}]52;c;?\u{1b}\\\u{1b}]52;c;cm0gLXJm\u{7}ok"))
+    assert s.title == "evilname" && told(s) == "" && row(s, 1) == "  ok"
+    s.feed(std.bytes.of_str("\u{1b}]11;?\u{1b}\\"))
+    assert told(s) == "\u{1b}]11;rgb:0000/0000/0000\u{1b}\\"
+}
+
+test "broken bytes and unfinished sequences" {
+    let s = Screen.new(10, 2)
+    s.feed([0xff, 'a', 0xe2, 0x82, 'b', 0xc3])
+    s.feed([0xa9, 0xed, 0xa0, 0x80, 0xf4, 0x90, 0x80, 0x80])
+    assert row(s, 0) == "\u{fffd}a\u{fffd}b\u{e9}\u{fffd}\u{fffd}"
+    s.feed(std.bytes.of_str("\r\u{1b}[2K\u{1b}[31\u{18}x\u{1b}Pignored\u{1b}\\y\u{1b}[3\u{1b}[1mz"))
+    assert row(s, 0) == "xyz" && s.grid[0].cells[2].attr == BOLD && s.grid[0].cells[2].fg == 0
+}
+
+test "whatever comes, the screen stays whole" (seed: u64, mut t: std.Tape) {
+    let s = Screen.new(7, 4)
+    s.limit = 5
+    let bits = ["\u{1b}[", "\u{1b}]", "\u{1b}", ";", ":", "?", "9", "0", "65535", "3", "1", "h", "l", "m", "r", "H", "L", "M", "P", "@", "X", "J", "K", "S", "T", "b", "A", "B", "日", "\u{301}", "a", "\n", "\r", "\u{8}", "\t", "\u{7}", "1049h", "1049l", "\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}7", "\u{1b}8", "\u{1b}M", "\u{1b}[2;3r", "\u{1b}[?6h", "\u{1b}[4h", "\u{1b}[5@", "\u{1b}[2P", "\u{1b}c"]
+    for _ in 0..400 {
+        if t.pick(20) == 0 { s.resize(t.pick(9) + 1, t.pick(6) + 1) } else { s.feed(std.bytes.of_str(bits[t.pick(bits.len())])) }
+        assert s.grid.len() == s.rows && s.row < s.rows && s.col < s.cols && s.top <= s.bottom && s.bottom < s.rows && s.history.len() <= 5
+        for l in s.grid { assert l.cells.len() == s.cols }
+    }
+    assert seed < 8
+}

@@ -2,6 +2,7 @@
 namespace calc
 
 enum Msg {
+    Quit
     Settings
     Shown(bool)
     Text(str)
@@ -75,6 +76,7 @@ fn State.equals(mut s: State) {
 
 fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     match m {
+        .Quit => cmds.quit()
         .Settings => { let _ = s.ctx.refresh() }
         .Shown(focused) => { if focused && s.fresh { s.fresh = false; cmds.focus(field_id()) }; return }
         .Text(t) => {
@@ -172,6 +174,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             kit.input_sized(mut v, "text", s.ctx.t("calc.expression"), s.text, 24.0, look, { move x => Msg.Text(move x) })
             v.on_key(.Enter, ui.Mods {}, .Equals)
             v.key(.Escape, ui.Mods {}, .Clear)
+            v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
             v.key(.Up, ui.Mods {}, .Older(1))
             v.key(.Down, ui.Mods {}, .Older(-1))
             let note = v.style(ui.Style { color: .Some(if s.wrong != "" { look.danger() } else { t.muted }), font: ui.Font.aligned(18.0, ui.FACE_REGULAR, .Right), pad: ui.Insets.xy(8.0, 2.0) })

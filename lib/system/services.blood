@@ -1,0 +1,157 @@
+/// The services and timers that systemd looks after, the system's or the user's own.
+namespace system
+
+const SYSTEMD: str = "org.freedesktop.systemd1"
+const SYSTEMD_PATH: str = "/org/freedesktop/systemd1"
+const SYSTEMD_MANAGER: str = "org.freedesktop.systemd1.Manager"
+
+/// A service or timer. `active` and `sub` are systemd's words, `boot` is what is said about starting by itself.
+@derive(Eq, Show)
+pub struct Unit { pub name: str, pub about: str = "", pub active: str = "inactive", pub sub: str = "dead", pub boot: str = "" }
+
+/// Whether starting by itself can be switched, and whether it is on.
+pub fn Unit.can_boot(u: Unit) -> bool { u.boot == "enabled" || u.boot == "disabled" }
+pub fn Unit.boots(u: Unit) -> bool { u.boot.starts_with("enabled") }
+pub fn Unit.runs(u: Unit) -> bool { u.active == "active" || u.active == "activating" || u.active == "reloading" }
+pub fn Unit.failed(u: Unit) -> bool { u.active == "failed" }
+pub fn Unit.timer(u: Unit) -> bool { u.name.ends_with(".timer") }
+/// The name without its ending.
+pub fn Unit.short(u: Unit) -> str { for e in [".service", ".timer"] { if u.name.ends_with(e) { return u.name[0..u.name.len() - e.len()].clone() } }; u.name.clone() }
+
+@derive(Copy, Eq)
+pub enum UnitDo { Start, Stop, Restart, Boot, NoBoot }
+
+enum UnitWant { Loaded, Files, Do(str), Kept(str), Nothing }
+
+pub struct Services {
+    priv talk: Talk<UnitWant>
+    priv own: bool = true
+    priv loaded: Vec<Unit> = []
+    priv files: Vec<(str, str)> = []
+    priv stale: bool = false
+    /// What was asked to change and is not finished.
+    priv hoped: Vec<str> = []
+    pub units: Vec<Unit> = []
+    /// What did not work: the unit and the reason, which is empty if it started and failed. Take it.
+    pub wrong: Option<(str, str)> = .None
+    /// Nobody gave the password. Take it.
+    pub refused: bool = false
+}
+
+pub fn Services.new() -> Services { Services { talk: Talk.new() } }
+
+/// Starts looking at the user's own services or the system's.
+pub fn Services.open(mut s: Services, own: bool) needs { ipc.Sock, std.sys.Env } {
+    s.own = own
+    s.units.clear(); s.loaded.clear(); s.files.clear(); s.hoped.clear()
+    if !s.talk.open(!own) { return }
+    s.talk.watch("type='signal',sender='$SYSTEMD',interface='$SYSTEMD_MANAGER'")
+    // Without this, systemd keeps its news to itself.
+    s.call("Subscribe", [], .Nothing)
+    s.refresh()
+}
+
+pub fn Services.close(mut s: Services) needs { ipc.Sock } { s.talk.close() }
+pub fn Services.fd(s: Services) -> i32 { s.talk.fd() }
+
+fn Services.call(mut s: Services, member: str, move body: Vec<dbus.Value>, move why: UnitWant) needs { ipc.Sock } { s.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, member, move body, move why) }
+
+pub fn Services.refresh(mut s: Services) needs { ipc.Sock } {
+    s.stale = false
+    s.call("ListUnits", [], .Loaded)
+    s.call("ListUnitFiles", [], .Files)
+}
+
+/// Changes a unit. The outcome comes with `news`.
+pub fn Services.change(mut s: Services, name: str, what: UnitDo) needs { ipc.Sock } {
+    let one = dbus.strings([name.clone()])
+    match what {
+        .Start => s.call("StartUnit", [dbus.s(name), dbus.s("replace")], .Do(name.clone()))
+        .Stop => s.call("StopUnit", [dbus.s(name), dbus.s("replace")], .Do(name.clone()))
+        .Restart => s.call("RestartUnit", [dbus.s(name), dbus.s("replace")], .Do(name.clone()))
+        .Boot => s.call("EnableUnitFiles", [one, dbus.Value.Bool(false), dbus.Value.Bool(false)], .Kept(name.clone()))
+        .NoBoot => s.call("DisableUnitFiles", [one, dbus.Value.Bool(false)], .Kept(name.clone()))
+    }
+    if !(what is .Boot || what is .NoBoot) { s.hoped.push(name.clone()) }
+}
+
+fn counts(name: str) -> bool { (name.ends_with(".service") || name.ends_with(".timer")) && !name.contains("@.") }
+
+fn read_units(v: dbus.Value) -> Vec<Unit> {
+    let out: Vec<Unit> = []
+    for u in v.items() {
+        let f = u.items()
+        if f.len() < 5 || !counts(f[0].text()) || f[2].text() == "not-found" { continue }
+        out.push(Unit { name: f[0].text(), about: f[1].text(), active: f[3].text(), sub: f[4].text() })
+    }
+    out
+}
+
+fn read_files(v: dbus.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for u in v.items() { let f = u.items(); if f.len() == 2 { let n = xdg.base(f[0].text()).clone(); if counts(n) { out.push((n, f[1].text())) } } }
+    out
+}
+
+/// Everything loaded, with what the files say, and the files that are not loaded.
+fn joined(loaded: [Unit], files: [(str, str)]) -> Vec<Unit> {
+    let out: Vec<Unit> = []
+    let at: Map<str, u64> = Map.new()
+    for u in loaded { at.insert(u.name.clone(), out.len()); out.push(u.clone()) }
+    for (n, state) in files {
+        let i = at.get(n) catch { _ => out.len() }
+        if i < out.len() { out[i].boot = state.clone() } else if state != "alias" { out.push(Unit { name: n.clone(), boot: state.clone() }) }
+    }
+    out.sort_by(|a: Unit, b: Unit| -> std.Ordering { a.name.lower().cmp(b.name.lower()) })
+    out
+}
+
+/// Takes in what arrived. Returns whether the list changed.
+pub fn Services.news(mut s: Services) -> bool needs { ipc.Sock } {
+    let changed = false
+    loop {
+        let Some((m, why)) = s.talk.next() else { break }
+        let bad = m.kind == dbus.Kind.Failure
+        let Some(w) = why else {
+            if m.member == "JobRemoved" && s.hoped.contains(m.arg(2).text()) {
+                let name = m.arg(2).text()
+                s.hoped.retain(|h: str| -> bool { h != name })
+                if m.arg(3).text() == "failed" || m.arg(3).text() == "timeout" || m.arg(3).text() == "dependency" { s.wrong = .Some((name, "")) }
+            }
+            if m.member == "JobRemoved" || m.member == "UnitFilesChanged" || m.member == "Reloading" { s.stale = true }
+            continue
+        }
+        match w {
+            .Loaded => if !bad { s.loaded = read_units(m.arg(0)) }
+            .Files => if !bad { s.files = read_files(m.arg(0)); s.units = joined(s.loaded, s.files); changed = true }
+            .Do(name) | .Kept(name) => {
+                if bad { s.hoped.retain(|h: str| -> bool { h != name }); if not_allowed(m) { s.refused = true } else { s.wrong = .Some((name.clone(), m.arg(0).text())) } }
+                else if w is .Kept(_) { s.call("Reload", [], .Nothing) }
+                s.stale = true
+            }
+            .Nothing => {}
+        }
+    }
+    if s.stale { s.refresh() }
+    changed
+}
+
+/// Whether the desktop or the login would suffer without it.
+pub fn is_vital(name: str) -> bool {
+    let n = name.clone()
+    for e in [".service", ".timer"] { if n.ends_with(e) { n = n[0..n.len() - e.len()].clone() } }
+    if n.starts_with("user@") || n.starts_with("getty@") || n.starts_with("user-runtime-dir@") || n.starts_with("bloody") { return true }
+    for v in ["dbus", "dbus-broker", "systemd-logind", "systemd-journald", "systemd-udevd", "systemd-resolved", "systemd-networkd", "systemd-userdbd", "polkit", "greetd", "display-manager", "gdm", "gdm3", "sddm", "lightdm", "seatd", "NetworkManager", "wpa_supplicant", "iwd", "pipewire", "pipewire-pulse", "wireplumber", "xdg-desktop-portal", "at-spi-dbus-bus"] { if n == v { return true } }
+    false
+}
+
+fn test_row(n: str, a: str) -> dbus.Value { dbus.Value.Struct([dbus.s(n), dbus.s("About"), dbus.s("loaded"), dbus.s(a), dbus.s("x")]) }
+
+test "units and their files become one list" {
+    let l = read_units(dbus.array("(sssss)", [test_row("ssh.service", "active"), test_row("dev-sda.device", "active"), test_row("b.timer", "failed")]))
+    let f = read_files(dbus.array("(ss)", [dbus.Value.Struct([dbus.s("/usr/lib/systemd/system/ssh.service"), dbus.s("enabled")]), dbus.Value.Struct([dbus.s("/x/getty@.service"), dbus.s("enabled")]), dbus.Value.Struct([dbus.s("/x/apt.service"), dbus.s("static")])]))
+    let all = joined(l, f)
+    assert all.len() == 3 && all[0].name == "apt.service" && !all[0].can_boot() && !all[0].runs()
+    assert all[1].failed() && all[1].timer() && all[1].short() == "b" && all[2].boots() && all[2].runs() && all[2].short() == "ssh"
+    assert is_vital("dbus.service") && is_vital("user@1000.service") && !is_vital("cups.service")
+}

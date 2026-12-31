@@ -1,0 +1,74 @@
+/// Folders that are not on this computer's own disks. Reading one can take long, so a helper program does it
+/// and prints what it finds, one entry a line.
+namespace folder
+
+/// The kind of file system a path is on, from the text of `/proc/self/mounts`.
+pub fn disk_kind(path: str, mounts: str) -> str {
+    let best = ""
+    let kind = ""
+    for line in mounts.split("\n") {
+        let parts: Vec<str> = []
+        for w in line.split(" ") { parts.push(w.clone()) }
+        if parts.len() < 3 { continue }
+        let at = unescape_mount(parts[1])
+        if at.len() >= best.len() && (path == at || at == "/" || path.starts_with("$at/")) { best = at; kind = parts[2].clone() }
+    }
+    kind
+}
+
+pub fn mounts_text() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/proc/self/mounts") catch { _ => "" } }
+
+/// Whether a file system is reached over a network or a cable to a phone.
+pub fn far_kind(kind: str) -> bool { kind.starts_with("fuse.") || kind == "nfs" || kind == "nfs4" || kind == "cifs" || kind == "smb3" || kind == "davfs" || kind == "ceph" }
+
+/// Whether a file system cannot keep owners, permissions and links.
+pub fn plain_kind(kind: str) -> bool { far_kind(kind) || kind == "vfat" || kind == "exfat" || kind == "msdos" || kind == "ntfs" || kind == "ntfs3" || kind == "fuseblk" }
+
+pub fn is_far(path: str) -> bool needs { std.sys.Fs } { far_kind(disk_kind(path, mounts_text())) }
+
+/// An entry as the helper prints it.
+pub fn Entry.line(e: Entry) -> str { "${if e.dir { "d" } else { "f" }}${if e.link { "l" } else { "-" }} ${e.size} ${e.modified.ns} ${xdg.encode_path(e.name)}" }
+
+/// Reads such a line. `.None` for anything else.
+pub fn parse_entry(line: str, dir: str, types: xdg.Types) -> Option<Entry> {
+    let w: Vec<str> = []
+    for x in line.split(" ") { w.push(x.clone()) }
+    if w.len() != 4 || w[0].len() != 2 { return .None }
+    let name = xdg.to_path("file:///${w[3]}")
+    name = name[1..name.len()].clone()
+    if name == "" || name.contains("/") { return .None }
+    let is_dir = w[0].starts_with("d")
+    let ns = std.num.parse_i64(w[2]) catch { _ => 0 }
+    .Some(Entry { path: join(dir, name), kind: if is_dir { "inode/directory" } else { types.of(name) }, name, dir: is_dir, size: std.num.parse_u64(w[1]) catch { _ => 0 }, modified: std.time.Timestamp { ns }, link: w[0].ends_with("l") })
+}
+
+/// What the name of a folder in GVfs's own folder says, such as `sftp:host=nas,user=ana`: `ana on nas`.
+fn gvfs_name(name: str) -> str {
+    let host = ""
+    let what = ""
+    let colon = name.find(":") catch { _ => return name.clone() }
+    let rest = name[colon + 1..name.len()].clone()
+    for part in rest.split(",") {
+        let eq = part.find("=") catch { _ => continue }
+        let p = xdg.to_path("file:///${part[eq + 1..part.len()]}")
+        let value = p[1..p.len()].clone()
+        match part[0..eq] { "host" | "server" => host = value, "share" => what = value, "user" => if what == "" { what = value }, _ => {} }
+    }
+    if host == "" { name.clone() } else if what == "" { host } else { "$what · $host" }
+}
+
+test "entries survive the way through the helper" {
+    let e = Entry { path: "/g/a b\nc.png", name: "a b\nc.png", size: 12, modified: std.time.Timestamp { ns: 5 }, link: true }
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    let types = provide { std.sys.MemFs, std.sys.Env.Fixed(env) } { xdg.load_types() }
+    let Some(f) = parse_entry(e.line(), "/g", types) else { assert false; return }
+    assert f.path == e.path && f.name == e.name && f.size == 12 && f.modified.ns == 5 && f.link && !f.dir
+    for bad in ["", "d- 1 2", "xx", "d- 1 2 a%2Fb", "d- 1 2 "] { assert parse_entry(bad, "/g", types) is .None }
+}
+
+test "which disk a path is on" {
+    let m = "/dev/a / ext4 rw 0 0\ngvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0\n/dev/b /media/ana/My\\040Stick vfat rw 0 0\n"
+    assert disk_kind("/home/x", m) == "ext4" && far_kind(disk_kind("/run/user/1000/gvfs/sftp:host=a/x", m)) && disk_kind("/run/user/1000/gvfs2", m) == "ext4"
+    assert plain_kind(disk_kind("/media/ana/My Stick/x", m)) && !far_kind("vfat") && !plain_kind("ext4")
+    assert gvfs_name("sftp:host=nas,user=ana") == "ana · nas" && gvfs_name("smb-share:server=nas,share=film%20x") == "film x · nas" && gvfs_name("dav:host=h,ssl=true") == "h"
+}

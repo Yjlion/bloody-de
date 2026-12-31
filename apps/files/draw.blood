@@ -20,7 +20,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                             let all: Vec<folder.Place> = []
                             for p in s.places { all.push(p.clone()) }
                             all.push(folder.Place { name: s.ctx.t("files.trash"), icon: "trash", path: TRASH })
-                            folder.draw_places(mut v, "places", all, s.list.dir, SIDE, look, { d => Msg.Go(d.clone()) })
+                            if s.gv.there() { all.push(folder.Place { name: s.ctx.t("files.connect"), icon: "globe", path: JOIN }) }
+                            folder.draw_places(mut v, "places", all, s.list.dir, SIDE, s.ctx.tr, look, { d, eject => if eject { Msg.Eject(d.clone()) } else { Msg.Go(d.clone()) } })
                             v.describe_label(s.ctx.t("files.places"))
                         }
                         s.list.draw(mut v, "list", s.ctx.tr, look, s.pics, { move a => Msg.List(move a) })
@@ -30,10 +31,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
             if s.menu is .Some((item, x, y)) { menu(mut v, s, item, x, y) }
-            if s.work.asking is .Some(q) { conflict(mut v, s, q) } else if !(s.dialog is .None) { dialog(mut v, s) }
+            if s.gv.riddle is .Some(r) { riddle(mut v, s, r) } else if s.work.asking is .Some(q) { conflict(mut v, s, q) } else if !(s.dialog is .None) { dialog(mut v, s) }
         }
-        if s.dialog is .None && s.work.asking is .None && s.menu is .None { shortcuts(mut v) }
-        if s.menu is .Some(_) || (s.dialog is .None && s.work.asking is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
+        if s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None && s.menu is .None { shortcuts(mut v) }
+        if s.menu is .Some(_) || (s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
     }
 }
 
@@ -82,9 +83,9 @@ fn top(mut v: ui.View<Msg>, s: State) {
             v.text_box("crumbs", s.ctx.t("files.trash"), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
             v.describe_heading()
         } else {
-            folder.draw_crumbs(mut v, "crumbs", s.list.dir, s.ctx.tr, look, s.home, if s.w > 860.0 { 4 } else if s.w > 640.0 { 3 } else { 1 }, { d => Msg.Go(d.clone()) })
+            folder.draw_crumbs(mut v, "crumbs", s.list.dir, s.ctx.tr, look, s.home, s.w - 280.0, { d => Msg.Go(d.clone()) })
         }
-        v.spacer("b", if s.path is .Some(_) { .Fixed { pt: 4.0 } } else { .Fill }, .Fixed { pt: 1.0 })
+        v.spacer("b", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         if s.in_trash() { kit.button(mut v, "empty_trash", s.ctx.t("files.empty_trash"), .{ kind: .Secondary }, look, .Do(.Empty)) } else {
             if s.path is .None { tool(mut v, s, "path", "edit", .Path) }
             tool(mut v, s, "find", "search", .Find)
@@ -139,6 +140,7 @@ fn status(mut v: ui.View<Msg>, s: State) {
             if s.in_trash() { for x in s.trashed { if x.file() == path { place = xdg.parent(x.origin).clone() } } } else if s.find is .Some(_) { place = xdg.parent(path).clone() }
         }
     }
+    if s.loading { what = s.ctx.t("files.loading") }
     if s.queue.len() > 0 { what = "${s.ctx.t("files.searching")} $what" }
     let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
     v.row("status", ui.Box { style: st, h: .Fixed { pt: STATUS }, gap: 16.0, align: .Center }) { mut v =>
@@ -163,7 +165,7 @@ fn menu(mut v: ui.View<Msg>, s: State, item: bool, x: f32, y: f32) {
     } else {
         items.push(("new_folder", "folder-plus", .NewFolder)); items.push(("new_file", "file", .NewFile))
         items.push(("paste", "paste", .Paste)); items.push(("all", "check", .All)); items.push(("undo", "undo", .Undo))
-        items.push(("window", "plus", .Window)); items.push(("terminal", "terminal", .Terminal)); items.push(("info", "info", .Info))
+        items.push(("window", "plus", .Window)); if s.gv.there() { items.push(("connect", "globe", .Connect)) }; items.push(("terminal", "terminal", .Terminal)); items.push(("info", "info", .Info))
     }
     let mw: f32 = 240.0
     let mh = (items.len() + (if item || s.in_trash() { 0 } else { 1 })).to_f32() * 36.0 + 14.0
@@ -210,7 +212,7 @@ fn ends(mut v: ui.View<Msg>, s: State, yes: str, danger: bool) {
 fn dialog(mut v: ui.View<Msg>, s: State) {
     let look = s.ctx.look
     let t = look.colors()
-    let title = s.ctx.t(match s.dialog { .Rename(_) => "files.rename", .NewFolder => "files.new_folder", .NewFile => "files.new_file", .Erase(_) => "files.erase_title", .Empty => "files.empty_trash", .With { .. } => "files.with", _ => "files.info" })
+    let title = s.ctx.t(match s.dialog { .Rename(_) => "files.rename", .NewFolder => "files.new_folder", .NewFile => "files.new_file", .Erase(_) => "files.erase_title", .Empty => "files.empty_trash", .With { .. } => "files.with", .Join => "files.connect", _ => "files.info" })
     kit.dialog(mut v, "ask", true, title, look, Msg.Cancel, { mut v =>
         match s.dialog {
             .None => {}
@@ -220,6 +222,7 @@ fn dialog(mut v: ui.View<Msg>, s: State) {
                 if s.wrong != "" { v.text("wrong", s.wrong, v.style(ui.Style { color: .Some(look.danger()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })); v.describe_live_polite() }
                 ends(mut v, s, if s.dialog is .Rename(_) { "files.rename" } else { "files.create" }, false)
             }
+            .Join => { join_fields(mut v, s); ends(mut v, s, "files.connect_now", false) }
             .Erase(all) => {
                 let names: Vec<str> = []
                 for p in all { names.push(xdg.base(p).clone()) }

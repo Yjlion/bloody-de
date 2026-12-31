@@ -1,0 +1,147 @@
+/// The page with the journal. It only reads.
+namespace settings
+
+struct LogRow { entry: system.LogEntry, time: str }
+
+struct LogPage {
+    q: system.LogQuery
+    /// The text in the field, which is looked for with Enter.
+    find: str = ""
+    /// The oldest first; the page shows the newest first.
+    all: Vec<LogRow> = []
+    rows: kit.Rows
+    ask: system.Ask
+    /// Reading is allowed.
+    ready: bool = false
+    loading: bool = false
+    refused: bool = false
+    /// The dialog for a file is for these entries.
+    saving: bool = false
+}
+
+enum LogMsg { News, Again, Own(bool), Find(str), Go, Follow, Rows(kit.RowsAct), More, Copy, CopyOne, Save }
+
+/// The most that is kept while following.
+const LOG_MOST: u64 = 20000
+const LOG_LEVELS: [(str, u64); 4] = [("logs.errors", 3), ("logs.warnings", 4), ("logs.notices", 5), ("logs.everything", 7)]
+
+const LOG_PERIODS: [str; 6] = ["boot", "last_boot", "hour", "day", "week", "all"]
+
+fn log_helper() -> str needs { std.sys.Env } { "${std.sys.Env.var_non_empty("BLOODY_LIB") ?? "/usr/lib/bloody-de"}/read-journal" }
+
+fn clock_text(t: std.time.DateTime) -> str { "${two(t.time.hour.to_u64())}:${two(t.time.minute.to_u64())}:${two(t.time.second.to_u64())}" }
+
+fn log_time(us: i64) -> std.time.DateTime needs { std.sys.Clock } { let at = std.time.Timestamp { ns: us * 1000 }; std.time.local(at) catch { _ => std.time.utc(at) } }
+
+fn State.log_read(mut s: State) needs { ipc.Sock, std.sys.Env } {
+    s.logs.all.clear()
+    s.logs.rows.to_top()
+    s.logs.ready = false
+    s.logs.refused = false
+    s.logs.loading = true
+    s.logs.ask.start(s.logs.q.command(log_helper()))
+    if s.logs.ask.fd() < 0 { s.logs.loading = false }
+    s.fit_lists()
+}
+
+/// One entry as text, with its date.
+fn log_text(e: system.LogEntry) -> str needs { std.sys.Clock } {
+    let t = log_time(e.at_us)
+    "${t.date.year}-${two(t.date.month.to_u64())}-${two(t.date.day.to_u64())} ${clock_text(t)} ${e.who}${if e.pid != "" { "[${e.pid}]" } else { "" }}: ${e.text}"
+}
+
+fn State.logs_text(s: State) -> str needs { std.sys.Clock } { let out = ""; for r in s.logs.all { out.push(log_text(r.entry)); out.push("\n") }; out }
+
+fn State.log_do(mut s: State, move m: LogMsg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    match m {
+        .News => {
+            let (lines, over) = s.logs.ask.lines()
+            let today = shell.local_now().date
+            let more: u64 = 0
+            for l in lines {
+                if l == "ready" { s.logs.ready = true; continue }
+                let Some(e) = system.read_entry(l) else { continue }
+                let t = log_time(e.at_us)
+                s.logs.all.push(LogRow { entry: e, time: if t.date == today { clock_text(t) } else { "${s.ctx.tr.date(t.date, "date.short")} ${clock_text(t)}" } })
+                more += 1
+            }
+            if s.logs.all.len() > LOG_MOST { let extra = s.logs.all.len() - LOG_MOST; s.logs.all = s.logs.all[extra..s.logs.all.len()].to_vec() }
+            // What somebody is reading stays where it is.
+            if s.logs.rows.scroll > 0.0 { s.logs.rows.scroll += s.logs.rows.step * more.to_f32(); s.logs.rows.cursor += more }
+            if over { s.logs.loading = false; s.logs.refused = !s.logs.ready }
+            s.fit_lists()
+        }
+        .Again => s.log_read()
+        .Own(own) => { s.logs.q = system.LogQuery { system: !own, level: s.logs.q.level, period: s.logs.q.period.clone(), text: s.logs.q.text.clone(), follow: s.logs.q.follow }; s.log_read() }
+        .Find(t) => { s.logs.find = t; if s.logs.find == "" && s.logs.q.text != "" { s.logs.q.text = ""; s.log_read() } }
+        .Go => { s.logs.q.text = s.logs.find.trim().clone(); s.log_read() }
+        .Follow => { s.logs.q.follow = !s.logs.q.follow; s.log_read() }
+        .More => { s.logs.q.lines = s.logs.q.lines * 4; s.log_read() }
+        .Rows(a) => match s.logs.rows.act(move a) {
+            .Chose(i) => if i < s.logs.all.len() { s.ask = .Entry(s.logs.all[s.logs.all.len() - 1 - i].entry.clone()); cmds.focus(button_id("no")) }
+            .Moved => cmds.focus(s.logs.rows.id_of(wide_id().child("list")))
+            .Nothing => {}
+        }
+        .Copy => { let _ = ui.engine.host_clipboard_write(s.host, s.logs_text()); s.say(s.t("logs.copied"), mut cmds) }
+        .CopyOne => if s.ask is .Entry(e) { let _ = ui.engine.host_clipboard_write(s.host, log_text(e)); cmds.send(.Shut) }
+        .Save => {
+            let p = folder.Picker.new(.Save, xdg.user_dir(.Documents) ?? "", paper_id(), s.ctx.tr, "${if s.logs.q.unit != "" { s.logs.q.unit.clone() } else { "journal" }}.log")
+            if p.wants is .Some(id) { cmds.focus(id) }
+            s.logs.saving = true
+            s.picker = .Some(move p)
+        }
+    }
+}
+
+fn State.save_logs(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs } {
+    let ok: bool = try { std.sys.Fs.write(path, std.bytes.of_str(s.logs_text()))?; true } catch { _ => false }
+    if ok { s.say(s.ctx.tr.f("logs.saved", [("name", xdg.base(path).clone())]), mut cmds) } else { s.failed("", mut cmds) }
+}
+
+fn level_name(level: u64) -> str { for (name, l) in LOG_LEVELS { if level <= l { return name.clone() } }; "logs.everything" }
+
+fn logs(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let q = s.logs.q
+    v.row("bar", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center }) { mut v =>
+        kit.segments(mut v, "whose", [s.t("logs.own"), s.t("logs.system")], if q.system { 1 } else { 0 }, 220.0, look, { i => Msg.Log(.Own(i == 0)) })
+        kit.input(mut v, "find", s.t("settings.find"), s.logs.find, look, { move x => Msg.Log(.Find(x)) })
+        v.on_key(.Enter, ui.Mods {}, .Log(.Go))
+        kit.icon_button(mut v, "follow", s.t(if q.follow { "logs.unfollow" } else { "logs.follow" }), if q.follow { "pause" } else { "play" }, .Md, if q.follow { .Primary } else { .Ghost }, look, .Log(.Follow))
+        kit.icon_button(mut v, "copy", s.t("logs.copy"), "copy", .Md, .Ghost, look, .Log(.Copy))
+        kit.icon_button(mut v, "save", s.t("logs.save"), "save", .Md, .Ghost, look, .Log(.Save))
+    }
+    v.row("more", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center }) { mut v =>
+        button(mut v, s, "unit", if q.unit == "" { s.t("logs.any_service") } else { "\u{2066}${q.unit}\u{2069}" }, .Choose(.LogUnit))
+        button(mut v, s, "level", s.t(level_name(q.level)), .Choose(.LogLevel))
+        button(mut v, s, "period", s.t("logs.${q.period}"), .Choose(.LogPeriod))
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        if s.logs.all.len() >= q.lines && !q.follow { button(mut v, s, "older", s.t("logs.older"), .Log(.More)) }
+        v.text_box("count", s.ctx.tr.n("logs.count", s.logs.all.len(), []), .Hug, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+    }
+    if s.logs.refused {
+        say(mut v, "none", s.t(if q.system { "logs.refused" } else { "logs.none" }))
+        v.row("again", ui.Box { h: .Hug }) { mut v => button(mut v, s, "go", s.t("logs.again"), .Log(.Again)) }
+        return
+    }
+    if s.logs.all.len() == 0 { small(mut v, s, "none", s.t(if s.logs.loading && !(q.follow && s.logs.ready) { "logs.loading" } else { "logs.empty" })); v.describe_live_polite(); return }
+    s.logs.rows.draw(mut v, "list", s.t("settings.logs"), look
+        { i => let r = s.logs.all[s.logs.all.len() - 1 - i]; "${if r.entry.level <= 4 { "${s.t(level_name(r.entry.level))}, " } else { "" }}${r.time}, ${r.entry.who}: ${r.entry.text}" }
+        { mut v, i =>
+            let r = s.logs.all[s.logs.all.len() - 1 - i]
+            let ink = if r.entry.level <= 3 { look.danger() } else { t.text }
+            v.text_box("time", "\u{2066}${r.time}\u{2069}", .Fixed { pt: if s.w > 800.0 { 128.0 } else { 70.0 } }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+            if r.entry.level <= 4 { kit.icon(mut v, "mark", "warning", 14.0, if r.entry.level <= 3 { look.danger() } else { t.muted }) } else { v.spacer("mark", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 }) }
+            v.text_box("who", "\u{2066}${r.entry.who}\u{2069}", .Fixed { pt: 120.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) }))
+            v.text_box("text", "\u{2068}${r.entry.text.replace("\n", " ")}\u{2069}", .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+        }
+        { move a => Msg.Log(.Rows(move a)) })
+}
+
+/// All of one entry.
+fn entry_dialog(mut v: ui.View<Msg>, s: State, e: system.LogEntry) {
+    small(mut v, s, "level", "${s.t(level_name(e.level))}${if e.unit != "" { " · \u{2066}${e.unit}\u{2069}" } else { "" }}${if e.pid != "" { " · \u{2066}${e.pid}\u{2069}" } else { "" }}")
+    v.scroll("text", ui.Box { h: .Fixed { pt: std.num.clamp<f32>(s.h - 300.0, 80.0, 240.0) } }) { mut v => v.text("all", e.text, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) })) }
+    ends(mut v, s, "common.close", "logs.copy", .Primary, .Log(.CopyOne))
+}

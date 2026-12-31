@@ -1,0 +1,102 @@
+/// The journal: what programs and services wrote. Only reading; see `session/read-journal` for the system's part.
+namespace system
+
+/// What to look for. Empty fields do not matter; `level` 7 means everything.
+/// `period` is "boot", "last_boot", "hour", "day", "week" or "all".
+@derive(Eq, Show)
+pub struct LogQuery { pub system: bool = false, pub unit: str = "", pub level: u64 = 7, pub period: str = "boot", pub text: str = "", pub lines: u64 = 500, pub follow: bool = false }
+
+/// Makes a regular expression that means just this text.
+fn plainly(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c < 32 { continue }
+        for m in "\\^$$.|?*+()[]{}".chars() { if m == c { out.push("\\") } }
+        out.push_char(c)
+    }
+    out
+}
+
+/// The options for `journalctl` and for `read-journal`, which takes no others.
+pub fn LogQuery.options(q: LogQuery) -> Vec<str> {
+    let out: Vec<str> = ["--lines=${q.lines}"]
+    if q.unit != "" { out.push(if q.system { "--unit=${q.unit}" } else { "--user-unit=${q.unit}" }) }
+    if q.level < 7 { out.push("--priority=${q.level}") }
+    match q.period { "boot" => out.push("--boot=0"), "last_boot" => out.push("--boot=-1"), "hour" => out.push("--since=-1h"), "day" => out.push("--since=today"), "week" => out.push("--since=-7d"), _ => {} }
+    if q.text.trim() != "" { out.push("--grep=${plainly(q.text.trim())}") }
+    if q.follow { out.push("--follow") }
+    out
+}
+
+/// The whole command. `helper` is where `read-journal` is.
+pub fn LogQuery.command(q: LogQuery, helper: str) -> Vec<str> {
+    let out: Vec<str> = [helper.clone(), if q.system { "system" } else { "own" }]
+    for o in q.options() { out.push(o.clone()) }
+    out
+}
+
+@derive(Eq, Show)
+pub struct LogEntry { pub at_us: i64, pub level: u64 = 6, pub who: str = "", pub unit: str = "", pub pid: str = "", pub text: str = "" }
+
+/// Reads one line of `journalctl -o json`. `.None` if it is none.
+pub fn read_entry(line: str) -> Option<LogEntry> { try { .Some(entry_of(line)?) } catch { _ => .None } }
+
+fn entry_of(line: str) -> LogEntry fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(line))
+    let at = c.field("__REALTIME_TIMESTAMP")?.as_str()?
+    let e = LogEntry { at_us: std.num.parse_i64(at) catch { _ => 0i64 } }
+    loop {
+        let Some(f) = c.next_field()? else { break }
+        let key = f.key_str()?
+        // Bytes that are no text come as a list of numbers, and a field that was given twice as a list of texts.
+        let value = match f.value.kind()? {
+            .Str => f.value.as_str()?
+            .Array => {
+                let raw: Vec<u8> = []
+                let list = f.value
+                loop { let Some(x) = list.next_elem()? else { break }; if x.kind()? is .Number { raw.push((x.as_u64()? & 255).to_u8()) } else if x.kind()? is .Str { for b in std.bytes.of_str(x.as_str()?) { raw.push(b) }; raw.push(10) } }
+                std.text.from_utf8_lossy(raw)
+            }
+            _ => continue
+        }
+        match key {
+            "MESSAGE" => e.text = readable_text(value)
+            "PRIORITY" => e.level = std.num.min<u64>(std.num.parse_u64(value) catch { _ => 6u64 }, 7)
+            "SYSLOG_IDENTIFIER" => e.who = value
+            "_COMM" => if e.who == "" { e.who = value }
+            "_PID" => e.pid = value
+            "UNIT" | "USER_UNIT" => e.unit = value
+            "_SYSTEMD_USER_UNIT" => if e.unit == "" || e.unit.starts_with("user@") { e.unit = value }
+            "_SYSTEMD_UNIT" => if e.unit == "" { e.unit = value }
+            _ => {}
+        }
+    }
+    e
+}
+
+/// Without colours and other orders for terminals, which programs also write to the journal.
+fn readable_text(x: str) -> str {
+    let out = ""
+    let skip: u64 = 0
+    for c in x.chars() {
+        if skip == 1 { skip = if c == '[' { 2 } else { 0 }; continue }
+        if skip == 2 { if c >= '@' && c <= '~' { skip = 0 }; continue }
+        if c == 27 { skip = 1 } else if c == '\n' || c == '\t' || (c >= 32 && c != 127) { out.push_char(c) }
+    }
+    out.trim_end().clone()
+}
+
+test "what is asked of the journal" {
+    let q = LogQuery { system: true, unit: "ssh.service", level: 4, text: "a.b (c)", follow: true }
+    let c = q.command("/h")
+    assert c.len() == 8 && c[1] == "system" && c[2] == "--lines=500" && c[3] == "--unit=ssh.service" && c[4] == "--priority=4" && c[5] == "--boot=0" && c[6] == "--grep=a\\.b \\(c\\)" && c[7] == "--follow"
+    assert LogQuery { period: "all" }.options().len() == 1
+}
+
+test "entries of the journal" {
+    let e = read_entry("{\"__REALTIME_TIMESTAMP\":\"1798647740010155\",\"PRIORITY\":\"3\",\"_COMM\":\"sshd\",\"SYSLOG_IDENTIFIER\":\"sshd-session\",\"_PID\":\"42\",\"_SYSTEMD_UNIT\":\"ssh.service\",\"MESSAGE\":\"Zeile \\u00e4\\nzwei\"}") ?? LogEntry { at_us: 0 }
+    assert e.at_us == 1798647740010155 && e.level == 3 && e.who == "sshd-session" && e.unit == "ssh.service" && e.pid == "42" && e.text == "Zeile ä\nzwei"
+    let raw = read_entry("{\"__REALTIME_TIMESTAMP\":\"1\",\"MESSAGE\":[27,91,51,49,109,114,111,116,27,91,48,109],\"_COMM\":\"x\"}") ?? LogEntry { at_us: 0 }
+    assert raw.text == "rot" && raw.who == "x" && raw.level == 6
+    assert read_entry("-- No entries --") is .None && read_entry("") is .None && read_entry("{\"MESSAGE\":\"x\"}") is .None
+}

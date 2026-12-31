@@ -1,0 +1,600 @@
+/// A terminal in a window: its place in the history, the selection, and how it is drawn.
+namespace term
+
+/// What happened in the terminal's box. `Term.act` takes it.
+pub enum Act {
+    Down { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods }
+    Move { x: f32, y: f32, mods: ui.Mods }
+    Up { x: f32, y: f32, button: ui.Button, mods: ui.Mods }
+    Wheel { x: f32, y: f32, dy: f32, precise: bool, mods: ui.Mods }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str, mods: ui.Mods }
+    Composing(str)
+    Focus(bool)
+}
+
+/// A place in the text: the number of a line, and a column.
+@derive(Copy, Eq)
+pub struct Spot { pub line: u64, pub col: u64 }
+
+@derive(Copy, Eq)
+enum Grip { None, Cells, Words, Lines, Bar, Program(u64) }
+
+pub struct Term {
+    pub pty: Pty
+    pub screen: Screen
+    pub size: f32 = 13.0
+    /// The window, for measuring text and the clipboard. 0 measures roughly, for tests.
+    pub host: u64 = 0
+    priv w: f32 = 0.0
+    priv h: f32 = 0.0
+    priv cell_w: f32 = 8.0
+    priv cell_h: f32 = 17.0
+    priv measured: str = ""
+    /// How many lines the view is scrolled back.
+    pub back: u64 = 0
+    priv wheel: f32 = 0.0
+    priv from: Option<Spot> = .None
+    priv to: Spot = Spot { line: 0, col: 0 }
+    priv grip: Grip = .None
+    priv start_a: Spot = Spot { line: 0, col: 0 }
+    priv start_b: Spot = Spot { line: 0, col: 0 }
+    priv place_row: u64 = 0
+    priv place_col: u64 = 0
+    priv compose: str = ""
+    /// The middle button asks for the clipboard's text.
+    pub wants_paste: bool = false
+}
+
+const PAD: f32 = 6.0
+const BAR: f32 = 8.0
+const FACE: u8 = ui.FACE_MONO
+
+pub fn Term.new(move pty: Pty, cols: u64, rows: u64) -> Term { Term { pty: move pty, screen: Screen.new(cols, rows) } }
+
+/// Fits the terminal into a box. Programs hear about a new size.
+pub fn Term.arrange(mut t: Term, w: f32, h: f32) needs { Tty, ui.WindowHost } {
+    let key = "${t.host} ${t.size}"
+    if key != t.measured {
+        t.measured = key
+        let got: Vec<f32> = []
+        t.cell_w = if ui.host_field_offsets(t.host, std.bytes.of_str("MMMMMMMMMM"), t.size, ui.Font.sized(t.size, FACE).measure_key().to_u64(), [0, 10], mut got) == 2 { got[1] / 10.0 } else { t.size * 0.6 }
+        t.cell_w = std.num.max<f32>(t.cell_w, 2.0)
+        t.cell_h = std.f32.floor(t.size * 1.32 + 0.5)
+        t.w = 0.0
+    }
+    if w == t.w && h == t.h { return }
+    t.w = w; t.h = h
+    let cols = std.num.clamp<u64>(std.num.max<f32>((w - 2.0 * PAD - BAR) / t.cell_w, 2.0).to_u64(), 2, 1000)
+    let rows = std.num.clamp<u64>(std.num.max<f32>((h - 2.0 * PAD) / t.cell_h, 1.0).to_u64(), 1, 500)
+    if cols != t.screen.cols || rows != t.screen.rows {
+        // Lines get other numbers.
+        t.from = .None
+        t.back = 0
+        t.screen.resize(cols, rows)
+        t.pty.resize(cols, rows, w, h)
+    }
+}
+
+/// Takes what the program printed. Returns false once there will be no more.
+pub fn Term.read(mut t: Term) -> bool needs { Tty } {
+    // A few portions at most, so that a program that prints without end leaves time for keys.
+    for _ in 0..4 {
+        let Some(data) = t.pty.read() else { return false }
+        if data.len() == 0 { break }
+        let before = t.screen.first()
+        t.screen.feed(data)
+        // Somebody who reads old lines keeps them in view.
+        if t.back > 0 { t.back = std.num.min<u64>(t.back + (t.screen.first() - std.num.min<u64>(before, t.screen.first())), t.screen.history.len()) }
+        if t.screen.answers.len() > 0 { let a = std.mem.replace(mut t.screen.answers, []); t.pty.send(a) }
+    }
+    if t.from is .Some(f) && f.line < t.screen.gone { t.from = .None }
+    t.back = std.num.min<u64>(t.back, t.screen.history.len())
+    true
+}
+
+pub fn Term.type_text(mut t: Term, text: str) needs { Tty } {
+    if text == "" { return }
+    t.back = 0
+    t.from = .None
+    t.pty.send(std.bytes.of_str(text))
+}
+
+pub fn Term.paste(mut t: Term, text: str) needs { Tty } { let b = paste_bytes(t.screen, text); t.type_text(b) }
+
+/// Whether pasting this could run commands at once.
+pub fn Term.risky(t: Term, text: str) -> bool { !t.screen.bracketed && text.trim_end().contains("\n") }
+
+// ---- The selection
+
+fn before(a: Spot, b: Spot) -> bool { a.line < b.line || (a.line == b.line && a.col < b.col) }
+
+fn Term.selection(t: Term) -> Option<(Spot, Spot)> {
+    let a = t.from?
+    if a == t.to { return .None }
+    .Some(if before(a, t.to) { (a, t.to) } else { (t.to, a) })
+}
+
+pub fn Term.has_selection(t: Term) -> bool { t.selection() is .Some(_) }
+
+/// The selected text. Lines that were only cut by the width are one.
+pub fn Term.selected(t: Term) -> str {
+    let Some((a, b)) = t.selection() else { return "" }
+    let out = ""
+    for n in a.line..b.line + 1 {
+        let Some(l) = t.screen.line(n) else { continue }
+        let end = if n == b.line { b.col } else { t.screen.cols }
+        out.push(l.text(if n == a.line { a.col } else { 0 }, end, !l.wrapped || n == b.line))
+        if n < b.line && !l.wrapped { out.push("\n") }
+    }
+    out
+}
+
+/// Selects everything down to the last line with text in it.
+pub fn Term.select_all(mut t: Term) {
+    let end = t.screen.first() + t.screen.rows - 1
+    while end > t.screen.gone && t.screen.line(end) is .Some(l) && l.text(0, t.screen.cols, true) == "" { end -= 1 }
+    t.from = .Some(Spot { line: t.screen.gone, col: 0 })
+    t.to = Spot { line: end, col: t.screen.cols }
+}
+pub fn Term.select_none(mut t: Term) { t.from = .None }
+
+/// Letters that belong together for a double click: words, paths and addresses.
+fn wordy(ch: u32) -> bool {
+    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || (ch >= 0xa1 && !(ch >= 0x2000 && ch < 0x2c00) && ch != 0x3000 && ch != 0x3001 && ch != 0x3002)
+        || ch == '_' || ch == '-' || ch == '.' || ch == '/' || ch == '~' || ch == ':' || ch == '?' || ch == '&' || ch == '=' || ch == '%' || ch == '+' || ch == '#' || ch == '@' || ch == ','
+}
+
+fn is_word(c: Cell) -> bool { c.attr & TAIL != 0 || wordy(c.ch) }
+
+fn Term.word_at(t: Term, p: Spot) -> (Spot, Spot) {
+    let Some(l) = t.screen.line(p.line) else { return (p, p) }
+    let n = l.cells.len()
+    if p.col >= n { return (p, p) }
+    if !is_word(l.cells[p.col]) { return (p, Spot { line: p.line, col: p.col + 1 }) }
+    let a = p.col
+    let b = p.col
+    while a > 0 && is_word(l.cells[a - 1]) { a -= 1 }
+    while b < n && is_word(l.cells[b]) { b += 1 }
+    (Spot { line: p.line, col: a }, Spot { line: p.line, col: b })
+}
+
+fn Term.line_at(t: Term, p: Spot) -> (Spot, Spot) {
+    let a = p.line
+    let b = p.line
+    while a > t.screen.gone && t.screen.line(a - 1) is .Some(l) && l.wrapped { a -= 1 }
+    while t.screen.line(b) is .Some(l) && l.wrapped { b += 1 }
+    (Spot { line: a, col: 0 }, Spot { line: b, col: t.screen.cols })
+}
+
+fn Term.top(t: Term) -> u64 { t.screen.first() - std.num.min<u64>(t.back, t.screen.history.len()) }
+
+/// The row and column under the pointer.
+fn Term.cell_at(t: Term, x: f32, y: f32) -> (u64, u64) {
+    let r = std.num.clamp<f32>((y - PAD) / t.cell_h, 0.0, t.screen.rows.to_f32() - 1.0).to_u64()
+    let c = std.num.clamp<f32>((x - PAD) / t.cell_w, 0.0, t.screen.cols.to_f32() - 1.0).to_u64()
+    (r, c)
+}
+
+/// The nearest gap between two characters.
+fn Term.gap_at(t: Term, x: f32, y: f32) -> Spot {
+    let (r, _) = t.cell_at(x, y)
+    let col = std.num.clamp<f32>((x - PAD) / t.cell_w + 0.5, 0.0, t.screen.cols.to_f32()).to_u64()
+    Spot { line: t.top() + r, col }
+}
+
+fn Term.stretch(mut t: Term, x: f32, y: f32) {
+    let (r, c) = t.cell_at(x, y)
+    let here = Spot { line: t.top() + r, col: c }
+    let (a, b) = match t.grip { .Words => t.word_at(here), .Lines => t.line_at(here), _ => { t.to = t.gap_at(x, y); return } }
+    let first = t.start_a
+    let last = t.start_b
+    if before(a, first) { t.from = .Some(last); t.to = a } else { t.from = .Some(first); t.to = if before(b, last) { last } else { b } }
+}
+
+/// Scrolls back (up) or forward by lines.
+pub fn Term.scroll(mut t: Term, by: i64) { t.back = std.num.clamp<i64>(t.back.to_i64() + by, 0, t.screen.history.len().to_i64()).to_u64() }
+
+/// Selects the next match above (or below) the present one, ignoring case. False if there is none.
+pub fn Term.find(mut t: Term, what: str, up: bool) -> bool {
+    let want = what.lower()
+    if want == "" { return false }
+    let first = t.screen.gone
+    let n = t.screen.first() + t.screen.rows - first
+    let now = t.selection()
+    let at = if now is .Some((a, _)) { a.line } else { first + n - 1 }
+    for step in 0..n + 1 {
+        let line = first + (if up { at - first + 2 * n - step } else { at - first + step }) % n
+        let Some(l) = t.screen.line(line) else { continue }
+        // Columns and bytes differ, so matches are looked for column by column.
+        let hits: Vec<(u64, u64)> = []
+        let text = l.text(0, t.screen.cols, true).lower()
+        if !text.contains(want) { continue }
+        for c in 0..l.cells.len() {
+            if l.cells[c].attr & TAIL != 0 { continue }
+            let end = c + 1
+            while end <= l.cells.len() {
+                let part = l.text(c, end, false).lower()
+                if part == want { hits.push((c, end)); break }
+                if !want.starts_with(part) { break }
+                end += 1
+            }
+        }
+        let best: Option<(u64, u64)> = .None
+        for (a, b) in hits {
+            // On the line of the present match only those beyond it count, until everything else was seen.
+            if now is .Some((p, _)) && line == p.line && step == 0 && (if up { a >= p.col } else { a <= p.col }) { continue }
+            best = .Some((a, b))
+            if !up { break }
+        }
+        if best is .Some((a, b)) {
+            t.from = .Some(Spot { line, col: a })
+            t.to = Spot { line, col: b + (if b < l.cells.len() && l.cells[b].attr & TAIL != 0 { 1u64 } else { 0u64 }) }
+            let bottom = t.screen.first() + t.screen.rows
+            if line < t.top() || line >= t.top() + t.screen.rows { t.back = 0; t.scroll(bottom.to_i64() - line.to_i64() - t.screen.rows.to_i64() / 2) }
+            return true
+        }
+    }
+    false
+}
+
+// ---- Keys and the mouse
+
+fn Term.bar_to(mut t: Term, y: f32) {
+    let n = t.screen.history.len()
+    t.back = n - std.num.min<u64>((std.num.clamp<f32>(y / std.num.max<f32>(t.h, 1.0), 0.0, 1.0) * (n + t.screen.rows).to_f32()).to_u64(), n)
+}
+
+fn number_of(b: ui.Button) -> u64 { match b { .Left => 0, .Middle => 1, .Right => 2 } }
+
+pub fn Term.act(mut t: Term, move what: Act) needs { Tty, ui.WindowHost } {
+    match what {
+        .Down { x, y, button, clicks, mods } => {
+            if button is .Left && x > t.w - BAR - 2.0 && t.screen.history.len() > 0 { t.grip = .Bar; t.bar_to(y); return }
+            // Shift keeps the mouse from the program.
+            if t.screen.mouse != .Off && !mods.shift {
+                let (r, c) = t.cell_at(x, y)
+                t.grip = .Program(number_of(button)); t.place_row = r; t.place_col = c
+                t.pty.send(mouse_bytes(t.screen, number_of(button), true, false, r, c, mods))
+                return
+            }
+            if button is .Middle { t.wants_paste = true; return }
+            if !(button is .Left) { return }
+            let (r, c) = t.cell_at(x, y)
+            let here = Spot { line: t.top() + r, col: c }
+            if mods.shift && t.from is .Some(_) { t.grip = .Cells; t.to = t.gap_at(x, y); return }
+            let (a, b) = if clicks % 3 == 2 { t.grip = .Words; t.word_at(here) } else if clicks % 3 == 0 && clicks > 0 { t.grip = .Lines; t.line_at(here) }
+                else { t.grip = .Cells; let g = t.gap_at(x, y); (g, g) }
+            t.start_a = a; t.start_b = b
+            t.from = .Some(a); t.to = b
+        }
+        .Move { x, y, mods } => match t.grip {
+            .Bar => t.bar_to(y)
+            .Cells | .Words | .Lines => { if y < 0.0 { t.scroll(1) } else if y > t.h { t.scroll(-1) }; t.stretch(x, y) }
+            .None | .Program(_) => {
+                let button: u64 = if t.grip is .Program(b) { b } else { 3 }
+                let wanted = t.screen.mouse == .All || (t.screen.mouse == .Drag && button != 3)
+                let (r, c) = t.cell_at(x, y)
+                if wanted && (r != t.place_row || c != t.place_col) && !mods.shift { t.place_row = r; t.place_col = c; t.pty.send(mouse_bytes(t.screen, button, true, true, r, c, mods)) }
+            }
+        }
+        .Up { x, y, button, mods } => {
+            if t.grip is .Program(_) && t.screen.mouse != .Off { let (r, c) = t.cell_at(x, y); t.pty.send(mouse_bytes(t.screen, number_of(button), false, false, r, c, mods)) }
+            if t.selection() is .None { t.from = .None }
+            t.grip = .None
+        }
+        .Wheel { x, y, dy, precise, mods } => {
+            t.wheel += if precise { dy / t.cell_h } else { dy * 3.0 }
+            let lines = t.wheel.to_i64()
+            if lines == 0 { return }
+            t.wheel -= lines.to_f32()
+            let up = lines < 0
+            let n = std.num.min<u64>((if up { 0 - lines } else { lines }).to_u64(), 100)
+            if t.screen.mouse != .Off && !mods.shift {
+                let (r, c) = t.cell_at(x, y)
+                for _ in 0..std.num.max<u64>(n / 3, 1) { t.pty.send(mouse_bytes(t.screen, if up { 64 } else { 65 }, true, false, r, c, mods)) }
+            } else if t.screen.alternate() {
+                if t.screen.alternate_scroll { let k = key_bytes(t.screen, if up { .Up } else { .Down }, ui.Mods {}); for _ in 0..n { t.pty.send(std.bytes.of_str(k)) } }
+            } else { t.scroll(0 - lines) }
+        }
+        .Key { key, mods } => {
+            if mods.shift && !mods.cmd && !mods.opt && !t.screen.alternate() {
+                let page = t.screen.rows.to_i64() - 1
+                match key { .PageUp => { t.scroll(page); return }, .PageDown => { t.scroll(0 - page); return }, .Home => { t.scroll(1000000000); return }, .End => { t.back = 0; return }, _ => {} }
+            }
+            let b = key_bytes(t.screen, key, mods)
+            t.type_text(b)
+        }
+        .Text { text, mods } => { t.compose = ""; t.type_text(if mods.opt { "\u{1b}$text" } else { text }) }
+        .Composing(text) => t.compose = text
+        .Focus(on) => if t.screen.focus_reports { t.pty.send(std.bytes.of_str(if on { "\u{1b}[I" } else { "\u{1b}[O" })) }
+    }
+}
+
+// ---- Drawing
+
+/// The first sixteen colours, readable on a dark and on a light ground.
+const DARK: [u32; 16] = [0x2b2f36, 0xf0716b, 0x7ec672, 0xe3b04f, 0x6fa8f5, 0xcf8dea, 0x55c2c8, 0xd3d7dd, 0x7b8490, 0xff928c, 0x9fdf93, 0xf5cb77, 0x94c1ff, 0xe2acf7, 0x7fdde2, 0xffffff]
+const LIGHT: [u32; 16] = [0x23272e, 0xb3261e, 0x2f7015, 0x7d5700, 0x1f55c4, 0x8630ad, 0x00696f, 0x6b7480, 0x59626e, 0xc9362d, 0x3a7f1e, 0x8a6200, 0x2f68dd, 0x9a41c2, 0x00777e, 0x3b424c]
+
+/// One of the 256 colours: the first sixteen, a cube, and greys.
+pub fn indexed(i: u32, dark: bool) -> u32 {
+    if i < 16 { return if dark { DARK[i.to_u64()] } else { LIGHT[i.to_u64()] } }
+    if i < 232 {
+        let k = i - 16
+        return step(k / 36) << 16 | step(k / 6 % 6) << 8 | step(k % 6)
+    }
+    let g = 8 + (i - 232) * 10
+    g << 16 | g << 8 | g
+}
+
+fn step(n: u32) -> u32 { if n == 0 { 0 } else { 55 + n * 40 } }
+
+fn colour(c: u32, usual: ui.Color, dark: bool) -> ui.Color {
+    if c == 0 { usual } else if c & INDEXED != 0 { ui.Color.from_rgb(indexed(c & 255, dark), 1.0) } else { ui.Color.from_rgb(c & 0xffffff, 1.0) }
+}
+
+/// `fg`, moved towards black or white until it can be read on `bg`.
+fn readable(fg: ui.Color, bg: ui.Color) -> ui.Color {
+    let black = ui.Color.from_rgb(0, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let end = if kit.contrast(black, bg) > kit.contrast(white, bg) { black } else { white }
+    let c = fg
+    for _ in 0..6 { if kit.contrast(c, bg) >= 3.0 { return c }; c = ui.Color.over_srgb(c, end, 0.35) }
+    end
+}
+
+/// The colours of a cell as they are shown.
+fn faces(c: Cell, look: kit.Palette, turned: bool) -> (ui.Color, ui.Color) {
+    let t = look.colors()
+    let fg = colour(if c.attr & BOLD != 0 && c.fg & INDEXED != 0 && c.fg & 255 < 8 { c.fg + 8 } else { c.fg }, t.text, look.dark)
+    let bg = colour(c.bg, t.bg, look.dark)
+    // Programs choose palette colours without knowing how they look here, so the pair must stay readable.
+    // Exact colours, and text made invisible on purpose, stay as they are.
+    if c.fg & DIRECT == 0 && c.fg != c.bg { fg = readable(fg, bg) }
+    if (c.attr & INVERSE != 0) != turned { let x = fg; fg = bg; bg = x }
+    if c.attr & DIM != 0 { fg = ui.Color.over_srgb(bg, fg, 0.6) }
+    if c.attr & HIDDEN != 0 { fg = bg }
+    (fg, bg)
+}
+
+/// Lines and blocks that must touch their neighbours: the four arms of a line character (0 none, 1 light, 2 heavy,
+/// 3 double) as left, up, right, down.
+fn arms(ch: u32) -> Option<(u8, u8, u8, u8)> {
+    .Some(match ch {
+        0x2500 => (1, 0, 1, 0), 0x2501 => (2, 0, 2, 0), 0x2502 => (0, 1, 0, 1), 0x2503 => (0, 2, 0, 2)
+        0x250c | 0x256d => (0, 0, 1, 1), 0x250f => (0, 0, 2, 2), 0x2510 | 0x256e => (1, 0, 0, 1), 0x2513 => (2, 0, 0, 2)
+        0x2514 | 0x2570 => (0, 1, 1, 0), 0x2517 => (0, 2, 2, 0), 0x2518 | 0x256f => (1, 1, 0, 0), 0x251b => (2, 2, 0, 0)
+        0x251c => (0, 1, 1, 1), 0x2523 => (0, 2, 2, 2), 0x2524 => (1, 1, 0, 1), 0x252b => (2, 2, 0, 2)
+        0x252c => (1, 0, 1, 1), 0x2533 => (2, 0, 2, 2), 0x2534 => (1, 1, 1, 0), 0x253b => (2, 2, 2, 0), 0x253c => (1, 1, 1, 1), 0x254b => (2, 2, 2, 2)
+        0x2550 => (3, 0, 3, 0), 0x2551 => (0, 3, 0, 3), 0x2554 => (0, 0, 3, 3), 0x2557 => (3, 0, 0, 3), 0x255a => (0, 3, 3, 0), 0x255d => (3, 3, 0, 0)
+        0x2560 => (0, 3, 3, 3), 0x2563 => (3, 3, 0, 3), 0x2566 => (3, 0, 3, 3), 0x2569 => (3, 3, 3, 0), 0x256c => (3, 3, 3, 3)
+        _ => return .None
+    })
+}
+
+/// Letters written from right to left.
+fn leftward(ch: u32) -> bool { (ch >= 0x590 && ch < 0x900) || (ch >= 0xfb1d && ch < 0xfe00) || (ch >= 0xfe70 && ch < 0xff00) }
+
+fn drawn(ch: u32) -> bool { arms(ch) is .Some(_) || (ch >= 0x2580 && ch <= 0x2593) }
+
+fn fill<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color) { if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color }) } }
+
+/// Draws a line or block character into its cell.
+fn sketch<Msg>(mut v: ui.View<Msg>, ch: u32, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    if arms(ch) is .Some((l, u, r, d)) {
+        let cx = std.f32.floor(x + w / 2.0)
+        let cy = std.f32.floor(y + h / 2.0)
+        for (arm, side) in [(l, 0u8), (u, 1u8), (r, 2u8), (d, 3u8)] {
+            if arm == 0 { continue }
+            let thick: f32 = if arm == 2 { 2.0 } else { 1.0 }
+            for off in (if arm == 3 { [-1.0f32, 1.0f32].to_vec() } else { [0.0f32].to_vec() }) {
+                match side {
+                    0 => fill(mut v, x, cy + off, cx - x + 1.0, thick, ink)
+                    1 => fill(mut v, cx + off, y, thick, cy - y + 1.0, ink)
+                    2 => fill(mut v, cx, cy + off, x + w - cx, thick, ink)
+                    _ => fill(mut v, cx + off, cy, thick, y + h - cy, ink)
+                }
+            }
+        }
+        return
+    }
+    if ch == 0x2580 { fill(mut v, x, y, w, h / 2.0, ink) }
+    else if ch <= 0x2588 { let part = h * (ch - 0x2580).to_f32() / 8.0; fill(mut v, x, y + h - part, w, part, ink) }
+    else if ch <= 0x258f { fill(mut v, x, y, w * (0x2590 - ch).to_f32() / 8.0, h, ink) }
+    else if ch == 0x2590 { fill(mut v, x + w / 2.0, y, w / 2.0, h, ink) }
+    else { fill(mut v, x, y, w, h, ui.Color { a: ink.a * (ch - 0x2590).to_f32() / 4.0, ..ink }) }
+}
+
+/// The text in view for screen readers, and where the cursor stands in it.
+fn Term.spoken(t: Term) -> (str, u64) {
+    let out = ""
+    let at: u64 = 0
+    let top = t.top()
+    let used = t.screen.rows
+    while used > 1 && used > t.screen.row + 1 && t.screen.line(top + used - 1) is .Some(l) && l.text(0, t.screen.cols, true) == "" { used -= 1 }
+    for r in 0..used {
+        let Some(l) = t.screen.line(top + r) else { continue }
+        let here = top + r == t.screen.first() + t.screen.row
+        if here { at = out.len() + l.text(0, t.screen.col, false).len() }
+        let text = l.text(0, t.screen.cols, true)
+        // The cursor stands behind the blanks after a prompt.
+        if here { let lead = l.text(0, t.screen.col, false); if lead.len() > text.len() { text = lead } }
+        out.push(text)
+        if r + 1 < used && !l.wrapped { out.push("\n") }
+    }
+    at = std.num.min<u64>(at, out.len())
+    (out, at)
+}
+
+pub fn Term.draw<Msg>(t: Term, mut v: ui.View<Msg>, key: str, label: str, look: kit.Palette, focused: bool, send: |move Act| -> Msg) {
+    let c = look.colors()
+    let ground = v.style(ui.Style { bg: .Some(if t.screen.reverse { c.text } else { c.bg }), clip_children: true, direction: .LeftToRight })
+    let font = ui.Font.sized(t.size, FACE)
+    let top = t.top()
+    let turned = t.screen.reverse
+    let plain = if turned { c.text } else { c.bg }
+    let caret = ui.Rect.new(PAD + t.screen.col.to_f32() * t.cell_w, PAD + (t.screen.row + t.back).to_f32() * t.cell_h, 2.0, t.cell_h)
+    let chosen = t.selection()
+    let mark = ui.Color { a: 0.4, ..look.accent }
+    // Text sits in the middle of its row, as the rows are lower than those of the editor.
+    let lift = (t.cell_h - t.size * 1.5) / 2.0
+    v.stack(key, ui.Box { style: ground, w: .Fixed { pt: t.w }, h: .Fixed { pt: t.h } }) { mut v =>
+        for r in 0..t.screen.rows {
+            let Some(l) = t.screen.line(top + r) else { continue }
+            let y = PAD + r.to_f32() * t.cell_h
+            let n = l.cells.len()
+            let i: u64 = 0
+            while i < n {
+                let (_, bg) = faces(l.cells[i], look, turned)
+                let k = i + 1
+                while k < n && l.cells[k].bg == l.cells[i].bg && l.cells[k].fg == l.cells[i].fg && l.cells[k].attr & INVERSE == l.cells[i].attr & INVERSE { k += 1 }
+                if bg != plain { fill(mut v, PAD + i.to_f32() * t.cell_w, y, (k - i).to_f32() * t.cell_w, t.cell_h, bg) }
+                i = k
+            }
+            if chosen is .Some((a, b)) && top + r >= a.line && top + r <= b.line {
+                let lo = if top + r == a.line { a.col } else { 0 }
+                let hi = if top + r == b.line { b.col } else { t.screen.cols }
+                if hi > lo { fill(mut v, PAD + lo.to_f32() * t.cell_w, y, (hi - lo).to_f32() * t.cell_w, t.cell_h, mark) }
+            }
+            i = 0
+            while i < n {
+                let cell = l.cells[i]
+                if cell.attr & TAIL != 0 { i += 1; continue }
+                if cell.ch == 32 && cell.attr & (UNDERLINE | STRIKE) == 0 { i += 1; continue }
+                let x = PAD + i.to_f32() * t.cell_w
+                let (fg, _) = faces(cell, look, turned)
+                let k = i + 1
+                // Plain letters of one style go together; everything else stands alone in its own cell.
+                if cell.ch < 0x7f { while k < n && l.cells[k].ch < 0x7f && l.cells[k].fg == cell.fg && l.cells[k].bg == cell.bg && l.cells[k].attr == cell.attr { k += 1 } }
+                let marks = false
+                for (m, _) in l.marks { if m >= i && m < k { marks = true; k = if m > i { m } else { i + 1 }; if m > i { marks = false } } }
+                let wide = cell.attr & WIDE != 0
+                let w = (if wide { 2 } else { k - i }).to_f32() * t.cell_w
+                if leftward(cell.ch) {
+                    // Arabic and Hebrew words are drawn whole, as single letters would not join, from the right end of their cells.
+                    // Programs count on every line starting at the left, so nothing else moves.
+                    let end = i + 1
+                    k = i + 1
+                    while k < n && l.cells[k].fg == cell.fg && l.cells[k].bg == cell.bg && l.cells[k].attr == cell.attr && (leftward(l.cells[k].ch) || l.cells[k].ch == 32) { k += 1; if l.cells[k - 1].ch != 32 { end = k } }
+                    k = end
+                    let _ = v.paint_text(l.text(i, k, false), ui.PaintText { at: ui.Rect.new(x + (k - i).to_f32() * t.cell_w - t.w, y + lift, (k - i).to_f32() * t.cell_w, t.size * 1.5), color: fg, font, pin_x: .End })
+                    w = (k - i).to_f32() * t.cell_w
+                } else if drawn(cell.ch) { sketch(mut v, cell.ch, x, y, t.cell_w, t.cell_h, fg) } else {
+                    let text = l.text(i, k, !marks && cell.attr & (UNDERLINE | STRIKE) == 0)
+                    let at = ui.PaintText { at: ui.Rect.new(x, y + lift, w + t.cell_w, t.size * 1.5), color: fg, font }
+                    // The toolkit has one fixed-width face. A second stroke beside the first makes it bold.
+                    if cell.attr & BOLD != 0 { let _ = v.paint_text(text.clone(), ui.PaintText { at: ui.Rect.new(x + 0.5, y + lift, w + t.cell_w, t.size * 1.5), ..at }) }
+                    let _ = v.paint_text(text, at)
+                }
+                if cell.attr & (UNDERLINE | ITALIC) != 0 { fill(mut v, x, y + t.cell_h - 2.0, w, 1.0, fg) }
+                if cell.attr & STRIKE != 0 { fill(mut v, x, y + t.cell_h / 2.0, w, 1.0, fg) }
+                i = k
+            }
+        }
+        let row = t.screen.row + t.back
+        if t.screen.cursor && row < t.screen.rows {
+            let cell = t.screen.grid[t.screen.row].cells[t.screen.col]
+            let w = if cell.attr & WIDE != 0 { t.cell_w * 2.0 } else { t.cell_w }
+            let ink = look.accent
+            if !focused {
+                for (x, y, ww, hh) in [(0.0f32, 0.0f32, w, 1.0f32), (0.0f32, t.cell_h - 1.0, w, 1.0f32), (0.0f32, 0.0f32, 1.0f32, t.cell_h), (w - 1.0, 0.0f32, 1.0f32, t.cell_h)] { fill(mut v, caret.x + x, caret.y + y, ww, hh, ink) }
+            } else { match t.screen.shape {
+                .Bar => fill(mut v, caret.x, caret.y, 2.0, t.cell_h, ink)
+                .Underline => fill(mut v, caret.x, caret.y + t.cell_h - 2.0, w, 2.0, ink)
+                .Block => {
+                    fill(mut v, caret.x, caret.y, w, t.cell_h, ink)
+                    if cell.ch != 32 && cell.attr & TAIL == 0 && !drawn(cell.ch) { let _ = v.paint_text(t.screen.grid[t.screen.row].text(t.screen.col, t.screen.col + 1, false), ui.PaintText { at: ui.Rect.new(caret.x, caret.y + lift, w + t.cell_w, t.size * 1.5), color: look.on_accent(), font }) }
+                }
+            } }
+        }
+        if t.compose != "" {
+            // Words an input method is working on stand over the text, underlined.
+            let w = std.text.grapheme_width(t.compose).to_f32() * t.cell_w
+            let cols: u64 = 0
+            for ch in t.compose.chars() { cols += std.text.char_width(ch) }
+            w = std.num.max<f32>(cols.to_f32() * t.cell_w, w)
+            fill(mut v, caret.x, caret.y, w, t.cell_h, c.surface)
+            let _ = v.paint_text(t.compose, ui.PaintText { at: ui.Rect.new(caret.x, caret.y + lift, w + 20.0, t.size * 1.5), color: c.text, font })
+            fill(mut v, caret.x, caret.y + t.cell_h - 2.0, w, 2.0, look.accent)
+        }
+        let n = t.screen.history.len()
+        if n > 0 && !t.screen.alternate() {
+            let all = (n + t.screen.rows).to_f32()
+            let bar = std.num.max<f32>(t.h * t.screen.rows.to_f32() / all, 24.0)
+            let y = (t.h - bar) * (n - std.num.min<u64>(t.back, n)).to_f32() / n.to_f32()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(t.w - BAR, y, BAR - 2.0, bar), fill: ui.Color.over_srgb(plain, if turned { c.bg } else { c.text }, 0.35), radius: 3.0 })
+        }
+    }
+    let (text, at) = t.spoken()
+    v.edit_surface(label, text, at, at, caret)
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key).with(.Text).with(.Composing).with(.Focus).with(.Blur)) { move e =>
+        match e.kind {
+            .Down { button, clicks } => .Send(send(.Down { x: e.x, y: e.y, button, clicks, mods: e.mods }))
+            .Move => if t.grip == .None && t.screen.mouse != .All { .Pass } else { .Send(send(.Move { x: e.x, y: e.y, mods: e.mods })) }
+            .Up { button } => .Send(send(.Up { x: e.x, y: e.y, button, mods: e.mods }))
+            .Cancel => .Send(send(.Up { x: e.x, y: e.y, button: .Left, mods: e.mods }))
+            .Wheel { dy, precise, .. } => .Send(send(.Wheel { x: e.x, y: e.y, dy, precise, mods: e.mods }))
+            .Key { key, .. } => if yours(key, e.mods) { .Pass } else { .Send(send(.Key { key, mods: e.mods })) }
+            .Text { text } => .Send(send(.Text { text, mods: e.mods }))
+            .Composing { text, .. } => .Send(send(.Composing(text)))
+            .Focus => .Send(send(.Focus(true)))
+            .Blur => .Send(send(.Focus(false)))
+            _ => .Pass
+        }
+    }
+}
+
+/// Keys that belong to the window and not to the program inside: Ctrl+Shift with a letter, tabs, and the text size.
+pub fn yours(key: ui.KeyIn, m: ui.Mods) -> bool {
+    if m.ctrl { return true }
+    match key {
+        .Char { ch } => (m.cmd && m.shift && ch >= 'a' && ch <= 'z') || (m.cmd && !m.opt && !m.shift && (ch == '+' || ch == '=' || ch == '0' || ch == '-')) || (m.cmd && m.shift && (ch == '=' || ch == '+'))
+        .PageUp | .PageDown | .Tab => m.cmd && !m.opt
+        .F { n } => m.shift && n == 10
+        _ => false
+    }
+}
+
+test "selecting words, lines and across a wrap" {
+    provide { Tty, ui.WindowHost } {
+        let t = Term.new(Pty { child: ipc.Child {}, out: std.bytes.Bytes.new() }, 10, 3)
+        t.screen.feed(std.bytes.of_str("ls /tmp/a b\r\nend"))
+        assert t.selected() == ""
+        let (a, b) = t.word_at(Spot { line: 0, col: 5 })
+        t.from = .Some(a); t.to = b
+        assert t.selected() == "/tmp/a"
+        let (c, d) = t.line_at(Spot { line: 1, col: 0 })
+        t.from = .Some(c); t.to = d
+        assert t.selected() == "ls /tmp/a b"
+        t.select_all()
+        assert t.selected() == "ls /tmp/a b\nend"
+        t.screen.resize(10, 6)
+        t.select_all()
+        assert t.selected() == "ls /tmp/a b\nend"
+    }
+}
+
+test "searching goes round" {
+    let t = Term.new(Pty { child: ipc.Child {}, out: std.bytes.Bytes.new() }, 12, 2)
+    t.screen.feed(std.bytes.of_str("one ONE\r\n日本 one\r\nx\r\ny"))
+    assert t.find("one", true) && t.from == .Some(Spot { line: 1, col: 5 }) && t.back > 0
+    assert t.find("one", true) && t.from == .Some(Spot { line: 0, col: 4 })
+    assert t.find("one", true) && t.from == .Some(Spot { line: 0, col: 0 })
+    assert t.find("one", true) && t.from == .Some(Spot { line: 1, col: 5 })
+    assert t.find("one", false) && t.from == .Some(Spot { line: 0, col: 0 })
+    assert t.find("本", true) && t.selected() == "本" && !t.find("none", true)
+}
+
+test "every pair of palette colours can be read" {
+    for dark in [true, false] {
+        let look = kit.Palette { dark, accent: kit.accent(0x3584e4) }
+        for f in 0..16 { for b in 0..16 {
+            if f == b { continue }
+            let (fg, bg) = faces(Cell { fg: INDEXED | f.to_u32(), bg: INDEXED | b.to_u32() }, look, false)
+            assert kit.contrast(fg, bg) >= 3.0
+        } }
+    }
+}
+
+test "colours of the cube" { assert indexed(16, true) == 0 && indexed(231, true) == 0xffffff && indexed(196, false) == 0xff0000 && indexed(232, true) == 0x080808 }
