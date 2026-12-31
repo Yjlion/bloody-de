@@ -1,7 +1,13 @@
 /// The places people keep files in: their own folders, and drives.
 namespace folder
 
-pub struct Place { pub name: str, pub icon: str, pub path: str }
+pub struct Place {
+    pub name: str
+    pub icon: str
+    pub path: str
+    /// What to eject, if it can be.
+    pub eject: str = ""
+}
 
 fn unescape_mount(s: str) -> str { s.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\") }
 
@@ -18,7 +24,8 @@ fn drives(mounts: str) -> Vec<str> {
     out
 }
 
-pub fn places(tr: i18n.Catalog) -> Vec<Place> needs { std.sys.Env, std.sys.Fs } {
+/// The side bar's places; `servers` adds what GVfs has open, which waits if a server does not answer.
+pub fn places(tr: i18n.Catalog, servers: bool) -> Vec<Place> needs { std.sys.Env, std.sys.Fs } {
     let home = xdg.home()
     let out: Vec<Place> = [Place { name: tr.t("files.home"), icon: "home", path: home.clone() }]
     for (f, path) in xdg.user_dirs() {
@@ -26,8 +33,22 @@ pub fn places(tr: i18n.Catalog) -> Vec<Place> needs { std.sys.Env, std.sys.Fs } 
         if path != home && shell.is_dir(path) { out.push(Place { name: xdg.base(path), icon: icon.clone(), path: path.clone() }) }
     }
     out.push(Place { name: tr.t("files.computer"), icon: "drive", path: "/" })
-    for d in drives(std.sys.Fs.read_text("/proc/self/mounts") catch { _ => "" }) { out.push(Place { name: xdg.base(d), icon: "drive", path: d.clone() }) }
+    let mounts = mounts_text()
+    for d in drives(mounts) { out.push(Place { name: xdg.base(d), icon: "drive", path: d.clone() }) }
+    // Servers and phones that are open, in any program.
+    if servers && gvfs_folder(mounts) is .Some(top) { for e in (std.sys.Fs.list(top) catch { _ => [] }) { out.push(Place { name: gvfs_name(e.name), icon: "globe", path: join(top, e.name) }) } }
     out
+}
+
+/// The folder in which GVfs shows what it has mounted.
+pub fn gvfs_folder(mounts: str) -> Option<str> needs { std.sys.Env } {
+    let run = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run"
+    for line in mounts.split("\n") {
+        let parts: Vec<str> = []
+        for w in line.split(" ") { parts.push(w.clone()) }
+        if parts.len() > 2 && parts[2] == "fuse.gvfsd-fuse" { let at = unescape_mount(parts[1]); if at.starts_with("$run/") || at == "${xdg.home()}/.gvfs" { return .Some(at) } }
+    }
+    .None
 }
 
 test "drives come from the mount table" {

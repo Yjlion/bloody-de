@@ -47,7 +47,8 @@ Arch Linux does not start services by itself. The network and printer pages need
 - The on-screen keyboard opens by itself only in our programs, and not while fcitx5 is running.
 
 **Programs**
-- Files: no drag and drop, no mounting of USB drives, and no copying of files to or from other file managers through the clipboard.
+- Files: no drag and drop, and no copying of files to or from other file managers through the clipboard.
+- Drives and servers need GVfs. SFTP is tested; phones, cameras, Windows shares, WebDAV, FTP and NFS are not. An address of a Windows share must name the shared folder. The file dialogs of other programs wait if a server stops answering; Files does not.
 - Editor: a row that mixes text directions is drawn in one colour. Printing leaves the page layout to CUPS.
 - Image viewer: pictures above 4096 pixels a side are scaled down; no animation, AVIF or HEIC; SVG without filters or radial gradients.
 - File dialogs opened by other programs are not attached to those programs' windows.

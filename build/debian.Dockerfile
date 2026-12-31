@@ -29,3 +29,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends pipewire pipewi
     && rm -rf /var/lib/apt/lists/*
 # The portal service itself, to try our side of it.
 RUN apt-get update && apt-get install -y --no-install-recommends xdg-desktop-portal xdg-desktop-portal-wlr && rm -rf /var/lib/apt/lists/*
+# Network folders, and a server to reach.
+RUN apt-get update && apt-get install -y --no-install-recommends gvfs gvfs-fuse gvfs-backends openssh-server && rm -rf /var/lib/apt/lists/*

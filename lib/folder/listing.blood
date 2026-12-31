@@ -121,6 +121,14 @@ pub fn look_at(path: str, types: xdg.Types) -> Option<Entry> needs { std.sys.Fs 
 
 /// Reads the folder again. What was picked stays picked.
 pub fn Listing.read(mut l: Listing, dir: str, types: xdg.Types) needs { std.sys.Fs } {
+    let names = std.sys.Fs.list(dir) catch { _ => { l.fill(dir, .None); return } }
+    let found: Vec<Entry> = []
+    for n in names { if look_at(join(dir, n.name), types) is .Some(e) { found.push(e) } }
+    l.fill(dir, .Some(move found))
+}
+
+/// Shows what is in `dir`; `.None` if it could not be read. What was picked stays picked.
+pub fn Listing.fill(mut l: Listing, dir: str, move found: Option<Vec<Entry>>) {
     let same = dir == l.dir
     let held: Vec<str> = []
     let at = ""
@@ -131,10 +139,8 @@ pub fn Listing.read(mut l: Listing, dir: str, types: xdg.Types) needs { std.sys.
     l.dir = dir.clone()
     l.items.clear()
     l.failed = false
-    let names = std.sys.Fs.list(dir) catch { _ => { l.failed = true; l.cursor = 0; return } }
-    for n in names {
-        if look_at(join(dir, n.name), types) is .Some(e) { if l.wants(e) { l.items.push(e) } }
-    }
+    let Some(all) = found else { l.failed = true; l.cursor = 0; return }
+    for e in all { if l.wants(e) { l.items.push(e.clone()) } }
     l.arrange()
     l.cursor = 0
     for i in 0..l.items.len() {

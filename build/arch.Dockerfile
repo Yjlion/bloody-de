@@ -21,3 +21,5 @@ RUN pacman -Sy --noconfirm --needed orca speech-dispatcher espeak-ng gsettings-d
 RUN pacman -Sy --noconfirm --needed pipewire pipewire-pulse wireplumber libpulse && pacman -Scc --noconfirm
 # The portal service itself, to try our side of it.
 RUN pacman -Sy --noconfirm --needed xdg-desktop-portal xdg-desktop-portal-wlr && pacman -Scc --noconfirm
+# Network folders, and a server to reach.
+RUN pacman -Sy --noconfirm --needed gvfs openssh && pacman -Scc --noconfirm

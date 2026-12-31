@@ -3,7 +3,7 @@ namespace files
 
 /// What menus, buttons and shortcuts do with the selection or the folder.
 @derive(Copy, Eq)
-enum Do { Open, With, Cut, Copy, Paste, Rename, Trash, Erase, NewFolder, NewFile, All, Terminal, Info, Restore, Empty, Undo, Window }
+enum Do { Open, With, Cut, Copy, Paste, Rename, Trash, Erase, NewFolder, NewFile, All, Terminal, Info, Restore, Empty, Undo, Window, Connect }
 
 enum Msg {
     Settings
@@ -37,6 +37,22 @@ enum Msg {
     Worked
     Progress
     Stop
+    /// News from GVfs.
+    Heard
+    /// The helper that reads a folder has printed something.
+    Fetched
+    Eject(str)
+    Join(str)
+    KeepServer
+    DropServer(u64)
+    // The dialog with a server's question.
+    User(str)
+    Domain(str)
+    Secret(ui.FieldChange)
+    Guest
+    Solve
+    Choice(u64)
+    GiveUp
     Preview
     Quiet
     Quit
@@ -64,6 +80,8 @@ enum Dialog {
     Empty
     With { path: str, kind: str, apps: Vec<xdg.App> }
     Info(Facts)
+    /// The address of a server is being typed.
+    Join
 }
 
 enum Undo { Names(Vec<(str, str)>), Trashed(Vec<xdg.Trashed>) }
@@ -103,6 +121,22 @@ struct State {
     home: str = ""
     /// Only the question about a program is shown.
     only_with: bool = false
+    gv: system.Gvfs
+    /// Reads folders that may be slow.
+    reader: system.Ask
+    incoming: Vec<folder.Entry> = []
+    whole: bool = false
+    loading: bool = false
+    /// The folder shown is not on this computer.
+    on_server: bool = false
+    /// Paths to pick once they are listed.
+    wanted: Vec<str> = []
+    /// Remember the server.
+    keep: bool = true
+    user: str = ""
+    domain: str = ""
+    guest: bool = false
+    secret: kit.Secret
 }
 
 const TRASH: str = "trash:///"
@@ -114,6 +148,7 @@ const MOST_FOUND: u64 = 2000
 
 fn main_id() -> ui.Id { ui.Id.root().child("root").child("all").child("main") }
 fn list_id() -> ui.Id { main_id().child("middle").child("list") }
+fn panel_id() -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel") }
 fn field_id() -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel").child("name") }
 fn button_id(name: str) -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel").child("buttons").child(name) }
 
@@ -122,14 +157,14 @@ fn State.in_trash(s: State) -> bool { s.list.dir == TRASH }
 /// Every trash can there is: at home and on other disks.
 fn cans(places: [folder.Place]) -> Vec<str> needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = [xdg.home_trash()]
-    for p in places { if p.icon == "drive" { let can = folder.join(p.path, ".Trash-${ipc.Sock.uid()}"); if shell.is_dir(can) { out.push(can) } } }
+    for p in places { if p.icon == "drive" && p.path.starts_with("/") && !folder.is_far(p.path) { let can = folder.join(p.path, ".Trash-${ipc.Sock.uid()}"); if shell.is_dir(can) { out.push(can) } } }
     out
 }
 
 fn State.read(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
     if s.find is .Some(what) && what.trim() != "" { return }
     let dir = s.list.dir.clone()
-    if !s.in_trash() { s.list.read(dir, s.types); return }
+    if !s.in_trash() { if s.on_server { s.fetch(dir) } else { s.list.read(dir, s.types) }; return }
     let held: Vec<str> = s.list.picked()
     s.trashed.clear()
     let items: Vec<folder.Entry> = []
@@ -154,16 +189,27 @@ fn State.enter(mut s: State, dir: str) needs { ipc.Sock, std.sys.Env, std.sys.Fs
     s.queue.clear()
     s.menu = .None
     s.note = ""
-    if dir == TRASH { s.list.dir = TRASH; s.read(); s.list.pick_none() } else {
-        s.list.read(dir, s.types)
-        if xdg.parent(from) == dir { s.list.pick_name(xdg.base(from)) }
-    }
+    s.reader.stop()
+    s.loading = false
+    s.wanted.clear()
     s.watch.clear()
-    let _ = s.watch.add(if dir == TRASH { "${xdg.home_trash()}/info" } else { dir.clone() })
-    s.places = folder.places(s.ctx.tr)
+    s.on_server = dir != TRASH && folder.is_far(dir)
+    if dir == TRASH { s.list.dir = TRASH; s.read(); s.list.pick_none() } else {
+        if s.on_server { s.fetch(dir) } else { s.list.read(dir, s.types) }
+        if xdg.parent(from) == dir { s.pick(from) }
+    }
+    if !s.on_server { let _ = s.watch.add(if dir == TRASH { "${xdg.home_trash()}/info" } else { dir.clone() }) }
+    s.places = s.all_places()
 }
 
 fn State.go(mut s: State, dir: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    if dir == JOIN { s.perform_connect(mut cmds); return }
+    if dir.starts_with(OPENS) {
+        let id = dir[OPENS.len()..dir.len()].clone()
+        for p in s.places { if p.path == dir { s.note = s.ctx.tr.f("files.connecting", [("name", p.name.clone())]) } }
+        s.gv.mount(id)
+        return
+    }
     if s.list.dir != "" && s.list.dir != dir { s.past.push(s.list.dir.clone()); s.future.clear() }
     s.enter(dir)
     s.to_list(mut cmds)
@@ -251,9 +297,8 @@ fn State.worked(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.
     s.slow = false
     s.read()
     if s.work.made.len() > 0 && !s.in_trash() {
-        s.list.pick_none()
-        for i in 0..s.list.items.len() { if s.work.made.contains(s.list.items[i].path) { s.list.items[i].picked = true; s.list.cursor = i } }
-        s.list.reveal()
+        s.wanted = s.work.made.clone()
+        s.pick_wanted()
     }
     if s.work.moved.len() > 0 { let back: Vec<(str, str)> = []; for (a, b) in s.work.moved { back.push((a.clone(), b.clone())) }; s.undo.push(.Names(move back)) }
     if s.work.failed.len() > 0 { s.say(s.ctx.tr.f("files.failed", [("names", some_names(s.work.failed))]), mut cmds) }
@@ -337,6 +382,7 @@ fn State.accept(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.
     let dir = s.list.dir.clone()
     match std.mem.replace(mut s.dialog, .None) {
         .None | .Info(_) | .With { .. } => {}
+        .Join => { s.join(name, mut cmds); return }
         .Rename(from) => {
             let to = folder.join(xdg.parent(from), name)
             let bad = if !usable(name) { "files.bad_name" } else if to != from && xdg.exists(to) { "files.taken" } else { "" }
@@ -346,21 +392,21 @@ fn State.accept(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.
                 if ok { s.undo.push(.Names([(from.clone(), to.clone())])) } else { s.say(s.ctx.tr.f("files.failed", [("names", xdg.base(from).clone())]), mut cmds) }
             }
             s.read()
-            s.list.pick_name(name)
+            s.pick(to)
         }
         .NewFolder => {
             let to = folder.join(dir, name)
             if !usable(name) || xdg.exists(to) { s.wrong = s.ctx.t(if usable(name) { "files.taken" } else { "files.bad_name" }); s.dialog = .NewFolder; return }
             std.sys.Fs.create_dir(to) catch { _ => { s.wrong = s.ctx.t("files.not_made"); s.dialog = .NewFolder; return } }
             s.read()
-            s.list.pick_name(name)
+            s.pick(folder.join(dir, name))
         }
         .NewFile => {
             let to = folder.join(dir, name)
             if !usable(name) || xdg.exists(to) { s.wrong = s.ctx.t(if usable(name) { "files.taken" } else { "files.bad_name" }); s.dialog = .NewFile; return }
             std.sys.Fs.write(to, []) catch { _ => s.say(s.ctx.tr.f("files.failed", [("names", name.clone())]), mut cmds) }
             s.read()
-            s.list.pick_name(name)
+            s.pick(folder.join(dir, name))
         }
         .Erase(all) => if s.in_trash() { s.purge(.Some(all.clone())) } else { s.start(.Erase, all, "", mut cmds) }
         .Empty => s.purge(.None)
@@ -410,7 +456,8 @@ fn State.look(mut s: State) needs { std.sys.Fs } {
     let what = (s.find ?? "").trim().lower()
     if what == "" { s.queue.clear(); return }
     let items = std.mem.replace(mut s.list.items, [])
-    for _ in 0..40 {
+    // A slow folder is read alone, so that the window stays alive in between.
+    for _ in 0..(if s.on_server { 1u64 } else { 40u64 }) {
         if s.queue.len() == 0 || items.len() >= MOST_FOUND { s.queue.clear(); break }
         let dir = s.queue.remove(0) catch { _ => break }
         for e in (std.sys.Fs.list(dir) catch { _ => continue }) {
@@ -423,6 +470,8 @@ fn State.look(mut s: State) needs { std.sys.Fs } {
     s.list.items = move items
     if s.queue.len() == 0 { s.list.arrange() }
 }
+
+fn State.perform_connect(mut s: State, mut cmds: ui.Cmds<Msg>) { s.name = ""; s.wrong = ""; s.dialog = .Join; cmds.focus(field_id()) }
 
 fn State.perform(mut s: State, what: Do, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     s.menu = .None
@@ -449,13 +498,14 @@ fn State.perform(mut s: State, what: Do, mut cmds: ui.Cmds<Msg>) needs { ipc.Soc
         .Restore => if s.in_trash() { s.restore(mut cmds) }
         .Empty => if s.list.items.len() > 0 { s.dialog = .Empty; cmds.focus(button_id("cancel")) }
         .Undo => s.take_back(mut cmds)
+        .Connect => s.perform_connect(mut cmds)
         .Window => { let _ = shell.start(["bloody-files", if s.in_trash() { xdg.home() } else { s.list.dir.clone() }]) }
     }
 }
 
 fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     match m {
-        .Settings => if s.ctx.refresh() { s.places = folder.places(s.ctx.tr) }
+        .Settings => if s.ctx.refresh() { s.places = s.all_places() }
         .Window(info) => {
             s.w = info.w; s.h = info.h
             if info.focused && s.fresh { s.fresh = false; if s.only_with { cmds.focus(button_id("cancel")) } else { s.to_list(mut cmds) } }
@@ -481,8 +531,9 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .PathText(t) => s.path = .Some(t)
         .PathGo => {
             let t = (s.path ?? "").trim().clone()
+            if system.is_address(t) { s.join(t, mut cmds); return }
             let to = if t == "~" { xdg.home() } else if t.starts_with("~/") { "${xdg.home()}${t[1..]}" } else { xdg.to_path(t) }
-            if shell.is_dir(to) { s.go(to, mut cmds) } else if xdg.exists(to) { let up = xdg.parent(to).clone(); s.go(up, mut cmds); s.list.pick_name(xdg.base(to)); s.to_list(mut cmds) } else { s.say(s.ctx.tr.f("files.no_such", [("name", t)]), mut cmds) }
+            if folder.is_far(to) || shell.is_dir(to) { s.go(to, mut cmds) } else if xdg.exists(to) { let up = xdg.parent(to).clone(); s.go(up, mut cmds); s.pick(to); s.to_list(mut cmds) } else { s.say(s.ctx.tr.f("files.no_such", [("name", t)]), mut cmds) }
         }
         .Find => if !s.in_trash() { if s.find is .None { s.find = .Some("") }; cmds.focus(main_id().child("finder").child("what")) }
         .FindText(t) => {
@@ -517,9 +568,31 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Progress => if s.work.busy() { s.slow = s.slow || s.work.now is .Some(_); s.share = s.work.share() } else if s.dialog is .Info(f) && f.queue.len() > 0 {
             if std.mem.replace(mut s.dialog, .None) is .Info(g) { let h = move g; h.count(); s.dialog = .Info(move h) }
         }
+        .Heard => s.heard(mut cmds)
+        .Fetched => s.fetched(mut cmds)
+        .Eject(id) => s.eject(id, mut cmds)
+        .Join(address) => s.join(address, mut cmds)
+        .KeepServer => s.keep = !s.keep
+        .DropServer(i) => if i < s.ctx.settings.servers.len() {
+            let _ = s.ctx.settings.servers.remove(i) catch { _ => return }
+            let _ = shell.save_value("files.servers", shell.quoted_list(s.ctx.settings.servers))
+            cmds.focus(field_id())
+        }
+        .User(t) => s.user = t
+        .Domain(t) => s.domain = t
+        .Secret(c) => s.secret.edit(move c)
+        .Guest => s.guest = !s.guest
+        .Solve => {
+            let password = if s.guest { "" } else { s.secret.reveal() }
+            s.gv.answer(s.user, s.domain, password, s.guest)
+            s.secret.wipe()
+            s.to_list(mut cmds)
+        }
+        .Choice(i) => { s.gv.choose(i); s.to_list(mut cmds) }
+        .GiveUp => { s.gv.give_up(); s.secret.wipe(); s.note = ""; s.to_list(mut cmds) }
         .Stop => { s.work.cancel(); s.worked(mut cmds) }
         .Preview => if s.list.next_picture() is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } }
-        .Quiet => if !s.work.busy() { s.note = "" }
+        .Quiet => if !s.work.busy() && !s.gv.busy() { s.note = "" }
         .Quit => cmds.quit()
     }
     s.fit()
@@ -527,18 +600,23 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
 }
 
 fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
-    let s = State { ctx: shell.Context.open(), list: folder.Listing.new(), types: xdg.load_types(), watch: ipc.Watch.open(), work: Work { child: ipc.Child {} }, pics: shell.Pictures.new() }
+    let s = State { ctx: shell.Context.open(), list: folder.Listing.new(), types: xdg.load_types(), watch: ipc.Watch.open(), work: Work { child: ipc.Child {} }, pics: shell.Pictures.new(), gv: system.Gvfs.new(), reader: system.Ask.new(), secret: kit.Secret.new() }
     s.list.hidden = s.ctx.settings.show_hidden
     s.list.grid = s.ctx.settings.files_grid
     s.home = xdg.home()
     let target = ""
+    let args = std.os.args()
+    if args.len() == 2 && args[0] == "--list" { print_folder(args[1]); return }
     for a in std.os.args() { if a == "--choose-program" { s.only_with = true } else if a.starts_with("trash:") { target = TRASH } else { target = xdg.to_path(a) } }
-    if target != "" && target != TRASH && !target.starts_with("/") { target = folder.join(std.sys.Env.var_non_empty("PWD") ?? xdg.home(), target) }
+    if target != "" && target != TRASH && !system.is_address(target) && !target.starts_with("/") { target = folder.join(std.sys.Env.var_non_empty("PWD") ?? xdg.home(), target) }
+    let server = if system.is_address(target) { std.mem.replace(mut target, "") } else { "" }
     let first = ui.Cmds.new<Msg>()
     if s.only_with { s.choose(target, mut first) }
     else if target == TRASH || shell.is_dir(target) { s.enter(target) }
-    else if target != "" && xdg.exists(target) { s.enter(xdg.parent(target)); s.list.pick_name(xdg.base(target)) }
+    else if target != "" && xdg.exists(target) { s.enter(xdg.parent(target)); s.pick(target) }
     else { s.enter(xdg.home()) }
+    if !s.only_with { s.gv.open() }
+    if server != "" { s.join(server, mut first) }
     s.fit()
     s.list.prepare(s.ctx.tr, shell.local_now().date)
     let with_h: f32 = if s.dialog is .With { apps, .. } { std.num.clamp<f32>(270.0 + apps.len().to_f32() * 36.0, 320.0, 620.0) } else { 320.0 }
@@ -550,10 +628,12 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proce
             sh.on_change { info => Msg.Window(info) }
             sh.fd(s.ctx.fd(), .Settings)
             if s.watch.fd >= 0 { sh.fd(s.watch.fd, .Stir) }
+            if s.gv.fd() >= 0 { sh.fd(s.gv.fd(), .Heard) }
+            if s.reader.fd() >= 0 { sh.fd(s.reader.fd(), .Fetched) }
             if s.work.child.fd >= 0 { sh.fd(s.work.child.fd, .Worked) }
             if s.queue.len() > 0 { sh.every("look", std.time.millis(5), .Look) }
             if s.work.busy() || (s.dialog is .Info(f) && f.queue.len() > 0) { sh.every("progress", std.time.millis(if s.work.busy() { 300 } else { 60 }), .Progress) }
-            if s.list.grid && s.list.awaits_pictures() { sh.every("previews", std.time.millis(20), .Preview) }
+            if s.list.grid && !s.on_server && s.list.awaits_pictures() { sh.every("previews", std.time.millis(20), .Preview) }
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {

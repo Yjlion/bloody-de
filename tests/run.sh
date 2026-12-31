@@ -25,11 +25,15 @@ check input tests/headless.sh tests/input.sh & check a11y tests/headless.sh test
 check orca tests/headless.sh tests/orca.sh & check dbus dbus-run-session -- sh tests/dbus.sh & check ime tests/headless.sh tests/ime.sh & wait
 export BLOODY_DOCKER_ARGS=$accounts
 check signin tests/headless.sh tests/signin.sh & check session sh tests/session.sh & wait
+# GVfs shows its folders through FUSE. It closes every possible descriptor before it starts ssh, and Docker allows a billion.
+sed "s|:/cache/home:|:/tmp/ana:|" "$out/passwd" > "$out/passwd-servers"
+export BLOODY_DOCKER_ARGS="--ulimit nofile=1024:524288 --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined -v $root/$out/passwd-servers:/etc/passwd:ro -v $root/tests/data/shadow:/etc/shadow:ro"
+check servers tests/headless.sh tests/servers.sh
 export BLOODY_DOCKER_ARGS=
 check portal tests/headless.sh tests/portal.sh &
 for a in calc view edit terminal files settings; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
 bad=0
-for n in input a11y osk orca dbus ime signin session calc view edit terminal files settings portal; do
+for n in input a11y osk orca dbus ime signin session calc view edit terminal files servers settings portal; do
     if [ "$(cat "$out/$n.code")" = 0 ]; then echo "$d: $n ok"; else echo "$d: $n FAILED"; tail -n 25 "$out/$n.log"; bad=1; fi
 done
 exit $bad

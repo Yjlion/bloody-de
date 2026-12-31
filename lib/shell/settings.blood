@@ -30,6 +30,8 @@ pub struct Settings {
     pub screen_reader: bool = false
     pub show_hidden: bool = false
     pub files_grid: bool = false
+    /// Addresses of servers to be offered again, without passwords.
+    pub servers: Vec<str> = []
     pub calc_scientific: bool = false
     /// `none`, `manual` or `auto`.
     pub proxy_mode: str = "none"
@@ -120,6 +122,7 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "files")
     if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
     if t.get_bool("grid") is .Some(v) { s.files_grid = v }
+    if t.get_array("servers") is .Some(list) { s.servers.clear(); for item in list { if item is .Str { v } { s.servers.push(v.clone()) } } }
     t = table(doc, "proxy")
     if t.get_str("mode") is .Some(v) && (v == "none" || v == "manual" || v == "auto") { s.proxy_mode = v }
     if t.get_str("host") is .Some(v) { s.proxy_host = v }
@@ -200,6 +203,14 @@ pub fn quoted(text: str) -> str {
         else if c < 32 || c == 127 { continue } else { out.push_char(c) }
     }
     out.push("\"")
+    out
+}
+
+/// Texts as a TOML list.
+pub fn quoted_list(all: [str]) -> str {
+    let out = "["
+    for i in 0..all.len() { if i > 0 { out.push(", ") }; out.push(quoted(all[i])) }
+    out.push("]")
     out
 }
 
