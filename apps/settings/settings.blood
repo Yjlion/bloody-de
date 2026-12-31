@@ -62,7 +62,8 @@ enum Msg {
     Page(Page)
     Shut
     Quit
-    Quiet
+    /// Takes this message away, unless another one took its place.
+    Quiet(str)
     // Values in the settings file.
     Flag { key: str, on: bool }
     Value { key: str, raw: str }
@@ -214,7 +215,7 @@ fn paper_id() -> ui.Id { at().child("paper") }
 fn State.t(s: State, key: str) -> str { s.ctx.t(key) }
 
 /// Shows what went wrong for a while.
-fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(8000), .Quiet) }
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(8000), .Quiet(s.note.clone())) }
 
 fn State.failed(mut s: State, why: str, mut cmds: ui.Cmds<Msg>) { s.say(if why == "" { s.t("settings.failed") } else { s.ctx.tr.f("settings.failed_why", [("why", why.clone())]) }, mut cmds) }
 
@@ -733,7 +734,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             s.focus_page(mut cmds)
         }
         .Quit => { if s.ask is .Keep(_) { s.displays_back() }; cmds.quit() }
-        .Quiet => s.note = ""
+        .Quiet(old) => if s.note == old { s.note = "" }
         .Flag { key, on } => s.saved(shell.save_bool(key, on), mut cmds)
         .Value { key, raw } => s.saved(shell.save_value(key, raw), mut cmds)
         .Text { key, text } => s.saved(shell.save_text(key, text), mut cmds)

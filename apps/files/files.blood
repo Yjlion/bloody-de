@@ -54,7 +54,8 @@ enum Msg {
     Choice(u64)
     GiveUp
     Preview
-    Quiet
+    /// Takes this message away, unless another one took its place.
+    Quiet(str)
     Quit
 }
 
@@ -223,7 +224,7 @@ fn State.fit(mut s: State) {
     s.list.resize(s.w - (if s.w > 640.0 { SIDE } else { 0.0 }), std.num.max<f32>(s.h - TOP - STATUS - bars, 60.0))
 }
 
-fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(6000), .Quiet) }
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(6000), .Quiet(s.note.clone())) }
 
 fn State.open(mut s: State, path: str, dir: bool, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if s.in_trash() { s.say(s.ctx.t("files.in_trash"), mut cmds); return }
@@ -598,7 +599,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .GiveUp => { s.gv.give_up(); s.secret.wipe(); s.note = ""; s.to_list(mut cmds) }
         .Stop => { s.work.cancel(); s.worked(mut cmds) }
         .Preview => if s.list.next_picture() is .Some(path) { if shell.load_picture(path, 192, 136) is .Some(img) { s.pics.add(path, move img) } }
-        .Quiet => if !s.work.busy() && !s.gv.busy() { s.note = "" }
+        .Quiet(old) => if s.note == old && !s.work.busy() && !s.gv.busy() { s.note = "" }
         .Quit => cmds.quit()
     }
     s.fit()
