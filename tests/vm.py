@@ -250,7 +250,7 @@ def servers(m):
     m.ssh("echo 'PasswordAuthentication yes' | sudo tee /etc/ssh/sshd_config.d/00-test.conf && (sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd); mkdir -p ~/far && echo eins > ~/far/one.txt; mkdir -p ~/near; echo zwei > ~/near/two.txt")
     w = Window(m, "bloody-files /home/ana/near"); w.sees("two.txt"); m.type("two"); time.sleep(0.3); m.press("ctrl", "c"); w.sees("1 item copied")
     w.press("Connect to a server"); w.sees("entry 'Address'")
-    address = m.ssh("hostname -I").split()[0]  # GVfs trusts "localhost" without a question
+    address = m.ssh("ip -o route get 10.0.2.2").split(" src ")[1].split()[0]  # GVfs trusts "localhost" without a question
     m.type(f"sftp://ana@{address}/home/ana/far\n")
     w.sees("Log In Anyway"); m.shot("j-host-key"); w.press("Log In Anyway"); w.sees("password text"); time.sleep(0.5); m.type("secret\n")
     w.sees("one.txt, 5 bytes"); m.press("ctrl", "v"); m.until("the copy on the server", "cmp ~/near/two.txt ~/far/two.txt", 15); w.sees("two.txt, "); m.shot("k-server")
@@ -280,7 +280,7 @@ def settings(m):
 def packages(m):
     """A small package from the distribution, there and back."""
     # PackageKit asks NetworkManager whether there is a network, which in cloud images something else looks after.
-    m.ssh("i=$(ip -o route get 10.0.2.2 | sed 's/.* dev \\([^ ]*\\).*/\\1/'); sudo nmcli device set $i managed yes; sudo nmcli device connect $i", check=False, timeout=60)
+    m.ssh("sudo systemctl start NetworkManager; i=$(ip -o route get 10.0.2.2 | sed 's/.* dev \\([^ ]*\\).*/\\1/'); sudo nmcli device set $i managed yes; sudo nmcli device connect $i", check=False, timeout=60)
     m.until("NetworkManager to be connected", "nmcli -t -f STATE general | grep -x connected", 40)
     w = Window(m, "bloody-packages cowsay"); w.sees("'cowsay'", seconds=90); w.press("cowsay"); w.sees("button 'Install'"); w.press("Install")
     time.sleep(1); m.until("the plan", IN_SESSION + "python3 /tmp/a11y.py bloody-packages | grep \"button 'Cancel'\"", 60); m.shot("o-plan")
