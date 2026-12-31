@@ -274,7 +274,19 @@ pub fn address_of(mut b: dbus.Bus, profile: str) -> Address needs { ipc.Sock } f
 }
 
 /// The call that saves other addresses; it may have to wait for somebody to type a password.
-pub fn address_change(mut b: dbus.Bus, profile: str, a: Address) -> dbus.Message needs { ipc.Sock } fails { dbus.Error } {
+pub fn address_change(mut b: dbus.Bus, profile: str, a: Address) -> dbus.Message needs { ipc.Sock } fails { dbus.Error } { update_call(profile, with_address(whole_settings(mut b, profile)?, a)) }
+
+/// The call that puts a connection into another zone of the firewall, which NetworkManager tells about it.
+pub fn zone_of_link(mut b: dbus.Bus, profile: str, zone: str) -> dbus.Message needs { ipc.Sock } fails { dbus.Error } {
+    let set = whole_settings(mut b, profile)?
+    let group = set.at("connection") ?? dbus.dict([])
+    update_call(profile, set.with("connection", group.with("zone", dbus.variant(dbus.s(zone)))))
+}
+
+fn update_call(profile: str, move set: dbus.Value) -> dbus.Message { dbus.Message { kind: .Call, dest: NM, path: profile.clone(), iface: NM_PROFILE, member: "Update", body: [set], interactive: true } }
+
+/// Everything about a connection, with its passwords.
+fn whole_settings(mut b: dbus.Bus, profile: str) -> dbus.Value needs { ipc.Sock } fails { dbus.Error } {
     let r = b.call(NM, profile, NM_PROFILE, "GetSettings", [])?
     if r.len() == 0 { fail dbus.Error { name: "", what: "no settings" } }
     let set = r[0].clone()
@@ -288,7 +300,7 @@ pub fn address_change(mut b: dbus.Bus, profile: str, a: Address) -> dbus.Message
         for e in secret.items() { let kv = e.items(); if kv.len() == 2 { whole = whole.with(kv[0].text(), kv[1].clone()) } }
         set = set.with(group, move whole)
     }
-    dbus.Message { kind: .Call, dest: NM, path: profile.clone(), iface: NM_PROFILE, member: "Update", body: [with_address(set, a)] }
+    set
 }
 
 /// What a signal says about a device: the new state and why, if it is one.

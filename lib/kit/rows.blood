@@ -1,0 +1,81 @@
+/// A long list whose rows are buttons. Only the rows in view are built.
+namespace kit
+
+pub struct Rows { pub scroll: f32 = 0.0, pub cursor: u64 = 0, pub count: u64 = 0, pub step: f32 = 44.0, pub height: f32 = 300.0 }
+
+pub enum RowsAct { Press(u64), Wheel { dy: f32, precise: bool }, Go { from: u64, by: i64 } }
+
+/// What the program has to do about it: `Moved` wants the focus on `id_of`.
+pub enum RowsDid { Nothing, Moved, Chose(u64) }
+
+/// How many rows there are and how much room. Call it whenever one of them may have changed.
+pub fn Rows.fit(mut r: Rows, count: u64, height: f32) {
+    r.count = count
+    r.height = std.num.max<f32>(height, r.step)
+    if r.cursor >= count { r.cursor = if count > 0 { count - 1 } else { 0 } }
+    let most = count.to_f32() * r.step - r.height
+    r.scroll = std.num.clamp<f32>(r.scroll, 0.0, std.num.max<f32>(most, 0.0))
+}
+
+pub fn Rows.to_top(mut r: Rows) { r.scroll = 0.0; r.cursor = 0 }
+
+/// The rows in view.
+pub fn Rows.shown(r: Rows) -> (u64, u64) {
+    let first = std.num.min<u64>((r.scroll / r.step).to_u64(), r.count)
+    (first, std.num.min<u64>(((r.scroll + r.height) / r.step).to_u64() + 1, r.count))
+}
+
+pub fn Rows.act(mut r: Rows, move what: RowsAct) -> RowsDid {
+    match what {
+        .Press(i) => { r.cursor = i; .Chose(i) }
+        .Wheel { dy, precise } => { r.scroll += if precise { dy } else if dy > 0.0 { r.step * 3.0 } else { 0.0 - r.step * 3.0 }; let (n, h) = (r.count, r.height); r.fit(n, h); .Nothing }
+        .Go { from, by } => {
+            if r.count == 0 { return .Nothing }
+            r.cursor = std.num.clamp<i64>(from.to_i64() + by, 0, r.count.to_i64() - 1).to_u64()
+            let y = r.cursor.to_f32() * r.step
+            if y < r.scroll { r.scroll = y }
+            if y + r.step > r.scroll + r.height { r.scroll = y + r.step - r.height }
+            .Moved
+        }
+    }
+}
+
+/// The row under the cursor, for giving it the keyboard. `own` is the list's node.
+pub fn Rows.id_of(r: Rows, own: ui.Id) -> ui.Id { own.child("rows").index(r.cursor).child("go") }
+
+/// `name` is what a row says to screen readers, `face` draws over it.
+pub fn Rows.draw<Msg: std.Storable>(r: Rows, mut v: ui.View<Msg>, key: str, label: str, look: Palette, name: |u64| -> str, face: |mut ui.View<Msg>, u64| -> (), send: |move RowsAct| -> Msg) {
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    let (first, end) = r.shown()
+    let page = std.num.max<i64>((r.height / r.step).to_i64() - 1, 1)
+    v.col(key, ui.Box { style: st, h: .Fixed { pt: r.height } }) { mut v =>
+        v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * r.step - r.scroll, sticky: .None, count: r.count }) { mut v =>
+            for i in first..end {
+                v.stack_ix(i, ui.Box { h: .Fixed { pt: r.step } }) { mut v =>
+                    let back = v.style(ui.Style { bg: .Some(t.bg), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.06)), radius: 6.0 })
+                    v.button_box("go", "", .Fill, .Fill, back, send(.Press(i)))
+                    v.describe_label(name(i))
+                    for (k, by) in [(ui.KeyIn.Down, 1i64), (ui.KeyIn.Up, -1i64), (ui.KeyIn.PageDown, page), (ui.KeyIn.PageUp, 0i64 - page), (ui.KeyIn.Home, -1000000i64), (ui.KeyIn.End, 1000000i64)] { v.on_key(k, ui.Mods {}, send(.Go { from: i, by })) }
+                    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 4.0) })
+                    v.row("over", ui.Box { style: pad, h: .Fill, align: .Center, gap: 10.0 }) { mut v => v.decorative(); face(mut v, i) }
+                }
+                v.describe_label(name(i))
+            }
+        }
+        v.describe_label(label)
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => match e.kind { .Wheel { dy, precise, .. } => .Send(send(.Wheel { dy, precise })), _ => .Pass } }
+}
+
+test "a long list moves by keys and wheel" {
+    let r = Rows { step: 10.0 }
+    r.fit(100, 50.0)
+    assert r.shown() == (0, 6)
+    assert r.act(.Go { from: 0, by: 7 }) is .Moved && r.cursor == 7 && r.scroll == 30.0
+    let _ = r.act(.Go { from: 7, by: 1000000 })
+    assert r.cursor == 99 && r.scroll == 950.0
+    let _ = r.act(.Wheel { dy: 1.0, precise: false }); assert r.scroll == 950.0
+    r.fit(3, 50.0)
+    assert r.scroll == 0.0 && r.cursor == 2 && r.act(.Press(1)) is .Chose(1)
+}

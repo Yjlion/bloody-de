@@ -142,3 +142,14 @@ pub fn set_env(name: str, value: str) needs { Sock } { Sock.set_env(std.bytes.of
 /// Puts new contents in the place of a file at once, keeping its permissions and owner. False if that is not possible;
 /// the file is then as it was.
 pub fn replace_file(path: str, data: [u8]) -> bool needs { Sock } { Sock.replace(std.bytes.of_str(path), data) == 0 }
+
+test "a new connection never has the number of the last one" {
+    provide { Sock } {
+        let a = Conn.spawn(["true"])?
+        let old = a.fd
+        a.close()
+        let b = Conn.spawn(["true"])?
+        assert b.fd != old
+        b.close()
+    }
+}

@@ -1,0 +1,175 @@
+/// The firewall, if it is firewalld. Changes apply at once and are kept after a restart.
+namespace system
+
+const FIRE: str = "org.fedoraproject.FirewallD1"
+const FIRE_PATH: str = "/org/fedoraproject/FirewallD1"
+const FIRE_ZONE: str = "org.fedoraproject.FirewallD1.zone"
+const FIRE_CONFIG: str = "org.fedoraproject.FirewallD1.config"
+const FIRE_CONFIG_PATH: str = "/org/fedoraproject/FirewallD1/config"
+const FIRE_CONFIG_ZONE: str = "org.fedoraproject.FirewallD1.config.zone"
+const FIRE_UNIT: str = "firewalld.service"
+
+enum FireWant {
+    Running, Default, Zones, Known, Active, Rules(str)
+    /// It applies now; the same is to be kept in this zone.
+    Now { zone: str, member: str, args: Vec<str> }
+    Place { member: str, args: Vec<str> }
+    Kept
+    Other
+    /// Removing what may not be there.
+    Try
+}
+
+pub struct Firewall {
+    priv talk: Talk<FireWant>
+    priv stale: bool = false
+    /// Whether it is known if the firewall runs.
+    pub asked: bool = false
+    pub on: bool = false
+    pub zone: str = ""
+    pub zones: Vec<str> = []
+    /// Interfaces with their zones.
+    pub active: Vec<(str, str)> = []
+    /// The services it knows by name.
+    pub known: Vec<str> = []
+    /// The zone looked at, and what is let in there.
+    pub shown: str = ""
+    pub services: Vec<str> = []
+    pub ports: Vec<(str, str)> = []
+    /// The rules can only be seen with a password, which nobody gave.
+    pub locked: bool = false
+    /// Take these.
+    pub wrong: str = ""
+    pub refused: bool = false
+}
+
+pub fn Firewall.new() -> Firewall { Firewall { talk: Talk.new() } }
+
+pub fn has_firewall() -> bool needs { std.sys.Fs } { xdg.exists("/usr/lib/systemd/system/$FIRE_UNIT") || xdg.exists("/lib/systemd/system/$FIRE_UNIT") }
+
+pub fn Firewall.open(mut f: Firewall) needs { ipc.Sock, std.sys.Env } {
+    if !f.talk.open(true) { return }
+    f.talk.watch("type='signal',sender='$FIRE'")
+    f.talk.watch("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$FIRE'")
+    f.locked = false
+    f.refresh()
+}
+
+pub fn Firewall.close(mut f: Firewall) needs { ipc.Sock } { f.talk.close() }
+pub fn Firewall.fd(f: Firewall) -> i32 { f.talk.fd() }
+
+pub fn Firewall.refresh(mut f: Firewall) needs { ipc.Sock } {
+    f.stale = false
+    f.talk.send("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", [dbus.s(FIRE)], .Running)
+}
+
+/// Looks at another zone, or again at the same one if it was locked.
+pub fn Firewall.show(mut f: Firewall, zone: str) needs { ipc.Sock } { f.shown = zone.clone(); f.locked = false; f.read_rules() }
+
+fn Firewall.read_rules(mut f: Firewall) needs { ipc.Sock } { if f.shown != "" && !f.locked { f.ask(FIRE_ZONE, "getZoneSettings2", [f.shown.clone()], .Rules(f.shown.clone())) } }
+
+fn Firewall.ask(mut f: Firewall, iface: str, member: str, args: [str], move why: FireWant) needs { ipc.Sock } { f.talk.send(FIRE, FIRE_PATH, iface, member, texts(args), move why) }
+
+fn texts(args: [str]) -> Vec<dbus.Value> { let out: Vec<dbus.Value> = []; for a in args { out.push(dbus.s(a)) }; out }
+
+/// Turns the firewall on or off, now and at every start.
+pub fn Firewall.turn(mut f: Firewall, on: bool) needs { ipc.Sock } {
+    f.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, if on { "StartUnit" } else { "StopUnit" }, [dbus.s(FIRE_UNIT), dbus.s("replace")], .Other)
+    let one = dbus.strings([FIRE_UNIT.clone()])
+    if on { f.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, "EnableUnitFiles", [one, dbus.Value.Bool(false), dbus.Value.Bool(false)], .Other) }
+    else { f.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, "DisableUnitFiles", [one, dbus.Value.Bool(false)], .Other) }
+}
+
+/// The zone of everything that has no other one. firewalld keeps it by itself.
+pub fn Firewall.set_default(mut f: Firewall, zone: str) needs { ipc.Sock } { f.ask(FIRE, "setDefaultZone", [zone.clone()], .Other) }
+
+/// Puts an interface into a zone. Not for those of NetworkManager, which has its own say: see `zone_of_link`.
+pub fn Firewall.place(mut f: Firewall, iface: str, zone: str) needs { ipc.Sock } {
+    let old = ""
+    for (i, z) in f.active { if i == iface { old = z.clone() } }
+    if old != "" { f.talk.send(FIRE, FIRE_CONFIG_PATH, FIRE_CONFIG, "getZoneByName", [dbus.s(old)], .Place { member: "removeInterface", args: [iface.clone()] }) }
+    f.ask(FIRE_ZONE, "changeZoneOfInterface", [zone.clone(), iface.clone()], .Now { zone: zone.clone(), member: "addInterface", args: [iface.clone()] })
+}
+
+/// Lets a service in, or no longer.
+pub fn Firewall.allow(mut f: Firewall, service: str, on: bool) needs { ipc.Sock } { f.rule(if on { "addService" } else { "removeService" }, [service.clone()], on) }
+
+/// The same for a port such as `8080` or `6000-6010` with `tcp` or `udp`.
+pub fn Firewall.open_port(mut f: Firewall, port: str, protocol: str, on: bool) needs { ipc.Sock } { f.rule(if on { "addPort" } else { "removePort" }, [port.clone(), protocol.clone()], on) }
+
+fn Firewall.rule(mut f: Firewall, member: str, args: [str], on: bool) needs { ipc.Sock } {
+    let kept: Vec<str> = []
+    let body: Vec<dbus.Value> = [dbus.s(f.shown)]
+    for a in args { kept.push(a.clone()); body.push(dbus.s(a)) }
+    // For how long; 0 is for ever.
+    if on { body.push(dbus.Value.I32(0)) }
+    f.talk.send(FIRE, FIRE_PATH, FIRE_ZONE, member, move body, .Now { zone: f.shown.clone(), member: member.clone(), args: move kept })
+}
+
+/// Whether the text is a port or a range of them.
+pub fn is_port(text: str) -> bool {
+    let ends: Vec<u64> = []
+    for x in text.split("-") { ends.push(std.num.parse_u64(x) catch { _ => return false }) }
+    (ends.len() == 1 || (ends.len() == 2 && ends[0] < ends[1])) && ends[0] > 0 && ends[ends.len() - 1] < 65536
+}
+
+fn strings_of(v: dbus.Value) -> Vec<str> { let out: Vec<str> = []; for x in v.items() { out.push(x.text()) }; out }
+
+/// Whether an answer only says that everything is so already.
+fn already(m: dbus.Message) -> bool { let t = m.arg(0).text(); for w in ["ALREADY_ENABLED", "NOT_ENABLED", "ZONE_ALREADY_SET", "ZONE_CONFLICT"] { if t.starts_with(w) { return true } }; false }
+
+/// Takes in what arrived. Returns whether anything may have changed.
+pub fn Firewall.news(mut f: Firewall) -> bool needs { ipc.Sock } {
+    let changed = false
+    loop {
+        let Some((m, why)) = f.talk.next() else { break }
+        let bad = m.kind == dbus.Kind.Failure
+        changed = true
+        let Some(w) = why else { if m.member != "NameAcquired" { f.stale = true }; continue }
+        match w {
+            .Running => {
+                f.on = !bad && m.arg(0).truthy()
+                f.asked = true
+                if f.on {
+                    f.ask(FIRE, "getDefaultZone", [], .Default)
+                    f.ask(FIRE_ZONE, "getZones", [], .Zones)
+                    f.ask(FIRE_ZONE, "getActiveZones", [], .Active)
+                    f.ask(FIRE, "listServices", [], .Known)
+                }
+            }
+            .Default => if !bad { f.zone = m.arg(0).text(); if f.shown == "" { f.shown = f.zone.clone() }; f.read_rules() }
+            .Zones => if !bad { f.zones = strings_of(m.arg(0)); f.zones.sort() }
+            .Known => if !bad { f.known = strings_of(m.arg(0)); f.known.sort() }
+            .Active => if !bad { f.active = read_active(m.arg(0)) }
+            .Rules(zone) => if zone == f.shown {
+                f.services.clear(); f.ports.clear()
+                if bad { f.locked = not_allowed(m); if !f.locked { f.wrong = m.arg(0).text() } } else {
+                    if m.arg(0).at("services") is .Some(x) { f.services = strings_of(x.plain()); f.services.sort() }
+                    if m.arg(0).at("ports") is .Some(x) { for p in x.plain().items() { let kv = p.items(); if kv.len() == 2 { f.ports.push((kv[0].text(), kv[1].text())) } } }
+                }
+            }
+            .Now { zone, member, args } => if bad && !already(m) { f.not_done(m) } else { f.talk.send(FIRE, FIRE_CONFIG_PATH, FIRE_CONFIG, "getZoneByName", [dbus.s(zone)], .Place { member: member.clone(), args: args.clone() }); f.stale = true }
+            .Place { member, args } => if bad { f.not_done(m) } else { f.talk.send(FIRE, m.arg(0).text(), FIRE_CONFIG_ZONE, member, texts(args), if member == "removeInterface" { .Try } else { .Kept }) }
+            .Kept | .Other => { if bad && !already(m) { f.not_done(m) }; f.stale = true }
+            .Try => {}
+        }
+    }
+    if f.stale && !f.talk.busy() { f.refresh() }
+    changed
+}
+
+fn Firewall.not_done(mut f: Firewall, m: dbus.Message) { if not_allowed(m) { f.refused = true } else { f.wrong = m.arg(0).text() } }
+
+fn read_active(v: dbus.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for e in v.items() { let kv = e.items(); if kv.len() == 2 && kv[1].at("interfaces") is .Some(l) { for i in l.plain().items() { out.push((i.text(), kv[0].text())) } } }
+    out.sort()
+    out
+}
+
+test "ports and zones" {
+    assert is_port("80") && is_port("6000-6010") && !is_port("0") && !is_port("70000") && !is_port("9-8") && !is_port("x") && !is_port("") && !is_port("1-2-3")
+    let v = dbus.dict([])
+    assert read_active(v).len() == 0
+    assert already(dbus.Message { kind: .Failure, body: [dbus.s("ALREADY_ENABLED: 'ssh' already in 'public'")] })
+}

@@ -1,0 +1,65 @@
+/// A connection to a bus on which nothing waits: answers arrive as messages, each with what it was asked for.
+/// Services may ask the user for a password before they answer.
+namespace system
+
+pub struct Talk<W> { priv bus: Option<dbus.Bus> = .None, priv waiting: Vec<(u32, W)> = [] }
+
+pub fn Talk.new<W>() -> Talk<W> { Talk {} }
+
+/// Connects to the system's bus or to the session's.
+pub fn Talk.open<W>(mut t: Talk<W>, system: bool) -> bool needs { ipc.Sock, std.sys.Env } {
+    t.close()
+    let b: Option<dbus.Bus> = try { .Some(if system { dbus.Bus.system()? } else { dbus.Bus.session()? }) } catch { _ => .None }
+    t.bus = move b
+    t.there()
+}
+
+pub fn Talk.close<W>(mut t: Talk<W>) needs { ipc.Sock } { if std.mem.replace(mut t.bus, .None) is .Some(b) { b.close() }; t.waiting.clear() }
+
+pub fn Talk.there<W>(t: Talk<W>) -> bool { t.bus is .Some(_) }
+
+/// Readable when there is news; -1 without a connection.
+pub fn Talk.fd<W>(t: Talk<W>) -> i32 { if t.bus is .Some(b) { b.conn.fd } else { -1 } }
+
+pub fn Talk.watch<W>(mut t: Talk<W>, rule: str) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut t.bus, .None) else { return }
+    b.watch(rule) catch { _ => {} }
+    t.bus = .Some(move b)
+}
+
+/// Asks for something. A lost connection is closed; `there` tells.
+pub fn Talk.send<W>(mut t: Talk<W>, dest: str, path: str, iface: str, member: str, move body: Vec<dbus.Value>, move why: W) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut t.bus, .None) else { return }
+    let id = b.send(dbus.Message { kind: .Call, dest: dest.clone(), path: path.clone(), iface: iface.clone(), member: member.clone(), body: move body, interactive: true }) catch { _ => { b.close(); t.waiting.clear(); return } }
+    t.waiting.push((id, move why))
+    t.bus = .Some(move b)
+}
+
+/// The next message, with what it answers. `.None` once there is nothing more for now.
+pub fn Talk.next<W>(mut t: Talk<W>) -> Option<(dbus.Message, Option<W>)> needs { ipc.Sock } {
+    loop {
+        let Some(b) = std.mem.replace(mut t.bus, .None) else { return .None }
+        let got = b.next(0) catch { _ => { b.close(); t.waiting.clear(); return .None } }
+        t.bus = .Some(move b)
+        let Some(m) = got else { return .None }
+        if m.reply_to == 0 { return .Some((move m, .None)) }
+        for i in 0..t.waiting.len() {
+            if t.waiting[i].0 != m.reply_to { continue }
+            let (_, why) = t.waiting.remove(i) catch { _ => break }
+            return .Some((move m, .Some(move why)))
+        }
+    }
+}
+
+/// Whether anything was asked and not answered yet.
+pub fn Talk.busy<W>(t: Talk<W>) -> bool { t.waiting.len() > 0 }
+
+/// Whether a call failed only because nobody gave the password.
+pub fn not_allowed(m: dbus.Message) -> bool {
+    m.kind == dbus.Kind.Failure && (m.error.contains("AccessDenied") || m.error.contains("NotAuthorized") || m.error.contains("InteractiveAuthorizationRequired") || m.error.contains("AuthFailed"))
+}
+
+test "a refused password is told from other failures" {
+    assert not_allowed(dbus.Message { kind: .Failure, error: "org.freedesktop.DBus.Error.AccessDenied" }) && not_allowed(dbus.Message { kind: .Failure, error: "org.fedoraproject.slip.dbus.service.PolKit.NotAuthorizedException.x" })
+    assert !not_allowed(dbus.Message { kind: .Failure, error: "org.freedesktop.systemd1.NoSuchUnit" }) && !not_allowed(dbus.Message { kind: .Return })
+}

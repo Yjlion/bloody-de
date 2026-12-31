@@ -99,13 +99,13 @@ arch_opt = ["gvfs: drives and servers", "gvfs-smb: Windows shares", "gvfs-mtp: p
 
 [bloody-de-settings]
 about = "Settings of the bloody-de desktop, with network, Bluetooth and printers"
-files = ["usr/bin/bloody-settings", "usr/share/applications/bloody-settings.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-settings.svg"]
+files = ["usr/bin/bloody-settings", "usr/share/applications/bloody-settings.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-settings.svg", "usr/lib/bloody-de/read-journal", "usr/share/polkit-1/actions/org.bloody.read-journal.policy"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
-debian = ["network-manager", "wlr-randr", "pipewire-bin", "wireplumber", "xkb-data", "tzdata"]
-arch = ["networkmanager", "wlr-randr", "pipewire", "wireplumber", "xkeyboard-config", "tzdata"]
+debian = ["network-manager", "wlr-randr", "pipewire-bin", "wireplumber", "xkb-data", "tzdata", "pkexec"]
+arch = ["networkmanager", "wlr-randr", "pipewire", "wireplumber", "xkeyboard-config", "tzdata", "polkit"]
 debian_opt = ["cups", "cups-client", "cups-pk-helper", "network-manager-gnome"]
-arch_opt = ["cups: printing", "cups-pk-helper: adding and changing printers", "bluez: Bluetooth", "nm-connection-editor: VPN and company networks"]
-debian_suggest = ["bluez"]
+arch_opt = ["cups: printing", "cups-pk-helper: adding and changing printers", "bluez: Bluetooth", "nm-connection-editor: VPN and company networks", "firewalld: firewall"]
+debian_suggest = ["bluez", "firewalld"]
 
 [bloody-de-portal]
 about = "File dialogs and colours of bloody-de for other programs (XDG Desktop Portal)"

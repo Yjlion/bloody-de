@@ -83,19 +83,27 @@ def main():
     for node, depth in walk(app):
         e = node.get_component_iface() and node.get_extents(Atspi.CoordType.WINDOW)
         box = f" {e.x},{e.y} {e.width}x{e.height}" if e else ""
-        print("  " * depth + f"{node.get_role_name()} {node.get_name()!r}{box} [{' '.join(states(node))}]")
+        print("  " * depth + f"{node.get_role_name()} {plain(node.get_name())!r}{box} [{' '.join(states(node))}]")
         if node.get_role() in INTERACTIVE and not node.get_name():
-            unnamed.append(node.get_role_name())
+            unnamed.append(f"{node.get_role_name()} in {node.get_parent().get_name()!r}{box}")
     if unnamed:
         sys.exit(f"FAIL: controls without a name: {unnamed}")
     if "--exercise" in sys.argv:
         exercise(app)
     print("ok: a11y")
 
+def plain(name):
+    """Without the invisible marks that keep names in their own direction."""
+    return "".join(c for c in name if c not in "\u2066\u2067\u2068\u2069")
+
 def by_name(app, name, button=False):
-    for node, _ in walk(app):
-        if node.get_name() == name and (not button or node.get_action_iface()):
+    found = [n for n, _ in walk(app) if plain(n.get_name()) == name and (not button or n.get_action_iface())]
+    # A row and the button that fills it have the same name.
+    for node in found:
+        if not button or node.get_role() != Atspi.Role.LIST_ITEM:
             return node
+    if found:
+        return found[0]
     sys.exit(f"FAIL: nothing is named {name!r}")
 
 def exercise(app):

@@ -3,7 +3,7 @@
 /// `probe keys TOKEN...`: evdev codes to tap (`15`), press (`+42`), release (`-42`); `w500` waits 500 ms.
 /// `probe ime DRAFT TEXT`: waits for a text field, composes DRAFT, then replaces it with TEXT.
 /// `probe type TEXT`: types any characters. `probe idle`: prints idle and active changes for 3 s.
-/// `probe pointer WIDTHxHEIGHT TOKEN...`: `X,Y` clicks, `rX,Y` right-clicks, `+X,Y` presses, `-X,Y` releases, `w500` waits.
+/// `probe pointer WIDTHxHEIGHT TOKEN...`: `X,Y` clicks, `rX,Y` right-clicks, `+X,Y` presses, `-X,Y` releases, `sX,Y` turns the wheel down, `w500` waits.
 namespace probe
 
 fn pointer(tokens: [str]) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
@@ -17,6 +17,17 @@ fn pointer(tokens: [str]) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails {
     let t: u32 = 0
     for tok in tokens[1..tokens.len()] {
         if tok.starts_with("w") { std.sys.Clock.sleep(std.time.millis(std.num.parse_i64(tok[1..tok.len()]) ?? 0)); continue }
+        if tok.starts_with("s") {
+            let (x, y) = pair(tok[1..tok.len()].clone(), ",")
+            t += 10
+            c.request(id, 1, [wl.Arg.Uint(t), wl.Arg.Uint(x), wl.Arg.Uint(y), wl.Arg.Uint(w), wl.Arg.Uint(h)])?
+            c.request(id, 5, [wl.Arg.Uint(0)])?
+            // Down by 600 points, in 256ths.
+            c.request(id, 3, [wl.Arg.Uint(t), wl.Arg.Uint(0), wl.Arg.Int(153600)])?
+            c.request(id, 4, [])?
+            c.sync()?
+            continue
+        }
         let right = tok.starts_with("r")
         let mode: i64 = if tok.starts_with("+") { 1 } else if tok.starts_with("-") { 2 } else { 0 }
         let (x, y) = pair(if mode == 0 && !right { tok.clone() } else { tok[1..tok.len()].clone() }, ",")

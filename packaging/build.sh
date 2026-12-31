@@ -25,6 +25,8 @@ install -Dm644 -t $stage/usr/share/dbus-1/services session/portal/*.service
 install -Dm644 -t $stage/usr/share/wayland-sessions session/wayland-sessions/*
 install -Dm644 -t $stage/usr/share/applications session/applications/*
 install -Dm644 -t $stage/usr/share/icons/hicolor/scalable/apps session/icons/*
+install -Dm755 session/read-journal $stage/usr/lib/bloody-de/read-journal
+install -Dm644 -t $stage/usr/share/polkit-1/actions session/polkit/*
 cp VERSION $stage/usr/share/bloody-de/version
 install -Dm644 -t $stage/usr/share/bloody-de/locale locale/*
 install -Dm644 -t $stage/usr/share/bloody-de/wallpapers session/wallpapers/*

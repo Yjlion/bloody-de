@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+"""Plays journalctl for the settings: a journal of 700 entries, of which it prints what the options choose."""
+import datetime, json, os, sys, time
+opts = dict((a.lstrip("-").split("=", 1) + [""])[:2] for a in sys.argv[1:])
+with open(os.environ["JOURNAL_CALLS"], "a") as f: print("journalctl", *sys.argv[1:], file=f)
+own = "user" in opts
+now = int(time.time() * 1e6)
+def entry(i, text, who="sshd", unit="ssh.service", level=6):
+    return {"__REALTIME_TIMESTAMP": str(now - (700 - i) * 1000000), "MESSAGE": text, "PRIORITY": str(level), "SYSLOG_IDENTIFIER": who, "_PID": str(1000 + i), "_SYSTEMD_USER_UNIT" if own else "_SYSTEMD_UNIT": unit}
+all = [entry(i, f"Entry number {i}", *(("cupsd", "cups.service") if i % 5 == 0 else ())) for i in range(696)]
+all += [entry(696, "Failed to start: Datei „Töne“ fehlt\nsecond line", "broken", "broken.service", 3), entry(697, "low on space", "kernel", "", 4), entry(698, "مرحبا بالعالم 123", "notes", "notes.service"),
+    entry(699, list(b"\x1b[31mred bytes\x1b[0m"), "weird", "weird.service")]
+unit = opts.get("unit") or opts.get("user-unit")
+hit = [e for e in all if (not unit or unit in e.values()) and int(e["PRIORITY"]) <= int(opts.get("priority", 7)) and opts.get("grep", "").replace("\\", "").lower() in str(e["MESSAGE"]).lower()]
+for e in hit[-int(opts["lines"]):]: print(json.dumps(e))
+sys.stdout.flush()
+if "follow" in opts:
+    for i in range(1000):
+        time.sleep(0.4); e = entry(700, f"News {i}"); print(json.dumps(e), flush=True)

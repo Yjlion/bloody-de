@@ -71,7 +71,7 @@ packaging/build.sh debian # packages in out/debian/packages
 | `apps/` | the programs |
 | `lib/` | shared parts: translations, look, XDG standards, D-Bus, login, keyboard, system services |
 | `locale/` | one message file per language; `tests/catalogs.py` checks them |
-| `session/` | desktop entries, icons, wallpapers, login and portal files |
+| `session/` | desktop entries, icons, wallpapers, login, portal and log reading files |
 | `third_party/ui` | Blood's `ui` package with our changes; the same changes as a patch are in `third_party/patches` |
 | `packaging/`, `site/` | packages, signed repositories and the web site |
 | `tests/` | headless checks, and `vm.py` for a full login in a virtual machine |

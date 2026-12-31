@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>bloody-de</vendor>
+  <!-- The log page of the settings. The script only prints entries; see its first lines. -->
+  <action id="org.bloody.read-journal">
+    <description>Read the system's log</description>
+    <description xml:lang="de">Das Protokoll des Systems lesen</description>
+    <description xml:lang="es">Leer el registro del sistema</description>
+    <description xml:lang="fr">Lire le journal du système</description>
+    <description xml:lang="pt_BR">Ler o registro do sistema</description>
+    <description xml:lang="ru">Чтение журнала системы</description>
+    <description xml:lang="ar">قراءة سجل النظام</description>
+    <description xml:lang="he">קריאת יומן המערכת</description>
+    <description xml:lang="zh_CN">读取系统日志</description>
+    <description xml:lang="ja">システムのログを読む</description>
+    <message>A password is needed to read the system's log.</message>
+    <message xml:lang="de">Zum Lesen des Systemprotokolls wird ein Passwort benötigt.</message>
+    <message xml:lang="es">Se necesita una contraseña para leer el registro del sistema.</message>
+    <message xml:lang="fr">Un mot de passe est nécessaire pour lire le journal du système.</message>
+    <message xml:lang="pt_BR">É necessária uma senha para ler o registro do sistema.</message>
+    <message xml:lang="ru">Для чтения журнала системы нужен пароль.</message>
+    <message xml:lang="ar">يلزم إدخال كلمة مرور لقراءة سجل النظام.</message>
+    <message xml:lang="he">נדרשת סיסמה כדי לקרוא את יומן המערכת.</message>
+    <message xml:lang="zh_CN">读取系统日志需要密码。</message>
+    <message xml:lang="ja">システムのログを読むにはパスワードが必要です。</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/bloody-de/read-journal</annotate>
+  </action>
+</policyconfig>

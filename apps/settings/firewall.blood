@@ -1,0 +1,82 @@
+/// The page for the firewall, which is there if firewalld is installed.
+namespace settings
+
+struct FirePage { list: system.Firewall, there: bool = false, port: str = "", udp: bool = false }
+
+enum FireMsg {
+    News
+    Turn
+    TurnOff
+    Allow { service: str, on: bool }
+    Port { port: str, protocol: str, on: bool }
+    PortText(str)
+    Udp(bool)
+    PortGo
+    Unlock
+}
+
+fn State.fire_do(mut s: State, move m: FireMsg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    match m {
+        .News => {
+            let _ = s.fire.list.news()
+            if std.mem.replace(mut s.fire.list.refused, false) { s.say(s.t("settings.refused"), mut cmds) }
+            let wrong = std.mem.replace(mut s.fire.list.wrong, "")
+            if wrong != "" { s.failed(wrong, mut cmds) }
+        }
+        .Turn => if s.fire.list.on { s.ask = .FireOff; cmds.focus(button_id("no")) } else { s.fire.list.turn(true) }
+        .TurnOff => { s.ask = .None; s.fire.list.turn(false); s.focus_page(mut cmds) }
+        .Allow { service, on } => s.fire.list.allow(service, on)
+        .Port { port, protocol, on } => s.fire.list.open_port(port, protocol, on)
+        .PortText(t) => s.fire.port = t
+        .Udp(on) => s.fire.udp = on
+        .PortGo => {
+            let p = s.fire.port.trim().replace(" ", "")
+            if !system.is_port(p) { s.say(s.t("firewall.bad_port"), mut cmds); return }
+            s.fire.list.open_port(p, if s.fire.udp { "udp" } else { "tcp" }, true)
+            s.fire.port = ""
+        }
+        .Unlock => { let z = s.fire.list.shown.clone(); s.fire.list.show(z) }
+    }
+}
+
+/// Puts an interface into another zone, through NetworkManager if that looks after it.
+fn State.fire_face(mut s: State, face: str, zone: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    let profile = ""
+    if s.net is .Some(n) { for l in n.links { if l.name == face { profile = l.profile.clone() } } }
+    if profile == "" { s.fire.list.place(face, zone); return }
+    let Some(b) = std.mem.replace(mut s.bus, .None) else { return }
+    let change: Option<dbus.Message> = try { .Some(system.zone_of_link(mut b, profile, zone)?) } catch { _ => .None }
+    s.bus = .Some(move b)
+    if move change is .Some(m) { s.send(move m, .Other) } else { s.failed("", mut cmds) }
+}
+
+fn firewall(mut v: ui.View<Msg>, s: State) {
+    let f = s.fire.list
+    if !f.asked { return }
+    group(mut v, s, "main", "") { mut v => toggle(mut v, s, "on", s.t("settings.firewall"), f.on, .Fire(.Turn)) }
+    if !f.on { small(mut v, s, "off", s.t("firewall.is_off")); return }
+    group(mut v, s, "zones", s.t("firewall.zones")) { mut v =>
+        choice(mut v, s, "default", s.t("firewall.default"), f.zone, .Choose(.FireDefault))
+        for (face, zone) in f.active { choice(mut v, s, "i-$face", "\u{2066}$face\u{2069}", zone, .Choose(.FireFace(face.clone())), "wired") }
+    }
+    small(mut v, s, "about", s.t("firewall.about"))
+    group(mut v, s, "which", s.t("firewall.let_in")) { mut v => choice(mut v, s, "zone", s.t("firewall.zone"), f.shown, .Choose(.FireShown)) }
+    if f.locked {
+        small(mut v, s, "locked", s.t("firewall.locked"))
+        v.row("unlock", ui.Box { h: .Hug }) { mut v => button(mut v, s, "go", s.t("firewall.unlock"), .Fire(.Unlock)) }
+        return
+    }
+    group(mut v, s, "services", s.t("settings.services")) { mut v =>
+        for n in f.services { line(mut v, s, n, "\u{2066}$n\u{2069}", "", { mut v => kit.icon_button(mut v, "drop", "${s.t("settings.remove")}: $n", "trash", .Md, .Ghost, s.ctx.look, .Fire(.Allow { service: n.clone(), on: false })) }) }
+        choice(mut v, s, "add", s.t("firewall.allow"), "", .Choose(.FireAllow), "plus")
+    }
+    group(mut v, s, "ports", s.t("firewall.ports")) { mut v =>
+        for (p, kind) in f.ports { line(mut v, s, "$p-$kind", "\u{2066}$p ${kind.upper()}\u{2069}", "", { mut v => kit.icon_button(mut v, "drop", "${s.t("settings.remove")}: $p ${kind.upper()}", "trash", .Md, .Ghost, s.ctx.look, .Fire(.Port { port: p.clone(), protocol: kind.clone(), on: false })) }) }
+        line(mut v, s, "add", s.t("firewall.open_port"), s.t("firewall.port_hint"), { mut v =>
+            v.col("port", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug }) { mut v => kit.input(mut v, "x", s.t("net.port"), s.fire.port, s.ctx.look, { move x => Msg.Fire(.PortText(x)) }); v.on_key(.Enter, ui.Mods {}, .Fire(.PortGo)) }
+            kit.segments(mut v, "kind", ["TCP", "UDP"], if s.fire.udp { 1 } else { 0 }, 120.0, s.ctx.look, { i => Msg.Fire(.Udp(i == 1)) })
+            button(mut v, s, "go", s.t("firewall.open"), .Fire(.PortGo))
+        })
+    }
+    small(mut v, s, "note", s.t("firewall.note"))
+}

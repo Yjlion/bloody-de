@@ -9,6 +9,7 @@ printf '[region]\nlanguage = "%s"\n[appearance]\nmode = "%s"\naccent = "%s"\n' "
 settings=$XDG_CONFIG_HOME/bloody-de/settings.toml
 fail() { echo "FAIL: $*"; code=1; }
 tree() { python3 tests/a11y.py "$1" > "$out/$1-tree$tag.txt" || fail "$1 accessibility tree"; }
+lacks() { ! python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 still shows $2"; }
 has() { python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 does not show $2"; }
 shot() { grim "$out/$1$tag.png"; }
 keys() { $PROBE keys "$@"; }
@@ -236,9 +237,25 @@ files() {
     "$BIN/bloody-files" --choose-program "$dir/arrived.txt" & p=$!; sleep 1.5; has bloody-files Tester; tree bloody-files; shot files-with; kill $p
 }
 
+click() { $PROBE pointer 1280x720 "$(python3 tests/a11y.py bloody-settings --where 180 43 "$1")" w200; }
 press() { python3 tests/a11y.py bloody-settings --press "$@" || fail "pressing $*"; }
 called() { grep -F -- "$1" "$sys/calls" > /dev/null || fail "the system was not asked for: $1"; }
 holds() { grep -Fx -- "$1" "$settings" > /dev/null || fail "the settings do not hold $1"; }
+
+# Stand-ins for systemd, firewalld and the journal, whose system part needs a password.
+units() {
+    export JOURNAL_CALLS="$sys/calls" BLOODY_LIB="$PWD/session" BLOODY_JOURNAL="$sys/journal"
+    mkdir -p "$sys/journal/x"; touch "$sys/journal/x/system.journal"; chmod 000 "$sys/journal/x/system.journal"; cp tests/journalctl "$sys/bin/"
+    cat > "$sys/bin/pkexec" <<'SH'
+#!/bin/sh
+echo "pkexec $*" >> "$JOURNAL_CALLS"; shift
+[ ! -e "${JOURNAL_CALLS%/calls}/refuse" ] || exit 126
+BLOODY_JOURNAL=/none exec "$BLOODY_LIB/read-journal" "$@"
+SH
+    chmod +x "$sys/bin/pkexec"
+    python3 tests/units.py "$sys" system & units=$!; python3 tests/units.py "$sys" own & own=$!
+    for i in $(seq 50); do [ -e "$sys/units-system" ] && [ -e "$sys/units-own" ] && break; sleep 0.1; done
+}
 
 settings() {
     . tests/system.sh; mkdir -p "$XDG_CONFIG_HOME/autostart" "$XDG_DATA_HOME/applications"
@@ -247,10 +264,11 @@ settings() {
     sed 's/Surfer/Diver/' "$XDG_DATA_HOME/applications/surfer.desktop" > "$XDG_DATA_HOME/applications/diver.desktop"
     printf '[Desktop Entry]\nType=Application\nName=Backup\nExec=true\n' > "$XDG_CONFIG_HOME/autostart/backup.desktop"
     if [ -n "${LOOK:-}" ]; then
-        for page in ${PAGES:-network bluetooth looks wallpaper screens sound printers keyboard language access power clock startup programs about}; do
+        units
+        for page in ${PAGES:-network bluetooth looks wallpaper screens sound printers keyboard language access power clock startup programs firewall services logs about}; do
             "$BIN/bloody-settings" $page & p=$!; sleep 1.7; shot "settings-$page"; kill $p; wait $p 2>/dev/null
         done
-        kill $mock; return
+        kill $mock $units $own; return
     fi
     "$BIN/bloody-settings" network & p=$!; sleep 1.5; tree bloody-settings; has bloody-settings "Garden: Password"; has bloody-settings "enp1s0: 192.168.1.20"
     # A wrong password, then the right one; other addresses keep the password.
@@ -285,6 +303,41 @@ settings() {
     kill $p $mock
 }
 
-for app in ${APPS:-calc view edit terminal files settings}; do $app; done
+# The pages about services, the journal and the firewall.
+admin() {
+    . tests/system.sh; units; work=$(mktemp -d)
+    # Each step needs the one before.
+    fail() { echo "FAIL: $*"; tail -5 "$sys/calls"; shot settings-failed; kill $p $mock $units $own; exit 1; }
+    "$BIN/bloody-settings" services & p=$!; sleep 1.5; has bloody-settings "ssh.service, Running"; lacks bloody-settings "broken.service, Failed"; shot settings-services
+    press "ssh.service, Running"; sleep 0.3; shot settings-unit; press "Start with the computer"; called "system DisableUnitFiles [['ssh.service'], 'False']"; called "system Reload []"
+    press Stop; called "system StopUnit ['ssh.service', 'replace']"; sleep 0.8; has bloody-settings "button 'Start'"; press Start; sleep 0.8; has bloody-settings "button 'Restart'"
+    # Without the password nothing happens, and a note says so.
+    touch "$sys/refuse"; press Restart; sleep 0.4; has bloody-settings "the password was not given"; shot settings-refused; rm "$sys/refuse"; press Close
+    press Failed; press "broken.service, Failed" Start; sleep 0.8; has bloody-settings "broken.service did not start properly"
+    # The log of one service, for which the system's journal needs the password.
+    press "Show the log"; sleep 0.8; called "pkexec /usr/lib/bloody-de/read-journal system --lines=500 --unit=broken.service --boot=0"; has bloody-settings "Failed to start: Datei"
+    press Services Running "dbus.service, Running" Stop; sleep 0.3; has bloody-settings "Without it you may lose your work"; shot settings-vital; press Cancel; grep "StopUnit \['dbus" "$sys/calls" && fail "D-Bus was stopped"
+    press "My own"; sleep 0.5; has bloody-settings "pipewire.service, Running"; press All "notes.service, Stopped" "Start at every login"; called "own EnableUnitFiles [['notes.service'], 'False', 'False']"; press Close
+    # Two hundred rows by keyboard.
+    press System; sleep 0.5; press All "backup.timer, Waiting" Close; keys w200 107 w300; has bloody-settings "ssh.service, Running"; shot settings-all
+    press Logs; sleep 0.8; lacks bloody-settings "News"; has bloody-settings "Only errors, "; has bloody-settings "weird: red bytes"; shot settings-logs; tree bloody-settings
+    press "Follow new entries"; sleep 1.5; has bloody-settings "sshd: News 1"; press "Stop following"; sleep 0.5; pgrep -f 'tests/journalctl|bin/journalctl' > /dev/null && fail "journalctl was left behind"
+    press "Everything" "Only errors"; sleep 0.6; has bloody-settings "1 entry"; press "Only errors" "Everything"; sleep 0.6
+    press "Show earlier entries"; sleep 0.8; has bloody-settings "700 entries"
+    press "Save to a file"; sleep 0.4; keys +29 30 -29; $PROBE type "$work/kept.log"; keys w100 28 w600; [ "$(grep -c 'Entry number' "$work/kept.log")" = 696 ] || fail "the log was not saved"
+    touch "$sys/refuse"; press "System log"; sleep 0.6; has bloody-settings "only be read with an administrator"; shot settings-logs-refused; rm "$sys/refuse"; press "Try again"; sleep 0.8; has bloody-settings "Entry number"
+    press Firewall; sleep 0.6; has bloody-settings "enp1s0: public"; shot settings-firewall; tree bloody-settings
+    press "Let in a service" kdeconnect; sleep 0.5; called "system now addService  ['public', 'kdeconnect', 0]"; called "system kept addService 0 ['kdeconnect']"; press "Remove: ssh"; sleep 0.4; called "system kept removeService 0 ['ssh']"
+    press "virbr0: trusted" home; sleep 0.5; called "system now changeZoneOfInterface  ['home', 'virbr0']"; called "system kept removeInterface 2 ['virbr0']"; called "system kept addInterface 1 ['virbr0']"
+    press "enp1s0: public" home; sleep 0.4; called "'zone': 'home'"
+    press "Usual zone: public" home; sleep 0.5; called "system now setDefaultZone  ['home']"; press "Zone: public" home; sleep 0.4; has bloody-settings "Remove: 8080 TCP"; $PROBE pointer 1280x720 s800,400 w300; press "Remove: 8080 TCP"; sleep 0.4; called "system kept removePort 1 ['8080', 'tcp']"
+    press UDP; click Port; $PROBE type 5353; sleep 0.2; press Open; sleep 0.5; called "system kept addPort 1 ['5353', 'udp']"
+    touch "$sys/refuse" "$sys/hide"; press "Remove: 5353 UDP"; sleep 0.5; has bloody-settings "the password was not given"; rm "$sys/refuse" "$sys/hide"
+    cp "$sys/calls" "$out/admin-calls.txt"
+    grep ERROR "$sys/calls" && fail "the services were called wrongly"
+    kill $p $mock $units $own
+}
+
+for app in ${APPS:-calc view edit terminal files settings admin}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code
