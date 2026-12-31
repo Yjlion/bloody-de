@@ -28,4 +28,45 @@ pub fn Ask.done(mut a: Ask) -> Option<str> needs { ipc.Sock } {
     .Some(text)
 }
 
+/// The whole lines printed since the last call, and whether the program has ended. The end of a line may be a
+/// carriage return, which programs use to write their progress over itself.
+pub fn Ask.lines(mut a: Ask) -> (Vec<str>, bool) needs { ipc.Sock } {
+    let Some(c) = std.mem.replace(mut a.conn, .None) else { return ([], true) }
+    // One portion at a time, so that a program that never stops printing leaves time for the window.
+    let over = false
+    for _ in 0..16 {
+        let more: bool = c.fill(0) catch { _ => { over = true; false } }
+        if !more { break }
+    }
+    let out = cut_lines(mut c.rx, over)
+    if over { c.close() } else { a.conn = .Some(move c) }
+    (out, over)
+}
+
+/// Takes whole lines off the front; with `all`, also a last one without an end.
+fn cut_lines(mut rx: std.bytes.Bytes, all: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let n = rx.len()
+    for i in 0..n {
+        let b = rx.byte(i)
+        if b != '\n' && b != '\r' { continue }
+        if i > from { out.push(std.text.from_utf8_lossy(rx.view_range(from, i))) }
+        from = i + 1
+    }
+    if all && from < n { out.push(std.text.from_utf8_lossy(rx.view_range(from, n))); from = n }
+    rx.consume(from)
+    out
+}
+
 pub fn Ask.stop(mut a: Ask) needs { ipc.Sock } { if std.mem.replace(mut a.conn, .None) is .Some(c) { c.close() } }
+
+test "lines are taken once they are whole" {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("one\r\n10%\r20%\rha")
+    let got = cut_lines(mut rx, false)
+    assert got.len() == 3 && got[0] == "one" && got[2] == "20%" && rx.len() == 2
+    rx.push_str("lf\nend")
+    let rest = cut_lines(mut rx, true)
+    assert rest.len() == 2 && rest[0] == "half" && rest[1] == "end" && rx.len() == 0
+}

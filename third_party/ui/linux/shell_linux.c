@@ -839,12 +839,10 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
     uint64_t ts = mono_ns();
     if (compose_key(s, sym, mods, is_repeat, ts)) return;
     int32_t named = named_key_code(sym);
-    // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
-    // and nowhere else.
-    bool primary = (mods & MOD_PRIMARY) != 0;
-    if (primary && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q)) {
-        push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
-    } else if (((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
+    // The chord the shell owns, as the Mac's menu bar owns Enter Full Screen, runs here and
+    // nowhere else.
+    // Ctrl+Q is an ordinary chord here: programs bind it themselves, and a terminal passes it on.
+    if (((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
         if (!is_repeat) (void)toggle_fullscreen(s);
     } else if (named != 0) {
         push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .t_ns = ts });

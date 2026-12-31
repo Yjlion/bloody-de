@@ -2,6 +2,7 @@
 namespace view
 
 enum Msg {
+    Quit
     Settings
     Window(ui.WindowInfo)
     Step(i64)
@@ -160,6 +161,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
     let dialog = s.dialog is .Some(_)
     if dialog && !(m is .Settings | .Window(_) | .Tick | .Printed | .Quiet | .Dialog(_) | .Preview) { return }
     match m {
+        .Quit => cmds.quit()
         .Open => {
             s.playing = false
             let dir = if s.at < s.files.len() { xdg.parent(s.files[s.at]).clone() } else { xdg.user_dir(.Pictures) ?? xdg.home() }
@@ -271,6 +273,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         let none = ui.Mods {}
         let ctrl = ui.Mods { cmd: true }
         v.key(.Left, none, .Step(0 - forward))
+        v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
         v.key(.Right, none, .Step(forward))
         v.key(.PageUp, none, .Step(-1))
         v.key(.PageDown, none, .Step(1))

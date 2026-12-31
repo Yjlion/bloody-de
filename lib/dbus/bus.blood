@@ -11,6 +11,8 @@ pub struct Message {
     pub serial: u32 = 0
     pub reply_to: u32 = 0
     pub no_reply: bool = false
+    /// The user is there to answer: the service may have polkit ask for a password.
+    pub interactive: bool = false
     pub path: str = ""
     pub iface: str = ""
     pub member: str = ""
@@ -45,7 +47,7 @@ pub fn Message.encode(m: Message) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_byte('l')
     out.push_byte(match m.kind { .Call => 1, .Return => 2, .Failure => 3, .Signal => 4 })
-    out.push_byte(if m.no_reply { 1 } else { 0 })
+    out.push_byte((if m.no_reply { 1u8 } else { 0u8 }) | (if m.interactive { 4u8 } else { 0u8 }))
     out.push_byte(1)
     out.push_u32_le(body.len().to_u32())
     out.push_u32_le(m.serial)
@@ -71,7 +73,7 @@ pub fn take(mut rx: std.bytes.Bytes) -> Option<(Message, u64)> fails { Error } {
     if rx.len() < body_at + body_len { return .None }
     let fields = decode(rx.view_range(0, HEAD + fields_len), "yyyyuua(yv)", big)?
     let kind = match rx.byte(1) { 1 => Kind.Call, 2 => Kind.Return, 3 => Kind.Failure, 4 => Kind.Signal, _ => fail bad("unknown message type") }
-    let m = Message { kind, serial: lens[1].int().to_u32(), no_reply: rx.byte(2) & 1 == 1 }
+    let m = Message { kind, serial: lens[1].int().to_u32(), no_reply: rx.byte(2) & 1 == 1, interactive: rx.byte(2) & 4 == 4 }
     let sig = ""
     let nfds: u64 = 0
     for f in fields[6].items() {
@@ -290,6 +292,15 @@ test "a message survives a round trip and waits for all its bytes" {
     assert got.body == m.body
     assert fds == 0
     assert rx.len() == raw.len()
+}
+
+test "the flags travel along" {
+    for (no_reply, interactive) in [(false, false), (true, false), (false, true), (true, true)] {
+        let rx = std.bytes.Bytes.new()
+        rx.push_bytes(Message { kind: .Call, serial: 1, path: "/a", member: "Go", no_reply, interactive }.encode())
+        let .Some((got, _)) = take(mut rx)? else { fail bad("nothing decoded") }
+        assert got.no_reply == no_reply && got.interactive == interactive
+    }
 }
 
 test "address escapes" {
