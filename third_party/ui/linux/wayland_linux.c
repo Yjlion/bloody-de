@@ -894,9 +894,12 @@ static void reset_keyboard_state(LinuxShell *s) {
     compose_reset(s);
     if (s->xkb_st) xkb_state_update_mask(s->xkb_st, 0, 0, 0, 0, 0, 0);
 }
+// Alt pressed and released with nothing in between opens a menu bar.
+static bool alt_alone;
 static void kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_surface *sf) {
     (void)k; (void)ser; (void)sf;
     LinuxShell *s = d;
+    alt_alone = false;
     reset_keyboard_state(s);
     set_focus(s, false);
 }
@@ -922,6 +925,12 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
                               state == WL_KEYBOARD_KEY_STATE_PRESSED, typed)) return;
     }
 #endif
+    if (s->xkb_st) {
+        xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc);
+        bool alt = (sym == XKB_KEY_Alt_L || sym == XKB_KEY_Alt_R) && (xkb_mods(s->xkb_st) & ~MOD_ALT) == 0u;
+        if (state == WL_KEYBOARD_KEY_STATE_PRESSED) alt_alone = alt && !s->ptr_buttons;
+        else if (alt && alt_alone) { alt_alone = false; ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .a = UI_KEY_ALT, .t_ns = mono_ns() }); }
+    }
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         wl_clip_set_serial(s, ser);
         key_down(s, kc);
@@ -1000,6 +1009,7 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
 // Nothing is under a pointer that has left: the scene sees it move outside the window. As on macOS,
 // not while the button is down, when the move would drag what it holds there.
 static void pointer_left(LinuxShell *s) {
+    alt_alone = false;
     bool dragging = s->ptr_buttons != 0u;
     s->ptr_inside = false;
     s->ptr_buttons = 0u;
@@ -1031,6 +1041,7 @@ static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
     (void)p; (void)t;
     LinuxShell *s = d;
+    alt_alone = false;
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
     if (state == WL_POINTER_BUTTON_STATE_PRESSED && button == 0x110u) wl_clip_set_press(s, ser);
     uint32_t btn = 0u;

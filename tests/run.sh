@@ -33,8 +33,8 @@ check servers tests/headless.sh tests/servers.sh
 # The settings show the firewall's page where firewalld is installed.
 export BLOODY_DOCKER_ARGS="-v $root/tests/data/firewalld.service:/usr/lib/systemd/system/firewalld.service:ro"
 check portal tests/headless.sh tests/portal.sh &
-for a in calc view edit terminal files; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
-for a in settings admin packages flatpaks; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
+for a in calc view edit terminal files drag; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
+for a in menubar settings admin packages flatpaks; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
 export BLOODY_DOCKER_ARGS=
 bad=0
 for n in input a11y osk orca dbus ime signin session calc view edit terminal files servers settings admin packages flatpaks portal; do

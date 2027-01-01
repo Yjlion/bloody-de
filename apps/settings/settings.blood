@@ -57,6 +57,7 @@ enum Net { Wifi, Air, Hidden, HiddenGo, Join, Use, Leave, Forget, Save, Manual, 
 enum Print { Add, Again, Go, Main, Test, Pause, Drop, DropSure }
 
 enum Msg {
+    Bar(shell.BarAct)
     Settings
     Window(ui.WindowInfo)
     Page(Page)
@@ -726,10 +727,11 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Settings => if s.ctx.refresh() { let p = s.page; if p is .Startup || p is .Programs || p is .About || p is .Wallpaper { s.enter(p) }; s.accent = shell.color_text(s.ctx.settings.accent); s.paper_color = shell.color_text(s.ctx.settings.wallpaper_color) }
         .Window(info) => {
             s.w = info.w
-            s.h = info.h
+            s.ctx.bar.tall = info.h
             // The panel names a network that somebody wants to join.
             if s.wanted != "" && s.net is .Some(n) { let w = s.wanted.clone(); s.wanted = ""; for i in 0..n.wifi.len() { if n.wifi[i].name == w { cmds.send(.Wifi(i)) } } }
         }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
         .Page(p) => if !(p == s.page) {
             s.ask = .None
             // Whoever comes from a service sees only its entries, whoever comes from here all of them.
@@ -867,6 +869,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Fire(m) => s.fire_do(move m, mut cmds)
     }
     if s.bus_waiting() { s.news(mut cmds) }
+    s.h = s.ctx.bar.room()
     s.fit_lists()
     if std.mem.replace(mut s.picker, .None) is .Some(q) { let p = move q; p.resize(s.w, s.h); p.list.prepare(s.ctx.tr, shell.local_now().date); s.picker = .Some(move p) }
 }
@@ -931,6 +934,7 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
         let title = s.t("settings.title")
         let waiting = s.pics.waiting()
         let _ = r.with_window(ui.app.MAIN, { mut w =>

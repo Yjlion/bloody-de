@@ -1,0 +1,320 @@
+/// The menu bar of a program. It is hidden until Alt or F10 is pressed, unless the settings keep it.
+///
+/// A program builds its `Menus` both for drawing and for `MenuBar.act`, which hands back the message of
+/// the chosen entry.
+namespace shell
+
+pub const MENU_BAR: f32 = 32.0
+const MENU_ROW: f32 = 30.0
+const MENU_LINE: f32 = 9.0
+/// The key the toolkit sends when Alt was pressed and released by itself.
+const ALT_KEY: ui.KeyIn = ui.KeyIn.F { n: 35 }
+
+pub struct MenuItem<Msg> {
+    /// Empty for a line between entries.
+    pub label: str = ""
+    /// Its shortcut, for people to read.
+    pub keys: str = ""
+    /// Set for an entry that is switched on or off.
+    pub on: Option<bool> = .None
+    pub msg: Option<Msg> = .None
+}
+
+pub struct Menu<Msg> { pub title: str, pub items: Vec<MenuItem<Msg>> }
+
+pub struct Menus<Msg> { pub all: Vec<Menu<Msg>> }
+
+pub fn Menus.new<Msg>() -> Menus<Msg> { Menus { all: [] } }
+
+/// Begins another menu; the entries after it go in there.
+pub fn Menus.menu<Msg>(mut m: Menus<Msg>, move title: str) { m.all.push(Menu { title, items: [] }) }
+
+fn Menus.put<Msg>(mut m: Menus<Msg>, move item: MenuItem<Msg>) {
+    let n = m.all.len()
+    if n > 0 { m.all[n - 1].items.push(move item) }
+}
+
+/// An entry. One that cannot be used now has `can` false and stays visible.
+pub fn Menus.item<Msg>(mut m: Menus<Msg>, move label: str, keys: str, move msg: Msg, can: bool = true) {
+    m.put(MenuItem { label, keys: keys.clone(), on: .None, msg: if can { .Some(move msg) } else { .None } })
+}
+
+/// An entry with a tick.
+pub fn Menus.tick<Msg>(mut m: Menus<Msg>, move label: str, keys: str, on: bool, move msg: Msg) { m.put(MenuItem { label, keys: keys.clone(), on: .Some(on), msg: .Some(move msg) }) }
+
+pub fn Menus.line<Msg>(mut m: Menus<Msg>) { m.put(MenuItem { label: "", keys: "", on: .None, msg: .None }) }
+
+pub struct MenuBar {
+    /// Kept visible by the settings.
+    pub always: bool = false
+    /// Hidden although the settings keep it, as in full screen.
+    pub away: bool = false
+    /// The height of the window.
+    pub tall: f32 = 600.0
+    /// What had the keyboard before.
+    pub back: ui.Id = ui.Id.none()
+    /// The keyboard is in the bar.
+    pub on: bool = false
+    priv at: u64 = 0
+    priv open: bool = false
+    priv row: u64 = 0
+}
+
+pub enum BarAct {
+    /// Alt or F10.
+    Wake
+    Shut
+    Title(u64)
+    /// The pointer came over a title.
+    Over(u64)
+    Side(i64)
+    Down(i64)
+    End(bool)
+    Letter(u32)
+    Pick(u64)
+}
+
+pub fn MenuBar.shown(b: MenuBar) -> bool { b.on || (b.always && !b.away) }
+
+/// How much of the window's top the bar takes.
+pub fn MenuBar.taken(b: MenuBar) -> f32 { if b.shown() { MENU_BAR } else { 0.0 } }
+
+/// The height left for the program.
+pub fn MenuBar.room(b: MenuBar) -> f32 { std.num.max<f32>(b.tall - b.taken(), 1.0) }
+
+/// Remembers what has the keyboard, to give it back later. Call it after every change.
+pub fn MenuBar.watch(mut b: MenuBar, now: ui.Id) {
+    if b.on { return }
+    for i in 0u64..12u64 { if now == title_id(i) { return } }
+    b.back = now
+}
+
+fn bar_id() -> ui.Id { ui.Id.root().child("root").child("menubar") }
+fn title_id(i: u64) -> ui.Id { bar_id().child("titles").index(i).child("go") }
+fn row_id(i: u64) -> ui.Id { bar_id().child("under").child("across").child("menu").index(i).child("go") }
+
+fn MenuBar.focus(b: MenuBar) -> ui.Id { if b.open { row_id(b.row) } else { title_id(b.at) } }
+
+fn MenuBar.shut(mut b: MenuBar) { b.on = false; b.open = false; b.row = 0 }
+
+/// The next entry that can be used, starting with `from`.
+fn seek<Msg>(m: Menu<Msg>, from: i64, by: i64) -> u64 {
+    let n = m.items.len().to_i64()
+    if n == 0 { return 0 }
+    for k in 0i64..n {
+        let i = ((from + by * k) % n + n) % n
+        if m.items[i.to_u64()].msg is .Some(_) { return i.to_u64() }
+    }
+    0
+}
+
+/// The entry or title whose name begins with this letter, after the present one.
+fn starting(names: [str], at: u64, ch: u32) -> Option<u64> {
+    let n = names.len()
+    for k in 1..=n {
+        let i = (at + k) % n
+        for c in names[i].lower().chars() { let u: u32 = c; if u == ch { return .Some(i) }; break }
+    }
+    .None
+}
+
+fn labels<Msg>(m: Menu<Msg>) -> Vec<str> { let out: Vec<str> = []; for x in m.items { out.push(if x.msg is .Some(_) { x.label.clone() } else { "" }) }; out }
+fn titles<Msg>(m: Menus<Msg>) -> Vec<str> { let out: Vec<str> = []; for x in m.all { out.push(x.title.clone()) }; out }
+
+/// Does what was asked, moves the keyboard, and returns the message of a chosen entry, for the program to act on.
+pub fn MenuBar.act<Msg: std.Storable>(mut b: MenuBar, move a: BarAct, move menus: Menus<Msg>, mut cmds: ui.Cmds<Msg>) -> Option<Msg> {
+    let n = menus.all.len()
+    if n == 0 { return .None }
+    if b.at >= n { b.at = 0 }
+    match a {
+        .Wake => { if b.on { b.shut(); cmds.focus(b.back); return .None }; b.on = true; b.at = 0; b.open = false }
+        .Shut => { let inner = b.open; b.open = false; if !inner { b.shut(); cmds.focus(b.back); return .None } }
+        .Title(i) => {
+            if b.on && b.open && b.at == i { b.shut(); cmds.focus(b.back); return .None }
+            b.on = true; b.at = std.num.min<u64>(i, n - 1); b.open = true; b.row = seek(menus.all[b.at], 0, 1)
+        }
+        .Over(i) => { if !b.open || b.at == i || i >= n { return .None }; b.at = i; b.row = seek(menus.all[i], 0, 1) }
+        .Side(by) => { b.at = ((b.at.to_i64() + by + n.to_i64()) % n.to_i64()).to_u64(); b.row = seek(menus.all[b.at], 0, 1) }
+        .Down(by) => {
+            if b.open { b.row = seek(menus.all[b.at], b.row.to_i64() + by, by) } else { b.open = true; b.row = seek(menus.all[b.at], if by > 0 { 0 } else { -1 }, by) }
+        }
+        .End(last) => if b.open { b.row = seek(menus.all[b.at], if last { -1 } else { 0 }, if last { -1 } else { 1 }) } else { b.at = if last { n - 1 } else { 0 } }
+        .Letter(ch) => if b.open { if starting(labels(menus.all[b.at]), b.row, ch) is .Some(i) { b.row = i } } else if starting(titles(menus), b.at, ch) is .Some(i) { b.at = i; b.open = true; b.row = seek(menus.all[i], 0, 1) }
+        .Pick(i) => {
+            let at = b.at
+            b.shut()
+            cmds.focus(b.back)
+            let list = move menus
+            if i >= list.all[at].items.len() { return .None }
+            return std.mem.replace(mut list.all[at].items[i].msg, .None)
+        }
+    }
+    cmds.focus(b.focus())
+    .None
+}
+
+/// `Ctrl+Shift+S` with the names the keys have in this language.
+fn key_names(c: Context, keys: str) -> str {
+    let out = ""
+    for part in keys.split("+") {
+        if out != "" { out.push("+") }
+        out.push(match part { "Ctrl" => c.t("menu.ctrl"), "Shift" => c.t("menu.shift"), "Alt" => c.t("menu.alt"), "Enter" => c.t("menu.enter"), "Del" => c.t("menu.del"), "Plus" => "+", "PageUp" => c.t("menu.page_up"), "PageDown" => c.t("menu.page_down"), _ => part.clone() })
+    }
+    // Shortcuts read from left to right in every language.
+    if out == "" { "" } else { "\u{2066}$out\u{2069}" }
+}
+
+/// Like `Context.root`, with the menu bar on top. `free` is false while a question waits for an answer.
+/// `keys` is false for a program that needs Alt and F10 itself.
+pub fn Context.framed<Msg: std.Clone + std.Storable>(c: Context, mut v: ui.View<Msg>, b: MenuBar, menus: Menus<Msg>, free: bool, send: |move BarAct| -> Msg, body: |mut ui.View<Msg>| -> (), keys: bool = true) {
+    c.root(mut v, 0.0) { mut v =>
+        if b.shown() { c.menu_bar(mut v, b, menus, free, send) }
+        body(mut v)
+        if free && keys { v.key(.F { n: 10 }, ui.Mods {}, send(.Wake)); v.key(ALT_KEY, ui.Mods {}, send(.Wake)) }
+    }
+}
+
+fn Context.menu_bar<Msg: std.Clone + std.Storable>(c: Context, mut v: ui.View<Msg>, b: MenuBar, menus: Menus<Msg>, free: bool, send: |move BarAct| -> Msg) {
+    let t = c.look.colors()
+    let none = ui.Mods {}
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.05)
+    let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+    let forward: i64 = if v.rtl() { -1 } else { 1 }
+    let (w, h) = (v.width(), v.height())
+    v.stack("menubar", ui.Box { h: .Fixed { pt: MENU_BAR } }) { mut v =>
+        let wide: Vec<f32> = []
+        for m in menus.all { wide.push(v.measure_text(m.title, font) + 22.0) }
+        let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets.xy(4.0, 3.0) })
+        v.row("titles", ui.Box { style: st, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
+            for i in 0..menus.all.len() {
+                v.col_ix(i, ui.Box { w: .Fixed { pt: wide[i] }, h: .Fill }) { mut v =>
+                    let lit = b.on && b.at == i
+                    let bg = if lit { ui.Color.over_srgb(ground, c.look.accent, 0.28) } else { ground }
+                    let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.07)), color: .Some(if free { t.text } else { t.muted }), radius: 5.0, font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), pad: ui.Insets.xy(4.0, 4.0) })
+                    if free {
+                        v.button_box("go", menus.all[i].title, .Fill, .Fill, face, send(.Title(i)))
+                        v.describe(if lit && b.open { ui.EXPANDED } else { 0u8 }, c.t("menu.menu"))
+                        if b.open { let over = send(.Over(i)); v.on_input_masked(ui.InputMask.of(.Move)) { move e => match e.kind { .Move => .Send(over.clone()), _ => .Pass } } }
+                        v.on_key(.Left, none, send(.Side(0 - forward)))
+                        v.on_key(.Right, none, send(.Side(forward)))
+                        v.on_key(.Down, none, send(.Down(1)))
+                        v.on_key(.Up, none, send(.Down(-1)))
+                        v.on_key(.Home, none, send(.End(false)))
+                        v.on_key(.End, none, send(.End(true)))
+                        v.on_key(.Tab, none, send(.Wake))
+                        v.on_key(.Escape, none, send(.Shut))
+                    } else { v.text_box("go", menus.all[i].title, .Fill, .Fill, face) }
+                }
+            }
+        }
+        if !b.on || !free || b.at >= menus.all.len() { return }
+        for ch in first_letters(if b.open { labels(menus.all[b.at]) } else { titles(menus) }) { v.key(.Char { ch }, none, send(.Letter(ch))) }
+        // Everything below the bar: a press there puts the menu away.
+        let pad = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.col("under", ui.Box { style: pad, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+            v.spacer("bar", .Fixed { pt: 1.0 }, .Fixed { pt: MENU_BAR })
+            let left: f32 = 4.0
+            for i in 0..b.at { left += wide[i] }
+            let menu = menus.all[b.at]
+            let (most, far): (f32, f32) = (80.0, 0.0)
+            for x in menu.items { most = std.num.max<f32>(most, v.measure_text(x.label, font)); far = std.num.max<f32>(far, v.measure_text(key_names(c, x.keys), ui.Font.sized(12.0, ui.FACE_REGULAR))) }
+            let mw = std.num.min<f32>(most + far + 76.0, w - 8.0)
+            let place = v.style(ui.Style { pad: ui.Insets { left: std.num.clamp<f32>(left, 4.0, std.num.max<f32>(w - mw - 4.0, 4.0)), right: 0.0, top: 0.0, bottom: 0.0 } })
+            v.col("across", ui.Box { style: place, h: .Fill, w: .Fill }) { mut v =>
+                if b.open { c.menu_rows(mut v, b, menu, mw, h - MENU_BAR - 8.0, forward, send) }
+            }
+            let shut = send(.Title(b.at))
+            let wake = send(.Wake)
+            let open = b.open
+            v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Send(if open { shut.clone() } else { wake.clone() }), _ => .Pass } }
+        }
+    }
+}
+
+fn Context.menu_rows<Msg: std.Clone + std.Storable>(c: Context, mut v: ui.View<Msg>, b: MenuBar, menu: Menu<Msg>, w: f32, room: f32, forward: i64, send: |move BarAct| -> Msg) {
+    let t = c.look.colors()
+    let none = ui.Mods {}
+    let tall: f32 = 10.0
+    let ticks = false
+    for x in menu.items { tall += if x.label == "" { MENU_LINE } else { MENU_ROW }; if x.on is .Some(_) { ticks = true } }
+    let lead: f32 = if ticks { 32.0 } else { 12.0 }
+    let card = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(t.surface), color: .Some(t.text), radius: 8.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(4.0) })
+    v.scroll("menu", ui.Box { style: card, w: .Fixed { pt: w }, h: .Fixed { pt: std.num.min<f32>(tall, std.num.max<f32>(room, 60.0)) }, gap: 0.0 }) { mut v =>
+        for i in 0..menu.items.len() {
+            let x = menu.items[i]
+            if x.label == "" {
+                let pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0) })
+                v.col_ix(i, ui.Box { style: pad, h: .Fixed { pt: MENU_LINE } }) { mut v => v.decorative(); let ink = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.16)) }); v.col("line", ui.Box { style: ink, h: .Fixed { pt: 1.0 } }) { mut v => v.spacer("fill", .Fill, .Fixed { pt: 1.0 }) } }
+                continue
+            }
+            let can = x.msg is .Some(_)
+            let ink = if can { t.text } else { t.muted.with_alpha(0.6) }
+            let lit = can && i == b.row
+            let bg = if lit { ui.Color.over_srgb(t.surface, c.look.accent, 0.28) } else { t.surface }
+            v.stack_ix(i, ui.Box { h: .Fixed { pt: MENU_ROW } }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.07)), color: .Some(ink), radius: 5.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets { left: lead, right: 12.0, top: 6.0, bottom: 6.0 } })
+                let keys = key_names(c, x.keys)
+                if can {
+                    v.button_box("go", x.label, .Fill, .Fill, face, send(.Pick(i)))
+                    v.describe(if x.on is .Some(on) { if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE } } else { 0u8 }, keys)
+                    v.on_key(.Left, none, send(.Side(0 - forward)))
+                    v.on_key(.Right, none, send(.Side(forward)))
+                    v.on_key(.Down, none, send(.Down(1)))
+                    v.on_key(.Up, none, send(.Down(-1)))
+                    v.on_key(.Home, none, send(.End(false)))
+                    v.on_key(.End, none, send(.End(true)))
+                    v.on_key(.Tab, none, send(.Wake))
+                    v.on_key(.Escape, none, send(.Shut))
+                } else { v.text_box("go", x.label, .Fill, .Fill, face); v.describe(ui.DISABLED, keys) }
+                if x.on is .Some(on) && on {
+                    let pad = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0) })
+                    v.row("tick", ui.Box { style: pad, h: .Fill, align: .Center }) { mut v => v.decorative(); kit.icon(mut v, "mark", "check", 15.0, c.look.accent_text()) }
+                }
+                if keys != "" {
+                    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+                    v.row("keys", ui.Box { style: pad, h: .Fill, align: .Center }) { mut v =>
+                        v.decorative()
+                        v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+                        v.text("text", keys, v.style(ui.Style { color: .Some(if can { t.muted } else { ink }), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn first_letters(names: [str]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in names { for c in n.lower().chars() { let u: u32 = c; if !out.contains(u) { out.push(u) }; break } }
+    out
+}
+
+fn sample() -> Menus<u64> {
+    let m = Menus.new<u64>()
+    m.menu("File"); m.item("Open", "Ctrl+O", 1); m.item("Save", "", 2, false); m.line(); m.item("Quit", "Ctrl+Q", 3)
+    m.menu("View"); m.tick("Full", "", true, 4)
+    m
+}
+
+fn go(mut b: MenuBar, move a: BarAct) -> Option<u64> { let cmds = ui.Cmds.new<u64>(); b.act(move a, sample(), mut cmds) }
+
+test "moving through the menu bar" {
+    let b = MenuBar {}
+    b.tall = 300.0
+    assert !b.shown() && b.room() == 300.0
+    let _ = go(mut b, .Wake)
+    assert b.on && !b.open && b.room() == 300.0 - MENU_BAR
+    let _ = go(mut b, .Down(1)); let _ = go(mut b, .Down(1))
+    // What cannot be used and the line are skipped.
+    assert b.open && b.row == 3
+    let _ = go(mut b, .Down(1))
+    assert b.row == 0
+    let _ = go(mut b, .Letter('q'))
+    assert b.row == 3 && go(mut b, .Pick(3)) == .Some(3) && !b.on
+    let _ = go(mut b, .Title(0)); let _ = go(mut b, .Side(1))
+    assert b.at == 1 && b.open && b.row == 0
+    let _ = go(mut b, .Shut)
+    assert b.on && !b.open
+    let _ = go(mut b, .Shut)
+    assert !b.on && go(mut b, .Title(0)) == .None && go(mut b, .Pick(1)) == .None
+}

@@ -5,6 +5,8 @@ pub struct Context {
     pub settings: Settings
     pub look: kit.Palette
     pub tr: i18n.Catalog
+    /// Programs without a menu bar leave it alone.
+    pub bar: MenuBar
     priv watch: ipc.Watch
     priv dressed: str = ""
 }
@@ -15,7 +17,7 @@ pub fn Context.open() -> Context needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.
     std.sys.Fs.make_dir_all(dir) catch { _ => {} }
     let watch = ipc.Watch.open()
     let _ = watch.add(dir)
-    Context { look: settings.palette(), tr: load_texts(settings), settings, watch }
+    Context { look: settings.palette(), tr: load_texts(settings), bar: MenuBar { always: settings.menu_bar }, settings, watch }
 }
 
 fn load_texts(s: Settings) -> i18n.Catalog needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -32,6 +34,7 @@ pub fn Context.refresh(mut c: Context) -> bool needs { ipc.Sock, std.sys.Env, st
     if next == c.settings { return false }
     if next.language != c.settings.language { c.tr = load_texts(next) }
     c.look = next.palette()
+    c.bar.always = next.menu_bar
     c.settings = move next
     true
 }

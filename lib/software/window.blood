@@ -19,6 +19,7 @@ enum Ask {
 enum Msg {
     Window(ui.WindowInfo)
     Settings
+    Bar(shell.BarAct)
     News
     Tab(Tab)
     Everybody(bool)
@@ -99,6 +100,7 @@ fn State.filter(mut s: State) {
 fn State.has_line(s: State) -> bool { s.tab is .Updates || s.shown.len() > 0 }
 
 fn State.fit(mut s: State) {
+    s.h = s.ctx.bar.room()
     let h = s.h - 60.0 - (if s.has_line() { 40.0 } else { 0.0 }) - (if s.strip() { 44.0 } else { 0.0 })
     let n = s.shown.len()
     s.rows.fit(n, h)
@@ -164,8 +166,9 @@ fn State.over(mut s: State) { s.work = .None; s.loading = false; if s.ask is .Pl
 
 fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     match m {
-        .Window(info) => { s.w = info.w; s.h = info.h; if !std.mem.replace(mut s.begun, true) { cmds.focus(field_id()) } }
+        .Window(info) => { s.w = info.w; s.ctx.bar.tall = info.h; if !std.mem.replace(mut s.begun, true) { cmds.focus(field_id()) } }
         .Settings => { let _ = s.ctx.refresh() }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
         .News => s.news(mut cmds)
         .Tab(t) => if t != s.tab { s.note = ""; s.enter(t); if t is .Find { cmds.focus(field_id()) } }
         .Everybody(on) => if s.work is .None && on != s.fp.system { s.fp.of(on); s.note = ""; let (text, tab) = (s.text.clone(), s.tab); s.enter(tab); if text != "" { s.text = text; if s.tab is .Find { s.load() } } }
@@ -210,8 +213,24 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
 
 // ---- How it looks
 
+fn menus(s: State) -> shell.Menus<Msg> {
+    let m = shell.Menus.new<Msg>()
+    let idle = s.work is .None && !s.missing
+    m.menu(s.t("menu.file"))
+    m.item(s.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(s.t("menu.view"))
+    for (tab, key) in TABS { m.tick(s.t(key), "", tab == s.tab, .Tab(tab)) }
+    if s.flat { m.line(); m.tick(s.t("soft.for_me"), "", !s.fp.system, .Everybody(false)); m.tick(s.t("soft.for_all"), "", s.fp.system, .Everybody(true)) }
+    m.menu(s.t("menu.actions"))
+    m.item(s.t("soft.look"), "", .Look, idle && s.tab is .Updates)
+    m.item(s.t("soft.update_all"), "", .Wish(.Update), idle && s.tab is .Updates && s.items.len() > 0)
+    if s.flat { m.item(s.t("soft.tidy"), "", .Wish(.Tidy), idle) }
+    m.item(s.t("soft.stop"), "", .Stop, s.work is .Some(_))
+    m
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
-    s.ctx.root(mut v, 0.0) { mut v =>
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), s.ask is .None, { move a => Msg.Bar(move a) }, { mut v =>
         v.stack("all", ui.Box { h: .Fill }) { mut v =>
             v.col("main", ui.Box { h: .Fill }) { mut v =>
                 bar(mut v, s)
@@ -225,7 +244,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         if !(s.ask is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
         v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
         v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
-    }
+    })
 }
 
 fn bar(mut v: ui.View<Msg>, s: State) {
@@ -482,6 +501,7 @@ pub fn run(flat: bool, find: str) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
         let title = s.t(if s.flat { "soft.flatpak" } else { "soft.packages" })
         let _ = r.with_window(ui.app.MAIN, { mut w => s.ctx.dress(mut w, title) })
     }

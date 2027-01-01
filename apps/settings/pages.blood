@@ -38,6 +38,8 @@ fn looks(mut v: ui.View<Msg>, s: State) {
         steps(mut v, s, "pointer_size", s.t("looks.cursor_size"), ["24", "32", "48", "64"], now, { i => Msg.Value { key: "appearance.cursor_size", raw: ["24", "32", "48", "64"][i].clone() } })
     }
     small(mut v, s, "note", s.t("looks.theme_note"))
+    group(mut v, s, "bars", "") { mut v => toggle(mut v, s, "menu_bar", s.t("looks.menu_bar"), set.menu_bar, .Flag { key: "appearance.menu_bar", on: !set.menu_bar }) }
+    small(mut v, s, "bars-note", s.t("looks.menu_bar_note"))
 }
 
 fn scale(mut v: ui.View<Msg>, s: State) {

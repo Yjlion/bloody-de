@@ -9,7 +9,8 @@ fn State.place_name(s: State) -> str {
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    s.ctx.root(mut v, 0.0) { mut v =>
+    let quiet = s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None && !s.only_with
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), quiet, { move a => Msg.Bar(move a) }, { mut v =>
         v.stack("all", ui.Box { h: .Fill }) { mut v =>
             v.col("main", ui.Box { h: .Fill }) { mut v =>
                 if !s.only_with {
@@ -31,7 +32,56 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None && s.menu is .None { shortcuts(mut v) }
         if s.menu is .Some(_) || (s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
-    }
+    })
+}
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let (trash, n) = (s.in_trash(), s.list.count())
+    let (some, one) = (n > 0 && !trash, n == 1 && !trash)
+    m.menu(c.t("menu.file"))
+    m.item(c.t("files.window"), "Ctrl+N", .Do(.Window))
+    m.item(c.t("files.new_folder"), "Ctrl+Shift+N", .Do(.NewFolder), !trash)
+    m.item(c.t("files.new_file"), "", .Do(.NewFile), !trash)
+    m.line()
+    m.item(c.t("files.open"), "Enter", .Do(.Open), some)
+    m.item(c.t("files.with"), "", .Do(.With), some)
+    m.item(c.t("files.info"), "Alt+Enter", .Do(.Info), !trash || n > 0)
+    if s.gv.there() { m.line(); m.item(c.t("files.connect"), "", .Do(.Connect)) }
+    m.item(c.t("files.terminal"), "", .Do(.Terminal), !trash)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("files.undo"), "Ctrl+Z", .Do(.Undo))
+    m.line()
+    m.item(c.t("files.cut"), "Ctrl+X", .Do(.Cut), some)
+    m.item(c.t("files.copy"), "Ctrl+C", .Do(.Copy), some)
+    m.item(c.t("files.paste"), "Ctrl+V", .Do(.Paste), !trash)
+    m.item(c.t("files.all"), "Ctrl+A", .Do(.All))
+    m.line()
+    m.item(c.t("files.rename"), "F2", .Do(.Rename), one)
+    if trash { m.item(c.t("files.restore"), "", .Do(.Restore), n > 0); m.item(c.t("files.empty_trash"), "", .Do(.Empty), s.list.items.len() > 0) } else { m.item(c.t("files.to_trash"), "Del", .Do(.Trash), some) }
+    m.item(c.t("files.erase"), "Shift+Del", .Do(.Erase), n > 0)
+    m.menu(c.t("menu.view"))
+    m.tick(c.t("files.as_list"), "", !s.list.grid, if s.list.grid { .Grid } else { .Shut })
+    m.tick(c.t("files.as_grid"), "", s.list.grid, if s.list.grid { .Shut } else { .Grid })
+    m.line()
+    m.item(c.t("menu.larger"), "Ctrl+Plus", .List(.Zoom(1)))
+    m.item(c.t("menu.smaller"), "Ctrl+-", .List(.Zoom(-1)))
+    m.item(c.t("menu.normal"), "Ctrl+0", .List(.Zoom(0)))
+    m.line()
+    m.tick(c.t("files.show_hidden"), "Ctrl+H", s.list.hidden, .Hidden)
+    m.item(c.t("menu.reload"), "F5", .Refresh)
+    m.menu(c.t("menu.go"))
+    m.item(c.t("files.back"), "Alt+←", .Back, s.past.len() > 0)
+    m.item(c.t("files.forward"), "Alt+→", .Forward, s.future.len() > 0)
+    m.item(c.t("files.up"), "Alt+↑", .Up, !trash && s.list.dir != "/")
+    m.line()
+    m.item(c.t("files.home"), "", .Go(s.home.clone()))
+    m.item(c.t("files.path"), "Ctrl+L", .Path)
+    m.item(c.t("files.find"), "Ctrl+F", .Find, !trash)
+    m
 }
 
 fn shortcuts(mut v: ui.View<Msg>) {
@@ -57,7 +107,6 @@ fn shortcuts(mut v: ui.View<Msg>) {
     v.key(.Delete, ui.Mods { shift: true }, .Do(.Erase))
     v.key(.F { n: 2 }, none, .Do(.Rename))
     v.key(.F { n: 5 }, none, .Refresh)
-    v.key(.F { n: 10 }, none, .More)
     v.key(.Enter, alt, .Do(.Info))
     v.key(.Left, alt, .Back)
     v.key(.Right, alt, .Forward)

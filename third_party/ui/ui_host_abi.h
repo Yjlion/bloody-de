@@ -123,6 +123,8 @@
 #define UI_KEY_F10        0xF70D
 #define UI_KEY_F11        0xF70E
 #define UI_KEY_F12        0xF70F
+// Alt pressed and released by itself (F35, which no keyboard has).
+#define UI_KEY_ALT        0xF726
 #define UI_KEY_INSERT     0xF727
 #define UI_KEY_DELETE     0xF728
 #define UI_KEY_HOME       0xF729

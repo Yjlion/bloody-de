@@ -3,6 +3,7 @@ namespace edit
 
 enum Msg {
     Settings
+    Bar(shell.BarAct)
     Window(ui.WindowInfo)
     Area(editor.Act)
     New
@@ -127,6 +128,7 @@ fn State.open(mut s: State, path: str) needs { std.sys.Fs } {
 
 /// Fits the text area into what the bars leave. Call it after every change.
 fn State.fit(mut s: State) needs { ui.WindowHost } {
+    s.h = s.ctx.bar.room()
     if s.dialog is .Some(_) {
         if std.mem.replace(mut s.dialog, .None) is .Some(d) { let p = move d; p.resize(s.w, s.h); s.dialog = .Some(move p) }
         return
@@ -248,7 +250,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
     match m {
         .Settings => { let _ = s.ctx.refresh(); s.set_all() }
         .Window(info) => {
-            s.w = info.w; s.h = info.h
+            s.w = info.w; s.ctx.bar.tall = info.h
             if info.focused && !s.active { s.look_again() }
             if info.focused && s.fresh { s.fresh = false; cmds.focus(text_id()) }
             s.active = info.focused
@@ -258,6 +260,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             if !(a is .Wheel { .. } | .Up) { s.outside = false; if s.paper == "" { s.note = "" } }
             if s.at < s.docs.len() { s.docs[s.at].area.act(move a) }
         }
+        .Bar(a) => { s.more = false; let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { s.outside = false; update(mut s, move x, mut cmds) } }
         .New => { s.blank(); cmds.focus(text_id()) }
         .Open => s.pick(.OpenMany, mut cmds)
         .Save => { let _ = s.save(false, mut cmds) }
@@ -369,7 +372,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    s.ctx.root(mut v, 0.0) { mut v =>
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), s.dialog is .None && s.ask == .None, { move a => Msg.Bar(move a) }, { mut v =>
         if s.dialog is .Some(p) {
             p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) })
         } else {
@@ -388,7 +391,51 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             if s.ask == .None { shortcuts(mut v, s) }
         }
-    }
+    })
+}
+
+/// What the text area does with a key pressed together with Ctrl.
+fn pressed(ch: u32) -> Msg { .Area(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } }) }
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    if s.at >= s.docs.len() { return m }
+    let buf = s.docs[s.at].area.buf
+    m.menu(c.t("menu.file"))
+    m.item(c.t("edit.new"), "Ctrl+N", .New)
+    m.item(c.t("edit.open"), "Ctrl+O", .Open)
+    m.line()
+    m.item(c.t("edit.save"), "Ctrl+S", .Save)
+    m.item(c.t("edit.save_as"), "Ctrl+Shift+S", .SaveAs)
+    m.item(c.t("edit.print"), "Ctrl+P", .Print)
+    m.line()
+    m.item(c.t("menu.close_tab"), "Ctrl+W", .Close(s.at))
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("edit.undo"), "Ctrl+Z", .Undo)
+    m.item(c.t("edit.redo"), "Ctrl+Shift+Z", .Redo)
+    m.line()
+    m.item(c.t("files.cut"), "Ctrl+X", pressed('x'), buf.has_selection())
+    m.item(c.t("files.copy"), "Ctrl+C", pressed('c'), buf.has_selection())
+    m.item(c.t("files.paste"), "Ctrl+V", pressed('v'))
+    m.item(c.t("files.all"), "Ctrl+A", pressed('a'))
+    m.line()
+    m.item(c.t("edit.find"), "Ctrl+F", .Find)
+    m.item(c.t("edit.next"), "F3", .FindStep(true), s.find != "")
+    m.item(c.t("edit.previous"), "Shift+F3", .FindStep(false), s.find != "")
+    m.item(c.t("edit.go_to"), "Ctrl+G", .GoTo)
+    m.menu(c.t("menu.view"))
+    m.tick(c.t("edit.wrap"), "", c.settings.edit_wrap, .Wrap)
+    m.tick(c.t("edit.numbers"), "", c.settings.edit_numbers, .Numbers)
+    m.line()
+    m.item(c.t("menu.larger"), "Ctrl+Plus", .Size(1.0))
+    m.item(c.t("menu.smaller"), "Ctrl+-", .Size(-1.0))
+    m.item(c.t("menu.normal"), "Ctrl+0", .Size(0.0))
+    m.line()
+    m.item(c.t("menu.next_tab"), "Alt+PageDown", .NextTab(1), s.docs.len() > 1)
+    m.item(c.t("menu.previous_tab"), "Alt+PageUp", .NextTab(-1), s.docs.len() > 1)
+    m
 }
 
 fn shortcuts(mut v: ui.View<Msg>, s: State) {
@@ -414,7 +461,6 @@ fn shortcuts(mut v: ui.View<Msg>, s: State) {
     v.key(.F { n: 3 }, none, .FindStep(true))
     v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindStep(false))
     v.key(.F { n: 6 }, none, .Around)
-    v.key(.F { n: 10 }, none, .More)
     v.key(.Tab, ctrl, .NextTab(1))
     v.key(.Tab, both, .NextTab(-1))
     v.key(.PageDown, ui.Mods { opt: true }, .NextTab(1))
@@ -584,6 +630,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
         let d = s.docs[s.at]
         let title = "${if d.area.buf.dirty() { "• " } else { "" }}${d.title} – ${s.ctx.t("edit.title")}"
         let waiting = s.pics.waiting()

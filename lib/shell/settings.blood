@@ -46,6 +46,8 @@ pub struct Settings {
     pub proxy_url: str = ""
     /// What `system.display_args` understands, by the display's name.
     pub displays: Vec<(str, str)> = []
+    /// Programs show their menu bar all the time.
+    pub menu_bar: bool = false
     pub edit_wrap: bool = true
     pub edit_numbers: bool = true
     /// Size of the text in the editor, in points.
@@ -104,6 +106,7 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     if t.get_str("icon_theme") is .Some(v) && theme_name(v) { s.icon_theme = v }
     if t.get_str("cursor_theme") is .Some(v) && theme_name(v) { s.cursor_theme = v }
     if t.get_int("cursor_size") is .Some(n) && n >= 16 && n <= 96 { s.cursor_size = n.to_u64() }
+    if t.get_bool("menu_bar") is .Some(v) { s.menu_bar = v }
     if number(t, "scale") is .Some(v) { s.scale = std.num.clamp(v, 1.0, 2.0) }
     if t.get_str("wallpaper") is .Some(v) { s.wallpaper = v }
     if t.get_str("wallpaper_color") is .Some(v) && parse_color(v) is .Some(c) { s.wallpaper_color = c }

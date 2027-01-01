@@ -4,6 +4,7 @@ namespace terminal
 
 enum Msg {
     Settings
+    Bar(shell.BarAct)
     Window(ui.WindowInfo)
     Act(term.Act)
     /// A tab's program printed something.
@@ -122,6 +123,7 @@ fn State.drop_tab(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) needs { term.Tty
 
 /// Fits the current terminal into what the bars leave.
 fn State.fit(mut s: State) needs { term.Tty, ui.WindowHost } {
+    s.h = s.ctx.bar.room()
     if s.at >= s.tabs.len() { return }
     s.tabs[s.at].t.host = s.host
     s.tabs[s.at].t.size = s.ctx.settings.terminal_size.to_f32()
@@ -139,10 +141,11 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
     match m {
         .Settings => { let _ = s.ctx.refresh() }
         .Window(info) => {
-            s.w = info.w; s.h = info.h
+            s.w = info.w; s.ctx.bar.tall = info.h
             if info.focused && s.fresh { s.fresh = false; cmds.focus(text_id()) }
             s.active = info.focused
         }
+        .Bar(a) => { s.more = false; let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
         .Act(a) => {
             match a {
                 .Focus(on) => s.typing = on
@@ -212,7 +215,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    s.ctx.root(mut v, 0.0) { mut v =>
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), s.ask == .None, { move a => Msg.Bar(move a) }, { mut v =>
         if s.at < s.tabs.len() {
             v.stack("all", ui.Box { h: .Fill }) { mut v =>
                 v.col("main", ui.Box { h: .Fill }) { mut v =>
@@ -225,7 +228,32 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             if s.ask == .None { shortcuts(mut v, s) }
         }
-    }
+    }, false)
+}
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    if s.at >= s.tabs.len() { return m }
+    m.menu(c.t("menu.file"))
+    m.item(c.t("term.new_tab"), "Ctrl+Shift+T", .New)
+    m.item(c.t("menu.close_tab"), "Ctrl+Shift+W", .Close(s.at))
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Shift+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("files.copy"), "Ctrl+Shift+C", .Copy, s.tabs[s.at].t.has_selection())
+    m.item(c.t("files.paste"), "Ctrl+Shift+V", .Paste)
+    m.item(c.t("files.all"), "Ctrl+Shift+A", .All)
+    m.line()
+    m.item(c.t("files.find"), "Ctrl+Shift+F", .Find)
+    m.menu(c.t("menu.view"))
+    m.item(c.t("menu.larger"), "Ctrl+Plus", .Size(1.0))
+    m.item(c.t("menu.smaller"), "Ctrl+-", .Size(-1.0))
+    m.item(c.t("menu.normal"), "Ctrl+0", .Size(0.0))
+    m.line()
+    m.item(c.t("menu.next_tab"), "Ctrl+PageDown", .NextTab(1), s.tabs.len() > 1)
+    m.item(c.t("menu.previous_tab"), "Ctrl+PageUp", .NextTab(-1), s.tabs.len() > 1)
+    m
 }
 
 fn shortcuts(mut v: ui.View<Msg>, s: State) {
@@ -245,7 +273,8 @@ fn shortcuts(mut v: ui.View<Msg>, s: State) {
     v.key(.PageUp, ctrl, .NextTab(-1))
     v.key(.Tab, ctrl, .NextTab(1))
     v.key(.Tab, both, .NextTab(-1))
-    v.key(.F { n: 10 }, ui.Mods { shift: true }, .More)
+    // F10 and Alt belong to the programs in it.
+    v.key(.F { n: 10 }, ui.Mods { shift: true }, if s.ctx.bar.always { .Bar(.Wake) } else { .More })
     // In the terminal Escape belongs to the program.
     if !s.typing { v.key(.Escape, ui.Mods {}, .Escape) }
 }
@@ -394,6 +423,7 @@ fn run() needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, term.Tty, ui.
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
         if s.tabs.len() == 0 { continue }
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
         let title = "${s.name(s.at)} – ${s.ctx.t("term.title")}"
         if s.name(s.at) == s.ctx.t("term.title") { title = s.ctx.t("term.title") }
         let _ = r.with_window(ui.app.MAIN, { mut w =>

@@ -113,6 +113,7 @@ pub const HOST_KEY_F9: i32 = 63244
 pub const HOST_KEY_F10: i32 = 63245
 pub const HOST_KEY_F11: i32 = 63246
 pub const HOST_KEY_F12: i32 = 63247
+pub const HOST_KEY_ALT: i32 = 63270
 pub const HOST_KEY_INSERT: i32 = 63271
 pub const HOST_KEY_DELETE: i32 = 63272
 pub const HOST_KEY_HOME: i32 = 63273
@@ -1414,6 +1415,8 @@ pub fn mac_key(code: i32) -> ui.KeyIn {
     if code >= HOST_KEY_F1 && code <= HOST_KEY_F12 {
         return ui.KeyIn.F { n: (code - HOST_KEY_F1 + 1).to_u8() }
     }
+    // Alt by itself, which menu bars wait for.
+    if code == HOST_KEY_ALT { return ui.KeyIn.F { n: 35 } }
     match code {
         9 => ui.KeyIn.Tab, 13 => ui.KeyIn.Enter, 27 => ui.KeyIn.Escape,
         127 => ui.KeyIn.Backspace, 32 => ui.KeyIn.Space,

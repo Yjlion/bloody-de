@@ -4,6 +4,7 @@ namespace view
 enum Msg {
     Quit
     Settings
+    Bar(shell.BarAct)
     Window(ui.WindowInfo)
     Step(i64)
     First
@@ -179,7 +180,8 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
             s.dialog = .Some(move p)
         }
         .Settings => { let _ = s.ctx.refresh() }
-        .Window(info) => { s.w = info.w; s.h = info.h; if info.scale > 0.0 { s.dpi = info.scale } }
+        .Window(info) => { s.w = info.w; s.ctx.bar.tall = info.h; if info.scale > 0.0 { s.dpi = info.scale } }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
         .Step(by) => { s.playing = false; s.step(by) }
         .First => { s.playing = false; s.at = 0; s.load() }
         .Last => { s.playing = false; if s.files.len() > 0 { s.at = s.files.len() - 1; s.load() } }
@@ -234,6 +236,8 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         }
         .Quiet(old) => if s.note == old && s.shown() && s.paper == "" { s.note = "" }
     }
+    s.ctx.bar.away = s.full
+    s.h = s.ctx.bar.room()
     s.tidy(mut cmds)
 }
 
@@ -250,17 +254,48 @@ fn State.facts(s: State) -> str {
     out
 }
 
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let (some, more, z) = (s.shown(), s.files.len() > 1, s.frame(s.w, std.num.max<f32>(s.h - BAR, 10.0)).z)
+    m.menu(c.t("menu.file"))
+    m.item(c.t("view.open"), "Ctrl+O", .Open)
+    m.item(c.t("view.print"), "Ctrl+P", .Print, some)
+    m.item(c.t("view.wallpaper"), "", .Wallpaper, some)
+    m.item(c.t("view.trash"), "Del", .Trash, s.files.len() > 0)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.view"))
+    m.item(c.t("view.zoom_in"), "Ctrl+Plus", .Zoom(z * 1.25), some)
+    m.item(c.t("view.zoom_out"), "Ctrl+-", .Zoom(z / 1.25), some)
+    m.item(c.t("view.fit"), "Ctrl+0", .Zoom(0.0), some)
+    m.item(c.t("view.actual"), "Ctrl+1", .Zoom(1.0), some)
+    m.line()
+    m.item(c.t("view.left"), "Ctrl+L", .Turn(8), some)
+    m.item(c.t("view.right"), "Ctrl+R", .Turn(6), some)
+    m.line()
+    m.tick(c.t("view.fullscreen"), "F11", s.full, .Full)
+    m.menu(c.t("menu.go"))
+    m.item(c.t("view.previous"), "PageUp", .Step(-1), more)
+    m.item(c.t("view.next"), "PageDown", .Step(1), more)
+    m.item(c.t("menu.first"), "", .First, more)
+    m.item(c.t("menu.last"), "", .Last, more)
+    m.line()
+    m.item(c.t(if s.playing { "view.stop" } else { "view.slideshow" }), "F5", .Show, more)
+    m
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
     let bar = !s.full || s.near
     let w = v.width()
-    let h = std.num.max<f32>(v.height() - (if s.full { 0.0 } else { BAR }), 10.0)
+    let h = std.num.max<f32>(v.height() - s.ctx.bar.taken() - (if s.full { 0.0 } else { BAR }), 10.0)
     let forward: i64 = if s.ctx.tr.rtl { -1 } else { 1 }
     if s.dialog is .Some(p) {
-        s.ctx.root(mut v, 0.0) { mut v => p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) }) }
+        s.ctx.framed(mut v, s.ctx.bar, menus(s), false, { move a => Msg.Bar(move a) }, { mut v => p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) }) })
         return
     }
-    s.ctx.root(mut v, 0.0) { mut v =>
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), true, { move a => Msg.Bar(move a) }, { mut v =>
         let f = s.frame(w, h)
         v.stack("all", ui.Box { h: .Fill }) { mut v =>
             v.col("main", ui.Box { h: .Fill }) { mut v =>
@@ -268,7 +303,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 stage(mut v, s, f, w, h)
             }
             if s.full && bar { bar_row(mut v, s, f.z, w) }
-            if s.note != "" { note(mut v, s, w, v.height()) }
+            if s.note != "" { note(mut v, s, w, s.h) }
         }
         let none = ui.Mods {}
         let ctrl = ui.Mods { cmd: true }
@@ -294,7 +329,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(.F { n: 11 }, none, .Full)
         v.key(.Escape, none, .Leave)
         v.key(.Delete, none, .Trash)
-    }
+    })
 }
 
 /// The picture and what the pointer does on it.
@@ -403,6 +438,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
         let title = if s.name() == "" { s.ctx.t("view.title") } else { "${s.name()} – ${s.ctx.t("view.title")}" }
         let waiting = s.pics.waiting()
         let _ = r.with_window(ui.app.MAIN, { mut w =>

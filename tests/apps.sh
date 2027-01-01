@@ -292,6 +292,35 @@ XML
     kill $desk; cat "$got"
 }
 
+# Alt or F10 shows the menu bar, the settings can keep it, and the terminal needs that setting.
+menubar() {
+    shown() { has "$1" "Quit"; }
+    hidden() { lacks "$1" "Quit"; }
+    "$BIN/bloody-calc" & p=$!; sleep 1.5; lacks bloody-calc "File"; lacks bloody-calc "asin"
+    keys 56 w300; has bloody-calc "File"; hidden bloody-calc; keys 106 w100 108 w300; shot menu-calc; python3 tests/a11y.py bloody-calc | grep "'Basic'.*focused" > /dev/null || fail "the entry has no keyboard"
+    keys 108 w100 28 w400; has bloody-calc "asin"; lacks bloody-calc "File"
+    # The keyboard is back where it was. Alt with something else does nothing.
+    $PROBE type '6*7'; keys w100 28 w300; has bloody-calc "42"; keys +56 106 -56 w300; lacks bloody-calc "File"
+    keys +56 w100; $PROBE pointer 1280x720 640,300 w100; keys -56 w300; lacks bloody-calc "File"
+    keys 68 w200 1 w300; lacks bloody-calc "File"; keys 68 w200 33 w300; shown bloody-calc; keys 1 w200; hidden bloody-calc; has bloody-calc "File"; keys 1 w300; lacks bloody-calc "File"; kill $p
+    # By name of the entry, with lines and entries that cannot be used in between.
+    echo "one two" > "$HOME/a.txt"; "$BIN/bloody-edit" "$HOME/a.txt" & p=$!; sleep 1.5
+    keys 68 w200 106 w100 108 w300; shot menu-edit; has bloody-edit "Select all"; keys 31 w100 28 w300; $PROBE type 'three'; keys w100 +29 31 -29 w400
+    [ "$(cat "$HOME/a.txt")" = three ] || fail "Select all from the menu: $(cat "$HOME/a.txt")"; kill $p
+    # Kept by the settings: the pointer opens, changes over and chooses.
+    printf '[appearance]\nmenu_bar = true\n' > "$settings"; mkdir -p "$HOME/some/Box"
+    "$BIN/bloody-files" "$HOME/some" & p=$!; sleep 1.5; has bloody-files "File"; shot menu-files-bar
+    at() { python3 tests/a11y.py "$1" --where ${3:-170} ${4:-65} "$2"; }
+    file=$(at bloody-files File); view=$(at bloody-files View); $PROBE pointer 1280x720 "$file" w400; shown bloody-files; shot menu-files
+    $PROBE pointer 1280x720 "m$view" w400; shot menu-files-view; hidden bloody-files; has bloody-files "Show hidden files"
+    $PROBE pointer 1280x720 "$(at bloody-files "Show as a grid")" w400; shot menu-files-grid; lacks bloody-files "Show hidden files"; has bloody-files "File"
+    $PROBE pointer 1280x720 "$file" w300 640,500 w300; hidden bloody-files; kill $p
+    "$BIN/bloody-terminal" -e sh -c 'stty raw -echo; echo ready; dd bs=1 count=5 2>/dev/null | od -An -c > "$HOME/f10"; sleep 30' & p=$!; sleep 1.5; has bloody-terminal "File"; shot menu-term
+    keys 56 w200 68 w400; [ "$(tr -d ' ' < "$HOME/f10")" = '033[21~' ] || fail "F10 in the terminal: $(cat "$HOME/f10")"
+    keys +42 68 -42 w200 108 w300; has bloody-terminal "Close tab"; shot menu-term-open; kill $p
+    printf '' > "$settings"
+}
+
 click() { $PROBE pointer 1280x720 "$(python3 tests/a11y.py bloody-settings --where 180 43 "$1")" w200; }
 who=bloody-settings
 press() { python3 tests/a11y.py $who --press "$@" || fail "pressing $*"; }
@@ -451,6 +480,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag settings admin packages flatpaks}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code
