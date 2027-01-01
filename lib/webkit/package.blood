@@ -1,6 +1,6 @@
-/// `web`: web pages drawn by WPE WebKit on a thread of its own, without a window of their own.
+/// `webkit`: web pages drawn by WPE WebKit on a thread of its own, without a window of their own.
 Package {
-    name: "web"
+    name: "webkit"
     caps: []
     ffi: Ffi {
         symbols: ["bloody_web_*"]

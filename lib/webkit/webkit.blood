@@ -1,5 +1,5 @@
 /// The thread that web pages live on. Messages to and from it are fields separated by 0x1f.
-namespace web
+namespace webkit
 
 pub extern service Engine {
     priv fn start() -> i32 = "bloody_web_start"

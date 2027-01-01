@@ -26,7 +26,8 @@ def find_app(name, wait=8.0):
         desktop = Atspi.get_desktop(0)
         for i in range(desktop.get_child_count()):
             app = desktop.get_child_at_index(i)
-            if app and app.get_name() == name and app.get_child_count() > 0:
+            # Newer web engines show their pages as a second program of the same name.
+            if app and app.get_name() == name and app.get_child_count() > 0 and app.get_toolkit_name() != "WPEPlatform":
                 return app
         pump(0.1)
     sys.exit(f"FAIL: {name} is not on the accessibility bus")

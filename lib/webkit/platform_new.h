@@ -2,6 +2,8 @@
 #include <wpe/headless/wpe-headless.h>
 #include <wpe/wpe-platform.h>
 
+#define PLATFORM_MENUS 1
+
 static WPEDisplay *the_display;
 
 static bool platform_start(char **why) {
@@ -24,11 +26,20 @@ static void on_rendered(WPEView *view, WPEBuffer *buffer, Surface *s) {
     s->drawn(s->data, p, len, w, h, stride);
 }
 
+// A display in memory has no window to enlarge; the program does that, and the page only has to be told.
+static gboolean on_full(WPEToplevel *top, gboolean full) {
+    WPEToplevelState now = wpe_toplevel_get_state(top);
+    wpe_toplevel_state_changed(top, full ? now | WPE_TOPLEVEL_STATE_FULLSCREEN : now & ~WPE_TOPLEVEL_STATE_FULLSCREEN);
+    return TRUE;
+}
+
 static WPEView *wpe_of(Surface *s) { return webkit_web_view_get_wpe_view(s->web); }
 
 static void platform_view(Surface *s, WebKitNetworkSession *session, WebKitSettings *settings, WebKitUserContentManager *content, WebKitWebView *related) {
-    s->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", the_display, "settings", settings, "user-content-manager", content,
-        related ? "related-view" : "network-session", related ? (void *)related : (void *)session, NULL);
+    s->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "settings", settings, "user-content-manager", content,
+        related ? "related-view" : "network-session", related ? (void *)related : (void *)session, related ? NULL : "display", the_display, NULL);
+    WPEToplevel *top = wpe_view_get_toplevel(wpe_of(s));
+    if (top) WPE_TOPLEVEL_GET_CLASS(top)->set_fullscreen = on_full;
     g_signal_connect(wpe_of(s), "buffer-rendered", G_CALLBACK(on_rendered), s);
 }
 
@@ -62,4 +73,23 @@ static void platform_wheel(Surface *s, double x, double y, double dx, double dy,
 static void platform_key(Surface *s, uint32_t keyval, uint32_t code, bool down, int held) {
     give(s, wpe_event_keyboard_new(down ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, wpe_of(s), WPE_INPUT_SOURCE_KEYBOARD, ms(), mods_of(held), code, keyval));
 }
+static void platform_dark(bool on) { wpe_settings_set_boolean(wpe_display_get_settings(the_display), WPE_SETTING_DARK_MODE, on, WPE_SETTINGS_SOURCE_APPLICATION, NULL); }
+
+// The clipboard the pages see. It is only in memory; the program passes texts on in both directions.
+static void platform_give(const char *text) {
+    WPEClipboardContent *c = wpe_clipboard_content_new();
+    wpe_clipboard_content_set_text(c, text);
+    wpe_clipboard_set_content(wpe_display_get_clipboard(the_display), c);
+    wpe_clipboard_content_unref(c);
+}
+static char *platform_taken(void) {
+    static gint64 seen = -1;
+    WPEClipboard *c = wpe_display_get_clipboard(the_display);
+    gint64 now = wpe_clipboard_get_change_count(c);
+    if (now == seen) return NULL;
+    seen = now;
+    gsize n = 0;
+    return wpe_clipboard_read_text(c, "text/plain;charset=utf-8", &n);
+}
+
 static void platform_free(Surface *s) { (void)s; }

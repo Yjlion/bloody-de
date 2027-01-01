@@ -693,6 +693,68 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords player documents}; do $app; done
+# The pages are in tests/web.py, and what happens on them ends up in $d/log.
+web() {
+    who=bloody-web; d=$(mktemp -d); mkdir -p "$HOME/Downloads"; python3 -I tests/web.py "$d" & server=$!
+    for i in $(seq 50); do python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8800))' 2>/dev/null && break; sleep 0.1; done
+    told() { for i in $(seq 30); do grep -Fx -- "$1" "$d/log" > /dev/null && return; sleep 0.1; done; fail "the page did not notice: $1"; }
+    soon() { for i in $(seq 40); do python3 tests/a11y.py $who | grep -F -- "$1" > /dev/null && return; sleep 0.1; done; has $who "$1"; }
+    reads() { for i in $(seq 30); do python3 tests/a11y.py $who --read "$1" 2>/dev/null | grep -F -- "$2" > /dev/null && return; sleep 0.1; done; fail "$1 does not read $2"; }
+    copied() { keys +29 38 -29 w200 111 +29 47 -29 w300; python3 tests/a11y.py $who --read "Address or search" | grep -F -- "$1" > /dev/null || fail "not copied: $1, but $(python3 tests/a11y.py $who --read "Address or search")"; keys 1 w300; }
+    # A place on the page, whose corner is below the tabs and the address.
+    on() { x=$1; y=$2; shift 2; $PROBE pointer 1280x720 $((x + 90)),$((y + 115)) "$@" w300; }
+    visit() { keys +29 38 -29 w200; $PROBE type "$1"; keys 28 w900; }
+    page=http://localhost:8800
+    "$BIN/$who" $page/ & p=$!; if [ -n "${LOOK:-}" ]; then sleep 4; else soon "Web page: Trees & co"; sleep 1; fi; shot web
+    if [ -n "${LOOK:-}" ]; then
+        on 100 225; sleep 0.5; shot web-ask; keys 1 w300; on 340 275; sleep 0.5; shot web-list; keys 1 w300; on 100 325; sleep 0.5; shot web-strip; on 120 375; sleep 0.5; shot web-note
+        visit https://localhost:8843/; sleep 1; shot web-cert; visit http://localhost:8899/; shot web-failed
+        keys +29 51 -29 w500; shot web-prefs; keys 1 w200 +29 32 -29 w300 +29 35 -29 w500; shot web-history; keys +29 36 -29 w500; shot web-loads; keys +29 20 -29 w500; shot web-start; keys 68 w500; shot web-menu; kill $p $server; return
+    fi
+    reads "Web page: Trees & co" "Birch, oak and birch again."; tree $who
+    # Questions of the page.
+    on 100 225; soon "localhost:8800 says"; has $who "Your favourite tree?"; shot web-ask; keys +29 30 -29 w100; $PROBE type birch; keys 28; told "answer birch"
+    on 340 225; soon "Hello <b>there</b>"; keys 28; told alerted
+    on 560 225; soon "Really?"; press Cancel; told "sure false"; on 560 225; soon "Really?"; press OK; told "sure true"
+    # Typing, and the clipboard both ways.
+    on 100 275; $PROBE type "ash tree"; told "typed ash tree"; keys +29 30 -29 +29 46 -29 w600; copied "ash tree"; keys +29 38 -29 w200; $PROBE type "from outside"; keys +29 30 -29 +29 46 -29 w200 1 w300; on 100 275; keys +29 30 -29 +29 47 -29 w500; told "typed from outside"
+    on 340 275; sleep 0.4; has $who "elm"; shot web-list; keys 108 28 w300; told "chose elm"
+    printf 'a leaf' > "$HOME/Downloads/leaf.txt"; on 510 275; sleep 0.8; has $who leaf.txt; shot web-file; keys 102 w200 28; told "file leaf.txt a leaf"
+    on 100 325; soon "wants to know where you are"; shot web-strip; press "Don’t allow"; told "no place 1"
+    # Scrolling, and keys that pages use.
+    on 300 450 s300,500 s300,500 s300,500; sleep 0.6; grep '^at [1-9]' "$d/log" > /dev/null || fail "the page does not scroll"; on 800 20; keys 60; told "key F2"; keys 102 w500
+    # Full screen belongs to the page until Escape.
+    on 340 325; sleep 1.2; told "full 1280 720"; shot web-full; lacks $who "Address or search"; keys 1 w800; soon "Address or search"
+    # Tabs: links, windows that pages open, closing and opening again.
+    on 300 175; soon "Web page: Second"; has $who "Close Second"; shot web-tabs; keys +29 17 -29 w500; soon "Web page: Trees & co"; keys +29 +42 20 -42 -29 w900; soon "Web page: Second"; keys +29 15 -29 w400; soon "Web page: Trees & co"
+    on 560 325; told "opened true"; soon "Web page: Second"; keys +29 17 -29 w400; soon "Web page: Trees & co"; $PROBE pointer 1280x720 r190,290 w400; has $who "Copy link address"; shot web-context; press "Copy link address"; sleep 0.3; copied "$page/second"
+    on 100 175; soon "Web page: Second"; keys +56 105 -56; soon "Web page: Trees & co"; press Forward; soon "Web page: Second"; press Back; soon "Web page: Trees & co"
+    keys +29 33 -29 w300; $PROBE type birch; soon "Found: 2"; shot web-find; keys 28 w200 1 w200; lacks $who "Found: 2"
+    keys +29 13 -29 w500; has $who "110%"; keys +29 11 -29 w300; lacks $who "110%"
+    # Other programs are asked about, and files go to the downloads under a harmless name.
+    on 300 375; soon "Open another program?"; has $who "mailto:ana@example.org"; shot web-outside; press Cancel
+    on 40 375; soon "Downloaded"; ls "$HOME/Downloads"; [ "$(wc -c < "$HOME/Downloads/lea ves.txt")" = 7000 ] || [ -n "$(find "$HOME" -name '*lea ves.txt' -size 7000c)" ] || fail "the file did not arrive"
+    visit $page/slow; keys +29 36 -29 w600; has $who " of 50 MB"; shot web-loads; press Cancel; told "slow was stopped"; has $who Cancelled; keys +29 17 -29 w400
+    # A name and a password, and a page one may not want to leave.
+    visit $page/locked; soon "Sign in to"; $PROBE type ana; keys 15 w100; $PROBE type wrong; keys 28; soon "was not accepted"; shot web-name; $PROBE type ana; keys 15 w100; $PROBE type sesame; keys 28; soon "Web page: Inside"
+    visit $page/leave; on 100 275; $PROBE type a; visit $page/second; soon "Leave this page?"; press Stay; sleep 0.3; has $who "Web page: Leaving"; visit $page/second; soon "Leave this page?"; press Leave; soon "Web page: Second"
+    # Certificates nobody vouches for, and addresses where nobody is.
+    visit https://localhost:8843/; soon "cannot prove who it is"; shot web-cert; press "Open it anyway"; soon "Web page: Trees & co"; soon "you accepted a bad certificate"
+    visit localhost:8899; soon "cannot be reached"; shot web-failed; visit $page/dark; reads "Web page: Colours" "Likes"
+    # Bookmarks, history and suggestions.
+    visit $page/second; keys +29 32 -29 w300; keys +29 24 -29 w200 1 w300; keys +29 +42 24 -42 -29 w600; has $who Second; shot web-marks; keys +29 35 -29 w600; has $who "Trees & co"; $PROBE pointer 1280x720 300,140 w100; $PROBE type seco; sleep 0.4; shot web-history; press "Remove some"; sleep 0.2; has $who "Remove Second"
+    keys +29 20 -29 w400; has $who "Often visited"; shot web-start; $PROBE type tre; sleep 0.4; shot web-hints; keys 108 28; soon "Web page: Trees & co"
+    # A second start opens a tab here, and the private window is a program of its own that keeps nothing.
+    "$BIN/$who" $page/second; sleep 1.2; has $who "Web page: Second"
+    kill $p; wait $p 2>/dev/null; grep second "$XDG_DATA_HOME/bloody-de/web/history" > /dev/null || fail "the history is not kept"
+    "$BIN/$who" & p=$!; sleep 2; has $who "Often visited"; visit $page/; grep 'GET / .*seen=1' "$d/log" > /dev/null || fail "cookies are not kept"
+    keys +29 51 -29 w400; has $who DuckDuckGo; shot web-prefs; press "Open the tabs from last time"; sleep 0.3; holds 'restore = true'; press "Clear browsing data…"; sleep 0.3; press Clear; soon "was cleared"; keys +29 35 -29 w500; has $who "No pages visited yet"
+    kill $p; wait $p 2>/dev/null; "$BIN/$who" & p=$!; soon "Web page: Trees & co"; kill $p; wait $p 2>/dev/null
+    : > "$d/log"; "$BIN/$who" --private $page/ & p=$!; soon "Web page: Trees & co"; sleep 1; grep seen=1 "$d/log" && fail "the private window has old cookies"; has $who "Private window"; shot web-private; visit $page/leave; kill $p; wait $p 2>/dev/null
+    grep -r /leave "$XDG_DATA_HOME/bloody-de/web" && fail "the private window left something behind"
+    sleep 1; pgrep -f WPEWebProcess > /dev/null && fail "a helper stayed behind"; kill $server; who=bloody-settings
+}
+
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords player documents web}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

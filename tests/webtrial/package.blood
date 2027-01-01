@@ -1,9 +1,0 @@
-/// Shows one web page in a window: the smallest use of `web`.
-Package {
-    name: "webtrial"
-    deps: [
-        Dep { name: "ui", allow_ffi: true }
-        Dep { name: "ui.app", allow_ffi: true }
-        Dep { name: "web", allow_ffi: true }
-    ]
-}
