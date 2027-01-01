@@ -366,6 +366,42 @@ characters() {
     "$BIN/$who" & p=$!; sleep 2; has $who "U+20AC"; has $who "Font: Noto Sans Mono"; kill $p; who=bloody-settings
 }
 
+# Harmful and damaged archives first, without a window.
+archive() {
+    who=bloody-archive; dir=$(mktemp -d); python3 tests/archive.py make "$dir"
+    if [ -n "${LOOK:-}" ]; then
+        "$BIN/$who" "$dir/holiday.zip" & p=$!; sleep 2; shot archive; kill $p; "$BIN/$who" --compress "$dir/holiday.zip" & p=$!; sleep 2; shot archive-new; kill $p; return
+    fi
+    python3 tests/archive.py check "$BIN/$who" "$dir" || fail "the archiver's helper"
+    "$BIN/$who" "$dir/holiday.zip" & p=$!; sleep 2; shot archive; tree $who; has $who "Photos"; has $who "notes.txt"; has $who "2 items"
+    # Into folders, by the keyboard, and back.
+    keys 108 28 w400; has $who "Beach"; lacks $who "notes.txt"; keys 14 w300; has $who "notes.txt"
+    keys +29 33 -29 w300; $PROBE type 'WO.t'; sleep 0.4; has $who "two.txt"; lacks $who "notes.txt"; shot archive-find; keys 1 w300; has $who "notes.txt"
+    keys +29 20 -29 w800; has $who "The archive is undamaged"
+    # A file opens from a copy.
+    keys 107 107 28 w1500; cat "${XDG_CACHE_HOME:-$HOME/.cache}"/bloody-de/archive/*/notes.txt | grep towels > /dev/null || fail "notes.txt was not taken out to be opened"
+    # One folder of it, to where the dialog begins.
+    keys 102 w200
+    mkdir "$dir/target"; press "Extract…"; sleep 0.6; has $who "Choose where to extract"; $PROBE type targ; sleep 0.3; shot archive-into; press "Extract here"; sleep 1; has $who "Extracted: "
+    [ "$(cat "$dir/target/Photos/list.txt" 2>/dev/null)" = "$(printf 'one\ntwo')" ] || { ls -R "$dir/target"; fail "nothing was extracted"; }
+    [ ! -e "$dir/target/notes.txt" ] || fail "more was extracted than was picked"; has $who "Show in Files"
+    kill $p; wait $p 2>/dev/null
+    # A password, wrong and then right.
+    "$BIN/$who" "$dir/secret.zip" & p=$!; sleep 1.5; keys +29 20 -29 w800; has $who "is protected with a password"; shot archive-password
+    $PROBE type 'wrong'; keys 28 w800; has $who "That was not the right password"; kill $p; wait $p 2>/dev/null
+    "$BIN/$who" "$dir/fake.zip" & p=$!; sleep 1.5; has $who "This is not an archive that can be read"; shot archive-fake; kill $p; wait $p 2>/dev/null
+    # What the file manager starts.
+    mkdir "$dir/here"; cp "$dir/several.tar.gz" "$dir/holiday.zip" "$dir/here"; "$BIN/$who" --extract-here "$dir/here/several.tar.gz" "$dir/here/holiday.zip" & p=$!; wait $p
+    [ -e "$dir/here/several/two" ] && [ -e "$dir/here/holiday/notes.txt" ] || fail "extracting without questions"
+    cp "$dir/evil.tar" "$dir/here"; "$BIN/$who" --extract-here "$dir/here/evil.tar" & p=$!; sleep 2; has $who "Left out, because it would end up outside the folder"; shot archive-refused; press Close; wait $p
+    "$BIN/$who" --compress "$dir/here/several" "$dir/here/holiday.zip" & p=$!; sleep 2; tree $who; has $who "Contents of the archive"; $PROBE type 2; sleep 0.3; shot archive-new
+    press "tar.zst"; sleep 0.3; has $who "Only zip archives can have a password"; press zip; sleep 0.2; press Create; wait $p
+    python3 -c 'import sys, zipfile; n = zipfile.ZipFile(sys.argv[1]).namelist(); sys.exit(n != ["several/", "several/one", "several/two", "holiday.zip"])' "$dir/here/here2.zip" || fail "here2.zip is not as it should be"
+    # From the file manager itself.
+    who=bloody-files; PATH="$BIN:$PATH" "$BIN/$who" "$dir/here/several.tar.gz" & p=$!; sleep 2; $PROBE pointer 1280x720 r440,357 w400; shot archive-files; press "Extract here"; sleep 2; [ -e "$dir/here/several (2)/one" ] || fail "the file manager did not extract"; kill $p
+    who=bloody-settings
+}
+
 # A laptop made of files, and then the real computer, whatever that is.
 hardware() {
     who=bloody-hardware; pc=$(mktemp -d); python3 tests/hardware.py "$pc"; export BLOODY_HARDWARE=$pc
@@ -531,6 +567,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

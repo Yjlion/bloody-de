@@ -1,0 +1,206 @@
+/// The windows of the archiver.
+namespace archive
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let free = !s.busy()
+    let some = s.page == .Browse && s.items.len() > 0
+    m.menu(c.t("menu.file"))
+    m.item(c.t("archive.new"), "Ctrl+N", .New, free)
+    m.item(c.t("archive.open"), "Ctrl+O", .Open, free)
+    m.line()
+    m.item(c.t("archive.extract_to"), "Ctrl+E", .Extract, free && some)
+    m.item(c.t("archive.test"), "Ctrl+T", .Test, free && some)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    if s.page != .Browse { return m }
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("files.all"), "Ctrl+A", .List(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }), some)
+    m.item(c.t("files.find"), "Ctrl+F", .Find, some)
+    m.menu(c.t("menu.view"))
+    m.item(c.t("menu.larger"), "Ctrl+Plus", .List(.Zoom(1)))
+    m.item(c.t("menu.smaller"), "Ctrl+-", .List(.Zoom(-1)))
+    m.item(c.t("menu.normal"), "Ctrl+0", .List(.Zoom(0)))
+    m.line()
+    m.item(c.t("files.up"), "Alt+↑", .Up, s.dir != "")
+    m.item(c.t("menu.reload"), "F5", .Reload, free && s.file != "")
+    m
+}
+
+/// A name keeps its own direction within a sentence.
+fn own(t: str) -> str { "\u{2068}$t\u{2069}" }
+
+fn plain(ink: ui.Color, size: f32 = 13.0) -> ui.Style { ui.Style { color: .Some(ink), font: ui.Font.sized(size, ui.FACE_REGULAR) } }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), s.open_view(), { move a => Msg.Bar(move a) }, { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            if s.picker is .Some(p) { p.draw(mut v, "dialog", s.ctx.tr, look, s.marks, { move a => Msg.Dialog(move a) }); return }
+            match s.page { .Browse => browse(mut v, s), .Make => form(mut v, s), .Here => here(mut v, s) }
+            if s.asking { question(mut v, s) }
+        }
+        let ctrl = ui.Mods { cmd: true }
+        v.key(.Char { ch: 'q' }, ctrl, .Quit)
+        v.key(.Char { ch: 'w' }, ctrl, .Quit)
+        if !s.open_view() { return }
+        v.key(.Escape, ui.Mods {}, .Shut)
+        if s.page == .Here { return }
+        v.key(.Char { ch: 'n' }, ctrl, .New)
+        v.key(.Char { ch: 'o' }, ctrl, .Open)
+        if s.page != .Browse { return }
+        v.key(.Char { ch: 'e' }, ctrl, .Extract)
+        v.key(.Char { ch: 't' }, ctrl, .Test)
+        v.key(.Char { ch: 'f' }, ctrl, .Find)
+        v.key(.F { n: 5 }, ui.Mods {}, .Reload)
+        v.key(.Up, ui.Mods { opt: true }, .Up)
+    })
+}
+
+fn browse(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let has = s.items.len() > 0
+    v.col("main", ui.Box { h: .Fill }) { mut v =>
+        v.row("top", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) }), h: .Fixed { pt: TOP }, gap: 6.0, align: .Center }) { mut v =>
+            kit.icon_button(mut v, "up", s.ctx.t("files.up"), "up", .Md, .Ghost, look, .Up)
+            if s.file != "" { folder.draw_crumbs(mut v, "crumbs", "/${s.dir}", s.ctx.tr, look, "/", s.w - 420.0, { d => Msg.Go(d.clone()) }, xdg.base(s.file)) } else { v.spacer("lead", .Fill, .Fixed { pt: 1.0 }) }
+            if has { kit.icon_button(mut v, "find", s.ctx.t("files.find"), "search", .Md, .Ghost, look, .Find) }
+            kit.button(mut v, "open", s.ctx.t("archive.open"), .{ kind: .Secondary }, look, .Open)
+            kit.button(mut v, "new", s.ctx.t("archive.new"), .{ kind: .Secondary }, look, .New)
+            if has { kit.button(mut v, "extract", s.ctx.t("archive.extract_to"), .{ kind: .Primary }, look, .Extract) }
+        }
+        if s.finding {
+            v.row("finder", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 8.0 } }), h: .Fixed { pt: FINDER }, align: .Center }) { mut v => kit.input(mut v, "text", s.ctx.t("archive.find"), s.find, look, { move x => Msg.FindText(x) }); v.on_key(.Escape, ui.Mods {}, .Find) }
+        }
+        if s.list.items.len() > 0 { s.list.draw(mut v, "list", s.ctx.tr, look, s.marks, s.marks, { move a => Msg.List(move a) }) } else {
+            v.col("list", ui.Box { h: .Fixed { pt: s.list.h } }) { mut v =>
+                let why = if s.busy() { "archive.reading" } else if s.wrong != "" { "" } else if s.file == "" { "archive.nothing_open" } else if s.find != "" { "archive.none" } else { "archive.empty" }
+                v.text_box("none", if why == "" { "" } else { s.ctx.t(why) }, .Fill, .Fill, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), pad: ui.Insets { left: 24.0, right: 24.0, top: s.list.h * 0.4, bottom: 0.0 } }))
+            }
+        }
+        if s.extra() > 0.0 { trouble(mut v, s, s.extra()) }
+        v.row("foot", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 6.0) }), h: .Fixed { pt: FOOT }, gap: 10.0, align: .Center }) { mut v =>
+            if s.busy() { progress(mut v, s, 160.0); return }
+            let n = s.list.count()
+            let text = if s.note != "" { s.note.clone() } else if n > 0 { s.ctx.tr.n("files.picked", n, []) } else if s.file != "" { s.ctx.tr.n("files.items", s.list.items.len(), []) } else { "" }
+            v.text_box("note", text, .Fill, .Fixed { pt: 18.0 }, v.style(plain(if s.note != "" { t.text } else { t.muted })))
+            v.describe_live_polite()
+            if s.made != "" { kit.button(mut v, "show", s.ctx.t("archive.show"), .{ kind: .Secondary, size: .Sm }, look, .Show) }
+        }
+    }
+}
+
+/// How far the work is, with a button that stops it.
+fn progress(mut v: ui.View<Msg>, s: State, width: f32) {
+    let t = s.ctx.look.colors()
+    let part: f32 = if s.total > 0 { std.num.min<f32>((s.done.to_f64() / s.total.to_f64()).to_f32(), 1.0) } else { 0.0 }
+    kit.progress_bar(mut v, "bar", part, width, s.ctx.look)
+    let what = s.ctx.t(match s.doing { .List => "archive.reading", .Test => "archive.testing", .Make => "archive.making", _ => "archive.extracting" })
+    v.text_box("now", if s.now != "" { "$what ${own(xdg.base(s.now))}" } else { what }, .Fill, .Fixed { pt: 18.0 }, v.style(plain(t.muted)))
+    kit.button(mut v, "stop", s.ctx.t("common.cancel"), .{ kind: .Secondary, size: .Sm }, s.ctx.look, .Stop)
+}
+
+/// The height of what went wrong.
+fn State.extra(s: State) -> f32 { (if s.wrong != "" { 44.0 } else { 0.0 }) + (if s.refused.len() > 0 { 44.0 } else { 0.0 }) + (if s.missed.len() > 0 { 44.0 } else { 0.0 }) }
+
+fn names_of(all: [str]) -> str {
+    let out = ""
+    for i in 0..std.num.min<u64>(all.len(), 3) { if i > 0 { out.push(", ") }; out.push(own(all[i])) }
+    if all.len() > 3 { out.push(" …") }
+    out
+}
+
+fn trouble(mut v: ui.View<Msg>, s: State, h: f32) {
+    let ink = s.ctx.look.danger()
+    v.col("trouble", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(12.0, 4.0) }), h: .Fixed { pt: h }, gap: 2.0 }) { mut v =>
+        let lines: Vec<(str, str)> = []
+        if s.wrong != "" { lines.push(("wrong", s.wrong.clone())) }
+        if s.refused.len() > 0 { lines.push(("refused", s.ctx.tr.f("archive.refused", [("names", names_of(s.refused))]))) }
+        if s.missed.len() > 0 { lines.push(("missed", s.ctx.tr.f("archive.missed", [("names", names_of(s.missed))]))) }
+        for (key, text) in lines { v.text_box(key, text, .Fill, .Fixed { pt: 36.0 }, v.style(plain(ink))); v.describe_live_polite() }
+    }
+}
+
+fn question(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.ctx.t("archive.password_title"), look, Msg.Shut, { mut v =>
+        v.text("what", s.ctx.tr.f("archive.password_text", [("name", own(xdg.base(s.file)))]), v.style(plain(look.colors().text, 14.0)))
+        kit.secret_input(mut v, "secret", s.ctx.t("archive.password"), s.secret, look, { move c => Msg.Secret(move c) })
+        v.on_key(.Enter, ui.Mods {}, .Unlock)
+        if s.again { v.text("wrong", s.ctx.t("archive.password_wrong"), v.style(plain(look.danger()))); v.describe_live_polite() }
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+            kit.button(mut v, "cancel", s.ctx.t("common.cancel"), .{ kind: .Secondary }, look, .Shut)
+            kit.button(mut v, "yes", s.ctx.t("archive.unlock"), .{ kind: .Primary }, look, .Unlock)
+        }
+    })
+}
+
+/// The small window that extracts without asking.
+fn here(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.col("here", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(20.0) }), h: .Fill, gap: 12.0 }) { mut v =>
+        v.text_box("name", own(xdg.base(s.file)), .Fill, .Fixed { pt: 22.0 }, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }))
+        if s.busy() { v.row("work", ui.Box { h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center }) { mut v => progress(mut v, s, 120.0) }; return }
+        if s.extra() > 0.0 { trouble(mut v, s, s.extra()) }
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Fill)
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("made", if s.made != "" { s.ctx.tr.f("archive.extracted", [("name", own(xdg.base(s.made)))]) } else { "" }, .Fill, .Fixed { pt: 18.0 }, v.style(plain(t.muted)))
+            kit.button(mut v, "close", s.ctx.t(if s.queue.len() > 0 { "archive.go_on" } else { "common.close" }), .{ kind: .Secondary }, look, .Shut)
+        }
+    }
+}
+
+fn label(mut v: ui.View<Msg>, s: State, key: str, text: str) { v.text(key, s.ctx.t(text), v.style(plain(s.ctx.look.colors().muted))) }
+
+/// What goes into a new archive, and how it is made.
+fn form(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.scroll("make", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(20.0) }), h: .Fill, gap: 10.0 }) { mut v =>
+        v.text("title", s.ctx.t("archive.make_title"), v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }))
+        let rows = s.sources.len()
+        v.scroll("sources", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.04)), radius: 8.0, pad: ui.Insets.all(6.0) }), h: .Fixed { pt: std.num.clamp<f32>(rows.to_f32() * 30.0 + 12.0, 42.0, 132.0) }, gap: 2.0 }) { mut v =>
+            if rows == 0 { v.text_box("none", s.ctx.t("archive.need_files"), .Fill, .Fixed { pt: 20.0 }, v.style(plain(t.muted))) }
+            for i in 0..rows {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("name", own(xdg.base(s.sources[i])), .Fill, .Fixed { pt: 18.0 }, v.style(plain(t.text)))
+                    kit.icon_button(mut v, "drop", s.ctx.tr.f("archive.take_out", [("name", xdg.base(s.sources[i]).clone())]), "close", .Sm, .Ghost, look, .Drop(i))
+                }
+            }
+        }
+        v.describe_label(s.ctx.t("archive.contents"))
+        v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            kit.button(mut v, "files", s.ctx.t("archive.add_files"), .{ kind: .Secondary }, look, .AddFiles)
+            kit.button(mut v, "folder", s.ctx.t("archive.add_folder"), .{ kind: .Secondary }, look, .AddFolder)
+        }
+        label(mut v, s, "l_name", "files.name")
+        kit.input(mut v, "name", s.ctx.t("files.name"), s.name, look, { move x => Msg.Name(x) })
+        v.on_key(.Enter, ui.Mods {}, .Make)
+        label(mut v, s, "l_kind", "archive.format")
+        kit.segments(mut v, "kind", packer.FORMATS, s.format, std.num.min<f32>(s.w - 40.0, 520.0), look, { i => Msg.Format(i) })
+        label(mut v, s, "l_place", "archive.place")
+        v.row("place", ui.Box { h: .Hug }) { mut v => kit.labelled_icon_button(mut v, "where", "folder", if s.place == "" { s.ctx.t("files.choose") } else { own(xdg.base(s.place)) }, .{ kind: .Secondary }, look, .Where, "${s.ctx.t("archive.place")}: ${s.place}") }
+        if s.format == 0 {
+            kit.secret_input(mut v, "secret", s.ctx.t("archive.new_password"), s.secret, look, { move c => Msg.Secret(move c) })
+            if !s.secret.is_empty() {
+                kit.secret_input(mut v, "again", s.ctx.t("archive.password_again"), s.repeat, look, { move c => Msg.Again(move c) })
+                v.on_key(.Enter, ui.Mods {}, .Make)
+                label(mut v, s, "hint", "archive.password_hint")
+            }
+        } else { label(mut v, s, "only_zip", "archive.only_zip") }
+        if s.extra() > 0.0 { trouble(mut v, s, s.extra()) }
+        if s.note != "" { v.text("note", s.note, v.style(plain(t.text))); v.describe_live_polite() }
+        v.row("buttons", ui.Box { h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center }) { mut v =>
+            if s.busy() { progress(mut v, s, 140.0); return }
+            let lacks = s.lacks()
+            v.text_box("lacks", if lacks != "" && s.sources.len() > 0 { s.ctx.t(lacks) } else { "" }, .Fill, .Fixed { pt: 18.0 }, v.style(plain(look.danger())))
+            v.describe_live_polite()
+            kit.button(mut v, "cancel", s.ctx.t(if s.made != "" { "common.close" } else { "common.cancel" }), .{ kind: .Secondary }, look, .Shut)
+            kit.button(mut v, "create", s.ctx.t("files.create"), .{ kind: .Primary, disabled: lacks != "" }, look, .Make)
+        }
+    }
+}

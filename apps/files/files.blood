@@ -3,7 +3,7 @@ namespace files
 
 /// What menus, buttons and shortcuts do with the selection or the folder.
 @derive(Copy, Eq)
-enum Do { Open, With, Cut, Copy, Paste, Rename, Trash, Erase, NewFolder, NewFile, All, Terminal, Info, Restore, Empty, Undo, Window, Connect }
+enum Do { Open, With, Cut, Copy, Paste, Rename, Trash, Erase, NewFolder, NewFile, All, Terminal, Info, Restore, Empty, Undo, Window, Connect, Unpack, Pack }
 
 enum Msg {
     Settings
@@ -143,6 +143,8 @@ struct State {
     home: str = ""
     /// Only the question about a program is shown.
     only_with: bool = false
+    /// The archiver is installed.
+    packs: bool = false
     gv: system.Gvfs
     /// Reads folders that may be slow.
     reader: system.Ask
@@ -173,6 +175,13 @@ fn list_id() -> ui.Id { main_id().child("middle").child("list") }
 fn panel_id() -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel") }
 fn field_id() -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel").child("name") }
 fn button_id(name: str) -> ui.Id { ui.Id.root().child("root").child("all").child("ask").child("center").child("middle").child("panel").child("buttons").child(name) }
+
+/// All that is picked are archives.
+fn State.unpacks(s: State) -> bool {
+    let some = false
+    for e in s.list.items { if e.picked { if e.dir || !folder.is_archive(e.name) { return false }; some = true } }
+    some
+}
 
 fn State.in_trash(s: State) -> bool { s.list.dir == TRASH }
 
@@ -512,6 +521,11 @@ fn State.perform(mut s: State, what: Do, mut cmds: ui.Cmds<Msg>) needs { ipc.Soc
         .Empty => if s.list.items.len() > 0 { s.dialog = .Empty; cmds.focus(button_id("cancel")) }
         .Undo => s.take_back(mut cmds)
         .Connect => s.perform_connect(mut cmds)
+        .Unpack | .Pack => if picked.len() > 0 && !s.in_trash() {
+            let argv: Vec<str> = ["bloody-archive", if what == .Unpack { "--extract-here" } else { "--compress" }]
+            for p in picked { argv.push(p.clone()) }
+            if !shell.start(argv) { s.say(s.ctx.t("files.with_none"), mut cmds) }
+        }
         .Window => { let _ = shell.start(["bloody-files", if s.in_trash() { xdg.home() } else { s.list.dir.clone() }]) }
     }
 }
@@ -645,6 +659,7 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proce
     s.list.size = s.ctx.settings.files_icons
     s.list.row_size = s.ctx.settings.files_row_icons
     s.home = xdg.home()
+    s.packs = std.sys.which("bloody-archive", .BinaryOnly) is .Some(_)
     let target = ""
     let brought: Vec<str> = []
     let args = std.os.args()

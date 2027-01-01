@@ -1,0 +1,479 @@
+/// `bloody-archive`: looks into archives, extracts them and makes new ones.
+/// `--extract-here FILE…` and `--compress FILE…` do one thing in a small window; the file manager uses them.
+namespace archive
+
+enum Msg {
+    Quit
+    Settings
+    Icons
+    Bar(shell.BarAct)
+    Window(ui.WindowInfo)
+    List(folder.Act)
+    Go(str)
+    Up
+    Find
+    FindText(str)
+    Open
+    Extract
+    Test
+    New
+    Reload
+    /// The helper has said something.
+    News
+    Stop
+    Dialog(folder.PickAct)
+    Secret(ui.FieldChange)
+    Again(ui.FieldChange)
+    Unlock
+    Shut
+    // Making an archive.
+    Name(str)
+    Format(u64)
+    AddFiles
+    AddFolder
+    Drop(u64)
+    Where
+    Make
+    /// Shows what was made in the file manager.
+    Show
+    Quiet(str)
+}
+
+/// What the helper is doing.
+enum Doing { Nothing, List, Test, Extract { dir: str }, Peek, Make }
+
+/// What the dialog for files is asked for.
+@derive(Copy, Eq)
+enum Pick { Open, Into, Files, Folder, Where }
+
+@derive(Copy, Eq)
+enum Page { Browse, Make, Here }
+
+struct State {
+    ctx: shell.Context
+    page: Page = .Browse
+    /// The window was opened for one thing only.
+    small: bool = false
+    w: f32 = 860.0
+    h: f32 = 580.0
+    dense: f32 = 1.0
+    fresh: bool = true
+    list: folder.Listing
+    types: xdg.Types
+    marks: shell.Pictures
+    kinds: shell.KindIcons
+    drop: bool = false
+    file: str = ""
+    items: Vec<packer.Item> = []
+    /// The folder in the archive, without a slash at either end.
+    dir: str = ""
+    find: str = ""
+    finding: bool = false
+    password: str = ""
+    job: packer.Job
+    doing: Doing = .Nothing
+    done: u64 = 0
+    total: u64 = 0
+    now: str = ""
+    refused: Vec<str> = []
+    missed: Vec<str> = []
+    /// Why the last thing failed.
+    wrong: str = ""
+    note: str = ""
+    made: str = ""
+    asking: bool = false
+    /// The password given before was not the right one.
+    again: bool = false
+    secret: kit.Secret
+    repeat: kit.Secret
+    /// What was being done when the password was asked for.
+    numbers: Vec<u64> = []
+    strip: str = ""
+    into: str = ""
+    picker: Option<folder.Picker> = .None
+    pick: Pick = .Open
+    sources: Vec<str> = []
+    name: str = ""
+    format: u64 = 0
+    place: str = ""
+    /// Archives still to be extracted in the small window.
+    queue: Vec<str> = []
+}
+
+const TOP: f32 = 56.0
+const FOOT: f32 = 44.0
+const FINDER: f32 = 48.0
+const DAY: i64 = 86400000000000
+
+fn all_id() -> ui.Id { ui.Id.root().child("root").child("all") }
+fn list_id() -> ui.Id { all_id().child("main").child("list") }
+fn secret_id() -> ui.Id { all_id().child("ask").child("center").child("middle").child("panel").child("secret") }
+
+fn State.busy(s: State) -> bool { s.job.runs() }
+
+/// Nothing covers the window's own content.
+fn State.open_view(s: State) -> bool { s.picker is .None && !s.asking }
+
+fn entry_of(i: packer.Item, types: xdg.Types) -> folder.Entry {
+    let name = xdg.base(i.path).clone()
+    let dir = i.kind == .Folder
+    folder.Entry { path: i.path.clone(), kind: if dir { "inode/directory" } else { types.of(name) }, name, dir, size: i.size, link: i.kind == .Link, modified: std.time.Timestamp { ns: std.num.clamp<i64>(i.time, 0, 9000000000) * 1000000000 }, when: if i.time <= 0 { "–" } else { "" } }
+}
+
+/// Shows the folder, or what was searched for.
+fn State.refresh(mut s: State) {
+    let out: Vec<folder.Entry> = []
+    let want = s.find.trim().lower()
+    if s.finding && want != "" {
+        for i in s.items { if xdg.base(i.path).lower().contains(want) { out.push(entry_of(i, s.types)) } }
+    } else { for i in packer.inside(s.items, s.dir) { out.push(entry_of(i, s.types)) } }
+    s.list.show(move out)
+}
+
+fn State.to_list(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if s.list.items.len() > 0 { s.list.id_of(list_id(), s.list.cursor) } else { list_id() }) }
+
+fn State.go(mut s: State, dir: str, mut cmds: ui.Cmds<Msg>) {
+    let from = s.dir.clone()
+    s.dir = dir.clone()
+    s.find = ""
+    s.finding = false
+    s.refresh()
+    if from != "" && parent(from) == dir { s.list.pick_name(xdg.base(from)) }
+    s.to_list(mut cmds)
+}
+
+fn parent(dir: str) -> str { let cut = 0u64; for i in 0..dir.len() { if dir.byte(i) == '/' { cut = i } }; dir[0..cut].clone() }
+
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(8000), .Quiet(s.note.clone())) }
+
+fn State.begin(mut s: State, move what: Doing) {
+    s.doing = what
+    s.done = 0; s.total = 0; s.now = ""
+    s.wrong = ""; s.note = ""; s.made = ""
+    s.refused.clear(); s.missed.clear()
+}
+
+fn State.load(mut s: State, file: str) needs { ipc.Sock } {
+    if s.file != file { s.password = "" }
+    s.page = .Browse
+    s.file = file.clone()
+    s.items.clear()
+    s.dir = ""; s.find = ""; s.finding = false
+    s.refresh()
+    s.begin(.List)
+    s.job.list(s.file, s.password)
+}
+
+/// Extracts the chosen entries, or all.
+fn State.extract(mut s: State, into: str) needs { ipc.Sock } {
+    s.into = into.clone()
+    s.begin(.Extract { dir: into.clone() })
+    s.job.extract(s.file, into, s.strip, s.password, s.numbers)
+}
+
+/// Extracts one file to where programs can read it, and opens it.
+fn State.peek(mut s: State, path: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let dir = "${xdg.cache_home()}/bloody-de/archive/${std.sys.Clock.wall().ns}"
+    std.sys.Fs.make_dir_all(dir) catch { _ => { s.wrong = s.ctx.t("archive.why_denied"); return } }
+    s.numbers = packer.numbers_of(s.items, [path.clone()])
+    s.strip = parent(path)
+    s.into = dir
+    s.begin(.Peek)
+    s.job.extract(s.file, s.into, s.strip, s.password, s.numbers)
+}
+
+/// Takes away what was opened from archives more than a day ago.
+fn forget_old() needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let dir = "${xdg.cache_home()}/bloody-de/archive"
+    let now = std.sys.Clock.wall().ns
+    for e in std.sys.Fs.list(dir) catch { _ => return } {
+        let at = std.num.parse_i64(e.name) catch { _ => continue }
+        if now - at > DAY { std.sys.Fs.remove_tree("$dir/${e.name}") catch { _ => {} } }
+    }
+}
+
+/// Does again what needed a password.
+fn State.retry(mut s: State) needs { ipc.Sock } {
+    match s.doing {
+        .List => { s.items.clear(); s.begin(.List); s.job.list(s.file, s.password) }
+        .Test => { s.begin(.Test); s.job.test(s.file, s.password) }
+        .Extract { .. } => { let into = s.into.clone(); s.extract(into) }
+        .Peek => { s.begin(.Peek); s.job.extract(s.file, s.into, s.strip, s.password, s.numbers) }
+        _ => {}
+    }
+}
+
+/// The next archive of the small window. False if there is none.
+fn State.next(mut s: State) -> bool needs { ipc.Sock } {
+    if s.queue.len() == 0 { return false }
+    let file = s.queue.remove(0) catch { _ => return false }
+    s.file = file
+    s.password = ""
+    s.numbers = []; s.strip = ""
+    let into = xdg.parent(s.file).clone()
+    s.extract(into)
+    true
+}
+
+fn State.choose(mut s: State, why: Pick, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let dir = if s.page == .Make && s.place != "" { s.place.clone() } else if s.file != "" { xdg.parent(s.file).clone() } else { "" }
+    let mode: folder.Mode = match why { .Open => .Open, .Files => .OpenMany, _ => .Folder }
+    let filters: Vec<folder.Filter> = if why == .Open { [folder.Filter { name: s.ctx.t("archive.archives"), globs: globs() }, folder.Filter { name: s.ctx.t("archive.all_files") }] } else { [] }
+    let p = folder.Picker.new(mode, dir, all_id().child("dialog"), s.ctx.tr, "", filters)
+    p.title = s.ctx.t(match why { .Open => "archive.open_title", .Into => "archive.into_title", .Files => "archive.add_files", .Folder => "archive.add_folder", .Where => "archive.where_title" })
+    if why == .Into { p.accept = s.ctx.t("archive.extract") }
+    if p.wants is .Some(id) { cmds.focus(id) }
+    p.wants = .None
+    s.pick = why
+    s.picker = .Some(move p)
+}
+
+fn globs() -> Vec<str> { let out: Vec<str> = []; for e in folder.ARCHIVES { out.push("*.$e"); out.push("*.${e.upper()}") }; out }
+
+/// Puts a file or folder on the list. Two of the same name could not be told apart in the archive.
+fn State.add(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    for x in s.sources { if xdg.base(x) == xdg.base(path) { if x != path { s.say(s.ctx.tr.f("archive.same_name", [("name", xdg.base(path).clone())]), mut cmds) }; return } }
+    s.sources.push(path.clone())
+    if s.sources.len() == 1 {
+        if s.name == "" { s.name = if shell.is_dir(path) { xdg.base(path).clone() } else { stem(xdg.base(path)) } }
+        if s.place == "" { s.place = xdg.parent(path).clone() }
+    }
+}
+
+fn stem(name: str) -> str { let cut = 0u64; for i in 1..name.len() { if name.byte(i) == '.' { cut = i } }; if cut > 0 { name[0..cut].clone() } else { name.clone() } }
+
+fn usable(name: str) -> bool { name != "" && name != "." && name != ".." && !name.contains("/") && name.len() < 240 }
+
+/// Why the archive cannot be made yet, or nothing.
+fn State.lacks(s: State) -> str {
+    if s.sources.len() == 0 { return "archive.need_files" }
+    if !usable(s.name.trim()) { return "archive.need_name" }
+    if s.format == 0 && s.secret.reveal() != s.repeat.reveal() { return "archive.differ" }
+    ""
+}
+
+fn State.forget(mut s: State) { s.secret.wipe(); s.repeat.wipe() }
+
+fn State.new_one(mut s: State) { s.page = .Make; s.sources.clear(); s.name = ""; s.place = ""; s.wrong = ""; s.note = ""; s.forget() }
+
+fn State.failed(mut s: State, why: str, text: str, mut cmds: ui.Cmds<Msg>) {
+    if why == "password" && !(s.doing is .Make) {
+        s.again = text == "wrong"
+        s.asking = true
+        s.secret.wipe()
+        cmds.focus(secret_id())
+        return
+    }
+    s.wrong = s.ctx.t(match why {
+        "password" | "encrypted" => "archive.why_encrypted", "unknown" => "archive.why_unknown", "space" => "archive.why_space"
+        "denied" => "archive.why_denied", "missing" => "archive.why_missing", "name" => "archive.why_name", "gone" => "archive.why_gone", _ => "archive.why_damaged"
+    })
+    s.doing = .Nothing
+}
+
+fn State.hear(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for n in s.job.news() {
+        match n {
+            .Entry(i) => s.items.push(i.clone())
+            .Refused(p) => s.refused.push(p.clone())
+            .Missed(p) => s.missed.push(p.clone())
+            .Progress { done, total, name } => { s.done = done; s.total = total; s.now = name.clone() }
+            .Listed { .. } => { s.doing = .Nothing; s.refresh(); if s.open_view() && !s.finding { s.to_list(mut cmds) } }
+            .Failed { why, text } => s.failed(why, text, mut cmds)
+            .Gone => s.failed("gone", "", mut cmds)
+            .Done(path) => s.finished(path, mut cmds)
+        }
+    }
+}
+
+fn State.finished(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let was = std.mem.replace(mut s.doing, .Nothing)
+    let clean = s.missed.len() == 0 && s.refused.len() == 0
+    match was {
+        .Test => s.say(s.ctx.t("archive.fine"), mut cmds)
+        .Extract { .. } => {
+            s.made = path.clone()
+            if s.page == .Here { if clean && !s.next() { cmds.quit() }; return }
+            if path != "" { s.say(s.ctx.tr.f("archive.extracted", [("name", xdg.base(path).clone())]), mut cmds) }
+        }
+        .Peek => if path != "" { if !shell.open_path(path, s.ctx.tr.lang) { s.say(s.ctx.t("archive.no_program"), mut cmds) } }
+        .Make => {
+            s.forget()
+            if s.small && clean { cmds.quit(); return }
+            let missed = s.missed.clone()
+            if !s.small { s.load(path); s.missed = missed }
+            s.made = path.clone()
+            s.say(s.ctx.tr.f("archive.created", [("name", xdg.base(path).clone())]), mut cmds)
+        }
+        _ => {}
+    }
+}
+
+fn State.picked(mut s: State, files: [str], mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    match s.pick {
+        .Open => s.load(files[0])
+        .Into => s.extract(files[0])
+        .Files | .Folder => for f in files { s.add(f, mut cmds) }
+        .Where => s.place = files[0].clone()
+    }
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    match m {
+        .Quit => { s.job.stop(); cmds.quit() }
+        .Settings => { let _ = s.ctx.refresh(); s.kinds.refresh(s.ctx.settings.icons()) }
+        .Icons => s.kinds.refresh(s.ctx.settings.icons())
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
+        .Window(info) => {
+            if info.scale != s.dense { s.dense = info.scale; s.drop = true }
+            s.w = info.w; s.ctx.bar.tall = info.h
+            if info.focused && s.fresh { s.fresh = false; if s.page == .Make { cmds.focus(all_id().child("make").child("name")) } else if s.page == .Browse && s.open_view() { s.to_list(mut cmds) } }
+        }
+        .List(a) => match s.list.act(move a, s.ctx.tr.rtl, std.sys.Clock.wall().ns) {
+            .Open(i) => if i < s.list.items.len() {
+                let (path, dir) = (s.list.items[i].path.clone(), s.list.items[i].dir)
+                if dir { s.go(path, mut cmds) } else if !s.busy() { s.peek(path) }
+            }
+            .Picked | .Zoomed => s.to_list(mut cmds)
+            .Up => if s.dir != "" { let up = parent(s.dir); s.go(up, mut cmds) }
+            _ => { let (from, to) = s.list.in_view(); if s.list.cursor < from || s.list.cursor >= to { cmds.focus(list_id()) } }
+        }
+        .Go(path) => { let to = if path.len() > 1 { path[1..path.len()].clone() } else { "" }; s.go(to, mut cmds) }
+        .Up => if s.dir != "" { let up = parent(s.dir); s.go(up, mut cmds) }
+        .Find => if s.page == .Browse && s.file != "" {
+            s.finding = !s.finding
+            s.find = ""
+            if s.finding { cmds.focus(all_id().child("main").child("finder").child("text")) } else { s.refresh(); s.to_list(mut cmds) }
+        }
+        .FindText(t) => { s.find = t; s.refresh() }
+        .Open => if !s.busy() { s.choose(.Open, mut cmds) }
+        .Extract => if !s.busy() && s.page == .Browse && s.items.len() > 0 {
+            let some = s.list.picked()
+            s.numbers = if some.len() > 0 { packer.numbers_of(s.items, some) } else { [] }
+            s.strip = if some.len() > 0 && !(s.finding && s.find != "") { s.dir.clone() } else { "" }
+            s.choose(.Into, mut cmds)
+        }
+        .Test => if !s.busy() && s.page == .Browse && s.file != "" { s.begin(.Test); s.job.test(s.file, s.password) }
+        .New => if !s.busy() { s.new_one(); cmds.focus(all_id().child("make").child("add").child("files")) }
+        .Reload => if !s.busy() && s.page == .Browse && s.file != "" { let f = s.file.clone(); s.load(f) }
+        .News => s.hear(mut cmds)
+        .Stop => { s.job.stop(); s.doing = .Nothing; s.queue.clear(); if s.page == .Here { cmds.quit() } }
+        .Dialog(a) => if std.mem.replace(mut s.picker, .None) is .Some(d) {
+            let p = move d
+            match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) {
+                .Files(f) => if f.len() > 0 { s.picked(f, mut cmds) }
+                .Cancelled => if s.page == .Browse { s.to_list(mut cmds) }
+                .Waiting => {
+                    if std.mem.replace(mut p.wants, .None) is .Some(id) { cmds.focus(id) }
+                    s.picker = .Some(move p)
+                }
+            }
+        }
+        .Secret(c) => s.secret.edit(move c)
+        .Again(c) => s.repeat.edit(move c)
+        .Unlock => if s.asking && !s.secret.is_empty() {
+            s.password = s.secret.reveal()
+            s.secret.wipe()
+            s.asking = false
+            s.retry()
+        }
+        .Shut => {
+            if s.asking {
+                s.asking = false; s.doing = .Nothing; s.secret.wipe()
+                if s.page == .Here { if !s.next() { cmds.quit() } } else { s.to_list(mut cmds) }
+            }
+            else if s.page == .Here { if !s.busy() && !s.next() { cmds.quit() } }
+            else if s.page == .Make { if s.busy() { return }; s.forget(); if s.small { cmds.quit() } else { s.page = .Browse; s.to_list(mut cmds) } }
+            else if s.finding { s.finding = false; s.find = ""; s.refresh(); s.to_list(mut cmds) }
+            else { s.wrong = ""; s.made = ""; s.note = ""; s.refused.clear(); s.missed.clear() }
+        }
+        .Name(t) => s.name = t
+        .Format(i) => s.format = i
+        .AddFiles => if !s.busy() { s.choose(.Files, mut cmds) }
+        .AddFolder => if !s.busy() { s.choose(.Folder, mut cmds) }
+        .Drop(i) => { let _ = s.sources.remove(i) catch { _ => "" } }
+        .Where => if !s.busy() { s.choose(.Where, mut cmds) }
+        .Make => if !s.busy() && s.lacks() == "" {
+            s.begin(.Make)
+            let kind = packer.FORMATS[s.format].clone()
+            s.job.create(folder.join(s.place, "${s.name.trim()}.$kind"), kind, false, if s.format == 0 { s.secret.reveal() } else { "" }, s.sources)
+        }
+        .Show => if s.made != "" { let _ = shell.start(["bloody-files", s.made.clone()]) }
+        .Quiet(old) => if s.note == old { s.note = "" }
+    }
+    s.fit()
+}
+
+fn State.fit(mut s: State) needs { std.sys.Clock } {
+    s.h = s.ctx.bar.room()
+    s.list.resize(s.w, std.num.max<f32>(s.h - TOP - FOOT - (if s.finding { FINDER } else { 0.0 }) - s.extra(), 60.0))
+    s.list.prepare(s.ctx.tr, shell.local_now().date)
+    if std.mem.replace(mut s.picker, .None) is .Some(d) { let p = move d; p.resize(s.w, s.h); p.list.prepare(s.ctx.tr, shell.local_now().date); s.picker = .Some(move p) }
+}
+
+/// Loads the icons for what is in view.
+fn State.dress(mut s: State) needs { std.sys.Fs } {
+    s.kinds.resize((s.list.symbol_size() * s.dense + 0.5).to_u32())
+    let (from, to) = s.list.in_view()
+    for i in from..to { s.kinds.offer(s.list.items[i].kind, mut s.marks) }
+    if s.picker is .Some(p) { let (a, b) = p.list.in_view(); for i in a..b { s.kinds.offer(p.list.items[i].kind, mut s.marks) } }
+}
+
+fn full(arg: str) -> str needs { std.sys.Env } { let p = xdg.to_path(arg); if p.starts_with("/") { p } else { folder.join(std.sys.Env.var_non_empty("PWD") ?? xdg.home(), p) } }
+
+fn run(args: [str]) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let ctx = shell.Context.open()
+    let kinds = shell.KindIcons.open(ctx.settings.icons())
+    let s = State { ctx, list: folder.Listing.new(), types: xdg.load_types(), marks: shell.Pictures.new(), kinds, job: packer.Job.new(), secret: kit.Secret.new(), repeat: kit.Secret.new() }
+    forget_old()
+    let first = ui.Cmds.new<Msg>()
+    if args.len() > 1 && args[0] == "--extract-here" {
+        s.page = .Here; s.small = true
+        for a in args[1..args.len()] { s.queue.push(full(a)) }
+        let _ = s.next()
+    } else if args.len() > 1 && args[0] == "--compress" {
+        s.new_one(); s.small = true
+        for a in args[1..args.len()] { s.add(full(a), mut first) }
+        // Several files are named after the folder they are in.
+        if s.sources.len() > 1 && xdg.base(s.place) != "" { s.name = xdg.base(s.place).clone() }
+    } else if args.len() > 0 { s.load(full(args[0])) }
+    s.fit()
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Bloody Archive", if s.page == .Here { s.ctx.window(480.0, 260.0, 380.0, 220.0) } else if s.small { s.ctx.window(600.0, 560.0, 440.0, 420.0) } else { s.ctx.window(860.0, 580.0, 440.0, 420.0) })
+            sh.on_change { info => Msg.Window(info) }
+            sh.fd(s.ctx.fd(), .Settings)
+            sh.fd(s.kinds.icons.fd(), .Icons)
+            if s.job.fd() >= 0 { sh.fd(s.job.fd(), .News) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
+        let title = if s.page == .Browse && s.file != "" { "${xdg.base(s.file)} – ${s.ctx.t("archive.title")}" } else { s.ctx.t("archive.title") }
+        s.dress()
+        let waiting = s.drop || s.marks.waiting()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            if s.drop { s.marks.empty(mut w); s.kinds.forget() }
+            s.marks.flush(mut w)
+        })
+        s.drop = false
+        if waiting { r.invalidate(ui.app.MAIN) }
+    }
+    // Stopping takes away what is half done.
+    s.job.stop()
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() > 1 && args[0] == packer.WORKER { return provide { packer.Engine } { packer.serve(args[1..args.len()]) } }
+    provide { ui.WindowHost, ipc.Sock } { run(args) }
+    0
+}
+
+test "names and folders" {
+    assert parent("a/b/c") == "a/b" && parent("a") == ""
+    assert stem("note.txt") == "note" && stem(".config") == ".config" && stem("a.b.c") == "a.b"
+}

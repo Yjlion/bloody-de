@@ -47,6 +47,7 @@ fn menus(s: State) -> shell.Menus<Msg> {
     m.line()
     m.item(c.t("files.open"), "Enter", .Do(.Open), some)
     m.item(c.t("files.with"), "", .Do(.With), some)
+    if s.packs { m.item(c.t("archive.extract"), "", .Do(.Unpack), some && s.unpacks()); m.item(c.t("archive.compress"), "", .Do(.Pack), some) }
     m.item(c.t("files.info"), "Alt+Enter", .Do(.Info), !trash || n > 0)
     if s.gv.there() { m.line(); m.item(c.t("files.connect"), "", .Do(.Connect)) }
     m.item(c.t("files.terminal"), "", .Do(.Terminal), !trash)
@@ -211,6 +212,7 @@ fn menu(mut v: ui.View<Msg>, s: State, item: bool, x: f32, y: f32) {
     } else if item {
         items.push(("open", "open", .Open)); items.push(("with", "apps", .With))
         items.push(("cut", "cut", .Cut)); items.push(("copy", "copy", .Copy)); items.push(("paste", "paste", .Paste))
+        if s.packs { if s.unpacks() { items.push(("archive.extract", "open", .Unpack)) }; items.push(("archive.compress", "apps", .Pack)) }
         items.push(("rename", "edit", .Rename)); items.push(("to_trash", "trash", .Trash)); items.push(("info", "info", .Info))
     } else {
         items.push(("new_folder", "folder-plus", .NewFolder)); items.push(("new_file", "file", .NewFile))
@@ -225,7 +227,7 @@ fn menu(mut v: ui.View<Msg>, s: State, item: bool, x: f32, y: f32) {
     v.col("place", ui.Box { style: place, h: .Fill, w: .Fill }) { mut v =>
         let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface), color: .Some(t.text), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(6.0) })
         v.col("menu", ui.Box { style: card, w: .Fixed { pt: mw }, h: .Hug, gap: 2.0 }) { mut v =>
-            for (key, icon, what) in items { kit.labelled_icon_button(mut v, key, icon, s.ctx.t("files.$key"), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Do(what)) }
+            for (key, icon, what) in items { kit.labelled_icon_button(mut v, key, icon, s.ctx.t(if key.contains(".") { key.clone() } else { "files.$key" }), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Do(what)) }
             if !item && !s.in_trash() { kit.labelled_icon_button(mut v, "hidden", if s.list.hidden { "eye-off" } else { "eye" }, s.ctx.t(if s.list.hidden { "files.hide_hidden" } else { "files.show_hidden" }), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Hidden) }
         }
         v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }

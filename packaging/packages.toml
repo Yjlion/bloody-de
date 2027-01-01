@@ -5,7 +5,7 @@
 [bloody-de]
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
-needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-characters", "=bloody-de-hardware", "=bloody-de-portal"]
+needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-characters", "=bloody-de-hardware", "=bloody-de-archive", "=bloody-de-portal"]
 debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "bloody-de-packages", "bloody-de-flatpak"]
 arch_opt = ["bloody-de-packages: package manager", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
 debian_suggest = ["bloody-de-greeter", "bloody-de-plymouth", "bluez"]
@@ -90,6 +90,12 @@ files = ["usr/bin/bloody-hardware", "usr/share/applications/bloody-hardware.desk
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 debian_opt = ["pci.ids", "usb.ids"]
 arch_opt = ["hwdata: names of PCI and USB devices"]
+
+[bloody-de-archive]
+about = "Archiver for bloody-de"
+files = ["usr/bin/bloody-archive", "usr/share/applications/bloody-archive.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-archive.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+arch = ["libarchive"]
 
 [bloody-de-view]
 about = "Image viewer for bloody-de"
