@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""hardware.py DIR: a laptop made of files, for BLOODY_HARDWARE. `hardware.py DIR later` moves its counters on."""
-import pathlib, sys
+"""hardware.py DIR: a laptop made of files, for BLOODY_HARDWARE. `hardware.py DIR run` keeps its counters moving."""
+import os, pathlib, sys, time
 
 root = pathlib.Path(sys.argv[1])
 def put(path, text):
     p = root / path
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(text if isinstance(text, bytes) else (text + "\n").encode())
+    new = p.with_name(p.name + ".new")
+    new.write_bytes(text if isinstance(text, bytes) else (text + "\n").encode())
+    os.replace(new, p)
 def many(base, **files):
     for k, v in files.items(): put(f"{base}/{k}", v)
 
 def moving(k):
-    """Two of four threads busy, some traffic."""
-    cpu = lambda busy, all_: f"{busy * k} 0 0 {(all_ - busy) * k} 0 0 0 0 0 0"
+    """Two of four threads busy, some traffic, after k seconds."""
+    cpu = lambda busy, all_: f"{int(busy * k)} 0 0 {int((all_ - busy) * k)} 0 0 0 0 0 0"
     put("proc/stat", f"cpu  {cpu(200, 400)}\ncpu0 {cpu(100, 100)}\ncpu1 {cpu(75, 100)}\ncpu2 {cpu(25, 100)}\ncpu3 {cpu(0, 100)}\nintr 1")
-    put("proc/net/dev", f"Inter-| Receive\n face |bytes\n    lo: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n  wlan0: {2500000 * k} 9 0 0 0 0 0 0 {400000 * k} 9 0 0 0 0 0 0")
-    put("proc/diskstats", f" 259 0 nvme0n1 1 0 {20000 * k} 1 1 0 {4000 * k} 1 0 1 1\n 259 1 nvme0n1p1 1 0 {20000 * k} 1 1 0 {4000 * k} 1 0 1 1")
+    put("proc/net/dev", f"Inter-| Receive\n face |bytes\n    lo: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n  wlan0: {int(2500000 * k)} 9 0 0 0 0 0 0 {int(400000 * k)} 9 0 0 0 0 0 0")
+    put("proc/diskstats", f" 259 0 nvme0n1 1 0 {int(24000 * k)} 1 1 0 {int(4000 * k)} 1 0 1 1\n 259 1 nvme0n1p1 1 0 {int(24000 * k)} 1 1 0 {int(4000 * k)} 1 0 1 1")
 if sys.argv[2:]:
-    moving(int(sys.argv[2])); sys.exit()
+    start = time.monotonic()
+    while root.exists(): moving(1 + time.monotonic() - start); time.sleep(0.05)
+    sys.exit()
 moving(1)
 
 threads = "\n\n".join(f"processor\t: {i}\nmodel name\t: Example(R) Core(TM) 7  CPU\ncpu MHz\t\t: 1800.000\nphysical id\t: 0\ncore id\t\t: {i // 2}\nflags\t\t: fpu vmx sse2" for i in range(4))

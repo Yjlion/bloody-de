@@ -24,6 +24,7 @@ window)
     kill $p; [ $code = 0 ] && echo "ok: near"; exit $code;;
 *)
     d=$1; root=$(cd "$(dirname "$0")/.." && pwd); net=bloody-near-$$; out=/src/out/$d
+    rm -f "$root/out/$d/near-leave"
     docker network create "$net" > /dev/null || exit 1
     run() { n=$1; shift; docker run --rm --init --user 0:0 --network "$net" --name "$net-$n" --hostname "$n" -v "$root:/src" -w /src -e LOGS="$out" -e BIN="$out/bin" -e PROBE="$out/probe" -e BLOODY_DATA="$out/data" -e HOME=/tmp "$@"; }
     run far -d "bloody-de/$d" sh tests/near.sh "$d" far > /dev/null

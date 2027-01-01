@@ -11,7 +11,7 @@ settings=$XDG_CONFIG_HOME/bloody-de/settings.toml
 fail() { echo "FAIL: $*"; code=1; }
 tree() { python3 tests/a11y.py "$1" > "$out/$1-tree$tag.txt" || fail "$1 accessibility tree"; }
 lacks() { ! python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 still shows $2"; }
-has() { python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 does not show $2"; }
+has() { for try in 1 2 3; do python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null && return; sleep 0.3; done; fail "$1 does not show $2"; }
 shot() { grim "$out/$1$tag.png"; }
 keys() { $PROBE keys "$@"; }
 
@@ -522,8 +522,8 @@ passwords() {
 # A laptop made of files, and then the real computer, whatever that is.
 hardware() {
     who=bloody-hardware; pc=$(mktemp -d); python3 tests/hardware.py "$pc"; export BLOODY_HARDWARE=$pc
-    "$BIN/$who" & p=$!; k=1; sleep 1
-    (while sleep 1; do k=$((k + 1)); python3 tests/hardware.py "$pc" $k; done) & mover=$!
+    python3 tests/hardware.py "$pc" run & mover=$!
+    "$BIN/$who" & p=$!; sleep 1
     if [ -n "${LOOK:-}" ]; then for page in ${PAGES:-}; do press "$page"; sleep 1.5; shot "hardware-$page"; done; sleep 6; shot hardware; kill $p $mover; return; fi
     has $who "Model: LENOVO 21CBS0"; has $who "Example Linux 13"; lacks $who "Default string"; has $who "anas-laptop"; shot hardware; tree $who
     press Processor; sleep 4; has $who "Example(R) Core(TM) 7 CPU"; has $who "Cores: 2"; has $who "Threads: 4"; has $who "Cache, level 1: 160 kB"; has $who "Cache, level 3: 12 MB"; has $who "Top speed: 4.70 GHz"; has $who "Load: 50%"; has $who "Can run virtual machines: Yes"; shot hardware-processor

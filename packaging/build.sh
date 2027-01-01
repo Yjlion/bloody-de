@@ -19,6 +19,7 @@ put session/greeter/tmpfiles.conf usr/lib/tmpfiles.d/bloody-greeter.conf
 install -Dm755 session/greeter/bloody-greeter-setup $stage/usr/bin/bloody-greeter-setup
 install -Dm644 session/pam/bloody-lock.$d $stage/etc/pam.d/bloody-lock
 install -Dm644 -t $stage/usr/lib/systemd/user session/systemd/*
+mkdir -p $stage/usr/lib/systemd/user/bloody-session.target.wants; ln -sf ../bloody-keyring.service $stage/usr/lib/systemd/user/bloody-session.target.wants/bloody-keyring.service
 install -Dm644 -t $stage/usr/share/xdg-desktop-portal/portals session/portal/bloody.portal
 install -Dm644 -t $stage/usr/share/xdg-desktop-portal session/portal/bloody-portals.conf
 install -Dm644 -t $stage/usr/share/dbus-1/services session/portal/*.service

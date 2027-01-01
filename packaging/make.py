@@ -17,7 +17,7 @@ def copy(files, into):
     for f in files:
         src, dst = stage / f, into / f
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst, symlinks=True) if src.is_dir() else shutil.copy2(src, dst)
+        shutil.copytree(src, dst, symlinks=True) if src.is_dir() else shutil.copy2(src, dst, follow_symlinks=False)
 
 def check_complete():
     """Every staged file belongs to exactly one package."""

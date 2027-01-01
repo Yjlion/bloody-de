@@ -4,7 +4,7 @@
 vm.py prepare IMAGE PACKAGES DIR   makes DIR/ready.qcow2 from a cloud image: a user "ana" with the
                                    password "secret", the packages, and our login screen switched on
 vm.py test DIR [PART...]           starts it, signs in with the keyboard and checks the desktop; the parts are
-                                   desktop, passwords, drives, servers, settings, packages, flatpak (all without one)
+                                   desktop, passwords, programs, drives, servers, settings, packages, flatpak (all without one)
                                    BLOODY_NEW="FILE..." puts newly built programs in first
 vm.py boot DIR [FOLDER]            boots twice with our boot screen and an encrypted disk, and goes back with --undo;
                                    FOLDER is a tree of files to put in first, such as out/debian/stage
@@ -331,13 +331,28 @@ def flatpak(m):
         print("flatpak ok:", where, "with" if asked else "without", "a password")
 
 def passwords(m):
-    """Signing in has opened the password store: nothing asks, and what is stored is there after the program that stored it."""
+    """Signing in opens the password store: nothing asks, and what is stored is there after the program that stored it."""
+    locked = "busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked"
+    # The first time the keyring is only made, and programs have to see it.
+    m.until("the new keyring", IN_SESSION + locked, 15)
+    m.ssh(IN_SESSION + "bloody-session logout"); m.until("the login screen", "pgrep -x bloody-greeter && ! pgrep -x bloody-panel", 20); time.sleep(4)
+    m.type("secret\n"); m.until("the panel", IN_SESSION + "gdbus wait --session --timeout 1 org.bloody.Panel"); time.sleep(2)
     m.ssh(IN_SESSION + "printf towel | timeout 10 secret-tool store --label=Test what test", timeout=30)
-    r = m.ssh(IN_SESSION + "timeout 10 secret-tool lookup what test; busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked", timeout=30)
+    r = m.ssh(IN_SESSION + "timeout 10 secret-tool lookup what test; " + locked, timeout=30)
     if "towel" not in r or "b false" not in r or m.ssh("pgrep gcr-prompter || true"): raise RuntimeError(f"the password store was not opened by signing in: {r}")
+    w = Window(m, "bloody-passwords"); w.sees("Test"); time.sleep(1); m.shot("t-passwords"); w.close()
     print("passwords ok")
 
-PARTS = {"passwords": passwords, "drives": drives, "servers": servers, "settings": settings, "packages": packages, "flatpak": flatpak}
+def programs(m):
+    """The newer programs as the packages install them, and the browser's sandbox with the system's own rules."""
+    m.ssh("mkdir -p ~/Documents && echo '<title>Vmseite</title><h1>In the sandbox</h1>' > ~/Documents/vmseite.html && cd ~/Documents && tar czf pack.tar.gz vmseite.html")
+    for command, words in (("bloody-hardware", ["Memory"]), ("bloody-characters", ["Search"]), ("bloody-archive /home/ana/Documents/pack.tar.gz", ["vmseite.html"]), ("bloody-player", ["Open"]), ("bloody-documents", ["Open"]), ("bloody-web /home/ana/Documents/vmseite.html", ["Vmseite"])):
+        w = Window(m, command); w.sees(*words, seconds=40); time.sleep(2); m.shot(f"s-{w.name}")
+        if w.name == "bloody-web" and not m.ssh("pgrep -x bwrap || true"): raise RuntimeError("the page is not in a sandbox")
+        w.close()
+    print("new programs ok")
+
+PARTS = {"passwords": passwords, "programs": programs, "drives": drives, "servers": servers, "settings": settings, "packages": packages, "flatpak": flatpak}
 
 def test(dir, *parts):
     m = Machine(dir, overlay(dir))

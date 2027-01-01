@@ -43,6 +43,10 @@ typedef struct Page {
     WebKitHitTestResult *under;  // what is below the pointer
     int room_w, room_h;
     double scale;
+    int set_w, set_h;            // the size the engine was last given
+    double set_scale;
+    guint fit;                   // waits for a picture in that size
+    bool fitted;
     // Guarded by `mu`: the newest picture, RGBA without gaps.
     uint8_t *px;
     size_t cap;
@@ -84,6 +88,19 @@ static void tell(const char *first, ...) {
 #define ABOUT(p, what, ...) do { g_autofree char *id_ = NUM((p)->id); tell(what, id_, __VA_ARGS__, NULL); } while (0)
 static const char *or_none(const char *t) { return t ? t : ""; }
 
+// WebKit leaves a hole in the page if its size changes while it draws. So the next size waits for a picture in
+// the last one, or a while if there is nothing to draw: long for a page that has not drawn yet.
+static gboolean on_fit(gpointer data);
+static void fit(Page *p) {
+    double scale = p->scale > 0 ? p->scale : 1;
+    if (p->fit || p->room_w <= 0 || p->room_h <= 0 || (p->room_w == p->set_w && p->room_h == p->set_h && scale == p->set_scale)) return;
+    p->set_w = p->room_w; p->set_h = p->room_h; p->set_scale = scale;
+    p->fitted = false;
+    p->fit = g_timeout_add(p->px ? 300 : 5000, on_fit, p);
+    platform_size(&p->s, p->set_w, p->set_h, scale);
+}
+static gboolean on_fit(gpointer data) { Page *p = data; p->fit = 0; fit(p); return G_SOURCE_REMOVE; }
+
 static void on_drawn(void *data, const uint8_t *px, size_t len, int w, int h, int stride) {
     Page *p = data;
     if (w <= 0 || h <= 0 || stride < w * 4 || (size_t)stride * (size_t)(h - 1) + (size_t)w * 4 > len) return;
@@ -100,6 +117,11 @@ static void on_drawn(void *data, const uint8_t *px, size_t len, int w, int h, in
     p->fresh = true;
     pthread_mutex_unlock(&mu);
     if (first) ring();
+    if (p->fit && !p->fitted && ABS(w - p->set_w * p->set_scale) < 2 && ABS(h - p->set_h * p->set_scale) < 2) {
+        g_source_remove(p->fit);
+        p->fitted = true;
+        p->fit = g_timeout_add(30, on_fit, p);
+    }
 }
 
 static Page *find(int id) { for (Page *p = pages; p; p = p->next) if (p->id == id) return p; return NULL; }
@@ -381,7 +403,7 @@ static WebKitWebView *on_create(WebKitWebView *web, WebKitNavigationAction *a, P
     if (*uri && !ours(uri)) return NULL;
     Page *child = make(next_page++, web);
     child->scale = p->scale;
-    if (p->room_w) { child->room_w = p->room_w; child->room_h = p->room_h; platform_size(&child->s, p->room_w, p->room_h, p->scale); }
+    if (p->room_w) { child->room_w = p->room_w; child->room_h = p->room_h; fit(child); }
     g_autofree char *id = NUM(child->id);
     ABOUT(p, "child", id, uri);
     // WebKit takes this reference over.
@@ -422,6 +444,7 @@ static Page *make(int id, WebKitWebView *from) {
 }
 
 static void do_close(Page *p) {
+    if (p->fit) g_source_remove(p->fit);
     drop(p);
     pthread_mutex_lock(&mu);
     for (Page **at = &pages; *at; at = &(*at)->next) if (*at == p) { *at = p->next; break; }
@@ -570,7 +593,7 @@ static gboolean on_command(gpointer data) {
     IS("trust") { if (p->cert && *p->cert_host) webkit_network_session_allow_tls_certificate_for_host(session, p->cert, p->cert_host); webkit_web_view_load_uri(p->s.web, T(2)); }
     IS("unfull") webkit_web_view_evaluate_javascript(p->s.web, "document.exitFullscreen && document.fullscreenElement && document.exitFullscreen()", -1, NULL, NULL, NULL, NULL, NULL);
     IS("read") read_page(p);
-    IS("size") { p->room_w = I(2); p->room_h = I(3); p->scale = D(4); if (p->room_w > 0 && p->room_h > 0) platform_size(&p->s, p->room_w, p->room_h, p->scale > 0 ? p->scale : 1); }
+    IS("size") { p->room_w = I(2); p->room_h = I(3); p->scale = D(4); fit(p); }
     IS("focus") platform_focus(&p->s, I(2));
     IS("shown") {
         platform_shown(&p->s, I(2));

@@ -1,0 +1,16 @@
+# The first login makes the keyring "login", but gnome-keyring does not let programs reach it before it is started
+# again: they would be offered a second keyring with a password of its own. So this starts it again. Programs then
+# ask for the login password once; from the next login on the keyring opens by itself.
+[Unit]
+Description=Show the new login keyring to programs
+ConditionFileIsExecutable=/usr/bin/gnome-keyring-daemon
+ConditionPathExists=%h/.local/share/keyrings/login.keyring
+
+[Service]
+Type=oneshot
+TimeoutStartSec=10
+ExecCondition=sh -c '! busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked'
+ExecStart=systemctl --user restart gnome-keyring-daemon.service
+
+[Install]
+WantedBy=bloody-session.target

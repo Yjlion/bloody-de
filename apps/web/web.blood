@@ -694,6 +694,8 @@ fn can_lock() -> bool needs { std.sys.Process } {
 fn run(targets: [str], private: bool) needs { webkit.Engine, ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
     let dir = if private { "" } else { "${xdg.data_home()}/bloody-de/web" }
     let s = State { ctx: shell.Context.open(), fd: webkit.start(), private, store: Store { dir }, near: system.Avahi.new(), pic: ui.ImageId.none(), secret: kit.Secret.new(), rows: kit.Rows { step: 52.0 }, pics: shell.Pictures.new(), caret: (0.0, 0.0, 0.0, 0.0), room: (0, 0, 0.0, 0) }
+    // The first page starts in the size the window gets. WebKit can leave a hole when it is changed during the first picture.
+    s.ctx.bar.tall = s.h
     if !private { s.remote = dbus.Remote.open(NAME) catch { _ => .None } }
     s.store.read()
     if !can_lock() { s.broken = s.t("web.no_lock") }

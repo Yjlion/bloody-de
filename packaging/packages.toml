@@ -37,7 +37,7 @@ arch_opt = ["adwaita-icon-theme: icons that ours do not have", "librsvg: these i
 
 [bloody-de-session]
 about = "Session manager of the bloody-de desktop"
-files = ["usr/bin/bloody-session", "usr/share/wayland-sessions/bloody.desktop", "usr/lib/systemd/user/bloody-session.target"]
+files = ["usr/bin/bloody-session", "usr/share/wayland-sessions/bloody.desktop", "usr/lib/systemd/user/bloody-session.target", "usr/lib/systemd/user/bloody-keyring.service", "usr/lib/systemd/user/bloody-session.target.wants/bloody-keyring.service"]
 needs = ["=bloody-de-data", "=bloody-de-theme", "=bloody-de-wgpu"]
 debian = ["labwc", "xdg-user-dirs", "dbus-user-session", "libpam-systemd", "libglib2.0-bin", "gsettings-desktop-schemas", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "grim", "wlr-randr"]
 arch = ["labwc", "xorg-xwayland", "xdg-user-dirs", "dbus", "glib2", "gsettings-desktop-schemas", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "grim", "wlr-randr"]
