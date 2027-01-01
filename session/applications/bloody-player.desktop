@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Player
+Name[es]=Reproductor
+Name[fr]=Lecteur
+Name[de]=Player
+Name[pt_BR]=Reprodutor
+Name[ru]=Проигрыватель
+Name[ar]=المشغّل
+Name[he]=נגן
+Name[zh_CN]=播放器
+Name[ja]=プレーヤー
+Exec=bloody-player %U
+Icon=bloody-player
+Categories=AudioVideo;Audio;Video;Player;
+Keywords=video;music;film;movie;song;radio;youtube;download;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/3gpp;video/3gpp2;video/x-flv;video/x-ms-wmv;video/mp2t;video/x-m4v;video/x-ogm+ogg;video/x-theora+ogg;audio/mpeg;audio/mp4;audio/aac;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/opus;audio/webm;audio/x-matroska;audio/wav;audio/x-wav;audio/vnd.wave;audio/x-aiff;audio/x-ms-wma;audio/x-ape;audio/x-wavpack;audio/x-musepack;audio/x-mpegurl;audio/mpegurl;application/vnd.apple.mpegurl;application/ogg;application/x-matroska;

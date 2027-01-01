@@ -402,6 +402,47 @@ archive() {
     who=bloody-settings
 }
 
+player() {
+    who=bloody-player; . tests/player.sh; dir=$(mktemp -d); clips "$dir"
+    "$BIN/$who" "$dir" & p=$!; sleep 3; shot player
+    if [ -n "${LOOK:-}" ]; then
+        keys 57 +29 20 -29 w500; shot player-tracks; keys 1 w200 +29 32 -29 w500; shot player-fetch; keys 1 w200 109 w300 109 w1500; shot player-song; kill $p; return
+    fi
+    mpris() { gdbus call --session --dest org.mpris.MediaPlayer2.bloody --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player "$1"; }
+    says() { mpris "$1" | grep -F -- "$2" > /dev/null || fail "others hear of $1: $(mpris "$1"), not $2"; }
+    tree $who; has $who "The Film"; has $who "1:00"; has $who "3 song"; says PlaybackStatus Playing; says Metadata "'xesam:title': <'The Film'>"
+    # By the keyboard, and by others.
+    keys 57 w400; says PlaybackStatus Paused; keys 106 106 w600; a=$(mpris Position | tr -dc 0-9); [ "${a#64}" -gt 9000000 ] || fail "the arrow keys did not go forward: $a"
+    PATH="$BIN:$PATH" bloody-session media play-pause || fail "the media key"; sleep 0.5; says PlaybackStatus Playing
+    gdbus call --session --dest org.mpris.MediaPlayer2.bloody --object-path /org/mpris/MediaPlayer2 --method org.mpris.MediaPlayer2.Player.Pause > /dev/null; sleep 0.4; says PlaybackStatus Paused
+    keys 50 w200; says Volume "<0.0>"; keys 50 108 108 w900; holds 'volume = 0.7'; keys 27 w300; says Rate "<1.25>"; keys 26 w200
+    # Another sound track, and the subtitles in the film and beside it.
+    press "Sound, subtitles and speed"; sleep 0.4; python3 tests/a11y.py $who | grep "'None'.*selected" > /dev/null || fail "subtitles that nobody asked for"; has $who German; shot player-tracks; press German; sleep 0.5; python3 tests/a11y.py $who | grep "German.*selected" > /dev/null || fail "the other sound track is not chosen"
+    press French; sleep 0.5; keys 1 w200 105 w800; shot player-words; press "Sound, subtitles and speed" None; keys 1 w200 106 w600 105 w800; shot player-wordless
+    cmp -s "$out/player-words$tag.png" "$out/player-wordless$tag.png" && fail "the subtitles made no difference"
+    # Full screen; the controls go away while it plays.
+    keys 87 w500; shot player-full; keys 57 w5600; lacks $who "'Download a video'"; shot player-alone; $PROBE pointer 1280x720 600,300 620,320 w300; has $who "'Download a video'"; keys 1 w400
+    # The list goes on by itself, and something broken is said and passed over.
+    press Next; sleep 1; has $who "2 tall"; shot player-tall; sleep 3.5; says Metadata "'xesam:title': <'The Song'>"; has $who Ana; shot player-song
+    kill $p; wait $p 2>/dev/null; "$BIN/$who" "$dir/broken.mp4" & p=$!; sleep 2; has $who "This cannot be played"; shot player-broken; kill $p; wait $p 2>/dev/null
+    "$BIN/$who" & p=$!; sleep 1.5; has $who "Open a video or some music"; shot player-empty; kill $p; wait $p 2>/dev/null
+
+    # Downloading: the programs first, a damaged one not at all.
+    export YT="$dir/yt"; mkdir -p "$YT" "$HOME/Videos"; web "$YT"; cp "$dir/2 tall.mp4" "$YT/clip.mp4"; helpers=$XDG_DATA_HOME/bloody-de/bin
+    printf 'XDG_VIDEOS_DIR="$HOME/Videos"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    cp "$YT/net/yt-dlp" "$YT/good"; echo '# changed' >> "$YT/net/yt-dlp"
+    [ "$(PATH="$YT/bin:$PATH" "$BIN/$who" --get-helpers | tail -1)" = "bad damaged" ] && [ ! -e "$helpers/yt-dlp" ] && [ ! -e "$helpers/yt-dlp.new" ] || fail "a damaged yt-dlp was kept"
+    cp "$YT/good" "$YT/net/yt-dlp"
+    PATH="$YT/bin:$PATH" "$BIN/$who" & p=$!; sleep 1.5; keys +29 32 -29 w500; has $who "yt-dlp and QuickJS"; $PROBE type 'https://tube.example/bad'; sleep 0.2; shot player-fetch; keys 28 w2500
+    has $who "This video is private"; [ -x "$helpers/yt-dlp" ] && [ -x "$helpers/qjs" ] && [ -s "$helpers/checked" ] || fail "the programs for downloading are not there: $(ls -la "$helpers")"
+    : > "$YT/asked"; keys +29 30 -29; $PROBE type 'https://tube.example/slow'; keys 28 w1500; has $who "A film from far away"; has $who "per second"; shot player-fetching
+    press Cancel; sleep 0.5; ls -A "$HOME/Videos" | grep . && fail "the unfinished download was left behind"; n=$(wc -l < "$YT/late" 2>/dev/null); sleep 2.5; [ "$n" = "$(wc -l < "$YT/late" 2>/dev/null)" ] || fail "the download went on after Cancel"
+    press "720p"; sleep 0.2; holds 'quality = 2'; keys +29 30 -29; $PROBE type 'https://tube.example/fine'; keys 28 w1500; has $who "far away [x1].mp4"; shot player-fetched
+    grep -F "height<=?720" "$YT/args" > /dev/null && grep -F -- "--js-runtimes quickjs:$helpers/qjs" "$YT/args" > /dev/null || fail "yt-dlp was told $(cat "$YT/args")"
+    [ ! -s "$YT/asked" ] || fail "the programs were looked up twice in a day"; press Play; sleep 1; says PlaybackStatus Playing; has $who "far away [x1]"
+    kill $p; wait $p 2>/dev/null; who=bloody-settings
+}
+
 # With a real gnome-keyring, whose data is thrown away afterwards.
 passwords() {
     who=bloody-passwords; export XDG_DATA_HOME=$(mktemp -d)
@@ -604,6 +645,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords player}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

@@ -1,0 +1,196 @@
+/// Downloading videos with yt-dlp, which needs QuickJS for some sites. Both come from their makers on GitHub once the
+/// user has agreed, and are looked up again every day. The sums are from the same place as the files: they show
+/// damage, not an attack on the makers.
+namespace player
+
+/// The first argument of the copy of this program that gets the two.
+const GETTER: str = "--get-helpers"
+const DLP: str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download"
+const QJS: str = "https://api.github.com/repos/quickjs-ng/quickjs/releases/latest"
+const QJS_FROM: str = "https://github.com/quickjs-ng/quickjs/releases/download/"
+const A_DAY: i64 = 86400000000000
+
+/// What can be chosen: the height of the picture, 0 for the best, or only the sound.
+const QUALITIES: [str; 5] = ["best", "1080", "720", "480", "sound"]
+
+@derive(Copy, Eq)
+enum Stage { Idle, Helpers, Working }
+
+struct Fetch {
+    ask: system.Ask
+    stage: Stage = .Idle
+    address: str = ""
+    quality: u64 = 1
+    title: str = ""
+    done: u64 = 0
+    total: u64 = 0
+    speed: u64 = 0
+    /// What is being got for the first time, or joined.
+    now: str = ""
+    file: str = ""
+    wrong: str = ""
+    dir: str = ""
+    temp: str = ""
+}
+
+fn bin_dir() -> str needs { std.sys.Env } { "${xdg.data_home()}/bloody-de/bin" }
+
+fn has_helpers() -> bool needs { std.sys.Env, std.sys.Fs } { xdg.exists("${bin_dir()}/yt-dlp") }
+
+fn checked_lately() -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("${bin_dir()}/checked") catch { _ => return false }
+    let then = std.num.parse_i64(text.trim()) catch { _ => return false }
+    let now = std.sys.Clock.wall().ns
+    then <= now && now - then < A_DAY
+}
+
+// ---- The copy that gets the programs. It prints one line for each step.
+
+fn command(argv: [str]) -> std.sys.Command {
+    let args: Vec<str> = []
+    for a in argv[1..argv.len()] { args.push(a.clone()) }
+    std.sys.Command { program: argv[0].clone(), args, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 900000000000 }
+}
+
+fn went_well(argv: [str]) -> bool needs { std.sys.Process } { let out = std.sys.Process.run_status(command(argv)) catch { _ => return false }; out.status == .Code { code: 0 } }
+
+fn get(url: str, to: str) -> bool needs { std.sys.Process } {
+    went_well(["curl", "--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--speed-limit", "200", "--speed-time", "60", "--retry", "2", "--max-filesize", "100000000", "--output", to.clone(), "--", url.clone()])
+}
+
+fn sum_of(path: str) -> str needs { std.sys.Fs } { let b: Vec<u8> = std.sys.Fs.read(path) catch { _ => return "" }; std.enc.hex_32(std.crypto.sha256(b)) }
+
+/// The sum of a file in a list as `sha256sum` writes it.
+fn sum_in(list: str, name: str) -> str {
+    for l in list.split("\n") { let w: Vec<str> = []; for x in l.trim().split(" ") { if x != "" { w.push(x.clone()) } }; if w.len() == 2 && (w[1] == name || w[1] == "*$name") && w[0].len() == 64 { return w[0].lower() } }
+    ""
+}
+
+/// The address and the sum of QuickJS for a kind of processor, from GitHub's answer.
+fn qjs_in(json: [u8], cpu: str) -> Option<(str, str)> {
+    try {
+        let all = std.json.Cursor.new(json).field("assets")?
+        while all.next_elem()? is .Some(a) {
+            if a.field("name")?.as_str()? != "qjs-linux-$cpu" { continue }
+            let (url, sum) = (a.field("browser_download_url")?.as_str()?, a.field("digest")?.as_str()?)
+            if !url.starts_with(QJS_FROM) || !sum.starts_with("sha256:") || sum.len() != 71 { return .None }
+            return .Some((url, sum[7..71].lower()))
+        }
+        .None
+    } catch { _ => .None }
+}
+
+/// Puts a program in place if it is the right one. Returns what went wrong, or nothing.
+fn put(url: str, sum: str, dir: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let (new, old) = ("$dir/$name.new", "$dir/$name")
+    if sum == "" { return "damaged" }
+    if sum_of(old) == sum { return "" }
+    tell("get $name")
+    if !get(url, new) { return "offline" }
+    let good = sum_of(new) == sum
+    if good && went_well(["chmod", "0755", new.clone()]) { std.sys.Fs.rename(new, old) catch { _ => return "denied" }; return "" }
+    std.sys.Fs.remove(new) catch { _ => {} }
+    if good { "denied" } else { "damaged" }
+}
+
+fn tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) catch { _ => {} } }
+
+fn get_helpers() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let dir = bin_dir()
+    std.sys.Fs.make_dir_all(dir) catch { _ => { tell("bad denied"); return } }
+    let list = "$dir/list.new"
+    defer { std.sys.Fs.remove(list) catch { _ => {} } }
+    if !get("$DLP/SHA2-256SUMS", list) { tell("bad offline"); return }
+    let text: str = std.sys.Fs.read_text(list) catch { _ => "" }
+    let bad = put("$DLP/yt-dlp", sum_in(text, "yt-dlp"), dir, "yt-dlp")
+    if bad != "" { tell("bad $bad"); return }
+    // Most sites work without this one, so that it is missing is not the end.
+    let cpu: str = (std.sys.Process.run(command(["uname", "-m"])) catch { _ => { tell("ok"); return } }).stdout.trim().clone()
+    let json: Vec<u8> = if get(QJS, list) { std.sys.Fs.read(list) catch { _ => Vec.new<u8>() } } else { Vec.new<u8>() }
+    let lacks = if qjs_in(json, cpu) is .Some((url, sum)) { put(url, sum, dir, "qjs") } else { "offline" }
+    if lacks == "" || xdg.exists("$dir/qjs") { xdg.write_text("$dir/checked", "${std.sys.Clock.wall().ns}") catch { _ => {} } }
+    tell("ok")
+}
+
+// ---- Downloading
+
+fn is_page(t: str) -> bool { let l = t.trim().lower(); (l.starts_with("https://") || l.starts_with("http://")) && l.len() > 10 && !l.contains(" ") && !l.contains("\n") }
+
+/// What yt-dlp should choose. Picture and sound come apart for most sizes, and only ffmpeg can join them.
+fn format_for(quality: str, can_join: bool) -> str {
+    if quality == "sound" { return "bestaudio/best" }
+    let cap = if quality == "best" { "" } else { "[height<=?$quality]" }
+    if can_join { "bestvideo$cap+bestaudio/best$cap/best" } else { "best$cap[vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]" }
+}
+
+// The helper programs of yt-dlp belong to its group, and all of it ends when we close our end or it is done.
+const KEEPER: str = "exec 3<&0\n\"$$@\" < /dev/null 2>&1 &\np=$$!\n{ cat > /dev/null; kill -TERM 0; } <&3 &\nwait $$p\necho \"@x$$?\"\nkill -TERM 0\n"
+
+fn Fetch.begin(mut f: Fetch, sound_dir: str, sight_dir: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    f.title = ""; f.done = 0; f.total = 0; f.speed = 0; f.now = ""; f.file = ""; f.wrong = ""
+    if !has_helpers() || !checked_lately() {
+        f.stage = .Helpers
+        // By our own number, because "self" would be the program that starts it.
+        let own: str = std.sys.Fs.read_text("/proc/self/stat") catch { _ => "" }
+        f.ask.start(["/proc/${own.split(" ")[0]}/exe", GETTER])
+        return
+    }
+    f.stage = .Working
+    let quality = QUALITIES[f.quality].clone()
+    f.dir = if quality == "sound" { sound_dir.clone() } else { sight_dir.clone() }
+    f.temp = "${f.dir}/.bloody-download-${std.sys.Clock.wall().ns}"
+    let bin = bin_dir()
+    let argv: Vec<str> = ["setsid", "sh", "-c", KEEPER, "sh", "$bin/yt-dlp", "--ignore-config", "--no-warnings", "--no-colors", "--encoding", "utf-8", "--no-playlist", "--newline", "--progress", "--no-simulate", "--no-mtime"]
+    if xdg.exists("$bin/qjs") { argv.push("--js-runtimes"); argv.push("quickjs:$bin/qjs") }
+    for a in ["--print", "before_dl:@t%(title)s", "--print", "after_move:@f%(filepath)s", "--progress-template", "download:@p%(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s", "--progress-template", "postprocess:@j", "--output", "%(title).150B [%(id)s].%(ext)s"] { argv.push(a.clone()) }
+    let can_join = std.sys.which("ffmpeg", .BinaryOnly) is .Some(_)
+    for a in ["--paths", "home:${f.dir}", "--paths", "temp:${f.temp}", "--format", format_for(quality, can_join), "--", f.address.trim().clone()] { argv.push(a.clone()) }
+    f.ask.start(argv)
+}
+
+/// Takes in what the program printed. Returns whether it is over.
+fn Fetch.news(mut f: Fetch) -> bool needs { ipc.Sock, std.sys.Fs } {
+    let (lines, over) = f.ask.lines()
+    let ended: Option<str> = .None
+    for l in lines { if f.stage == .Helpers { if l.starts_with("get ") { f.now = l[4..l.len()].clone() } else if l == "ok" || l.starts_with("bad ") { ended = .Some(l.clone()) } } else { f.hear(l) } }
+    if !over { return false }
+    f.now = ""
+    if f.stage == .Helpers { if ended != .Some("ok") { f.wrong = if ended is .Some(x) { x[4..x.len()].clone() } else { "offline" } } } else if f.file == "" && f.wrong == "" { f.wrong = "unknown" }
+    f.tidy()
+    true
+}
+
+fn Fetch.tidy(mut f: Fetch) needs { std.sys.Fs } { if f.temp != "" { std.sys.Fs.remove_tree(f.temp) catch { _ => {} }; f.temp = "" } }
+
+fn number(t: str) -> u64 { let n = std.num.parse_f64(t) catch { _ => return 0 }; if n > 0.0 && n < 1.0e18 { n.to_u64() } else { 0 } }
+
+fn Fetch.hear(mut f: Fetch, line: str) {
+    if line.starts_with("@t") { f.title = line[2..line.len()].clone(); return }
+    if line.starts_with("@f") { f.file = line[2..line.len()].clone(); f.wrong = ""; return }
+    if line.starts_with("@j") { f.now = "join"; return }
+    if line.starts_with("@p") {
+        let w: Vec<str> = []
+        for x in line[2..line.len()].clone().split(" ") { w.push(x.clone()) }
+        if w.len() < 4 { return }
+        f.now = ""
+        f.done = number(w[0]); f.total = if number(w[1]) > 0 { number(w[1]) } else { number(w[2]) }; f.speed = number(w[3])
+        return
+    }
+    if line.starts_with("ERROR: ") && f.wrong == "" { f.wrong = line[7..line.len()].clone() }
+}
+
+fn Fetch.stop(mut f: Fetch) needs { ipc.Sock, std.sys.Fs } { f.ask.stop(); f.stage = .Idle; f.now = ""; f.tidy() }
+
+fn Fetch.share(f: Fetch) -> f32 { if f.total == 0 { 0.0 } else { std.num.min<f64>(f.done.to_f64() / f.total.to_f64(), 1.0).to_f32() } }
+
+test "answers from GitHub and yt-dlp" {
+    let sum = "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef"
+    assert sum_in("x  y\n$sum  yt-dlp.exe\n$sum  yt-dlp\n", "yt-dlp") == sum.lower() && sum_in("$sum  other\n", "yt-dlp") == ""
+    let good = "{\"tag_name\":\"v1\",\"assets\":[{\"name\":\"qjs-linux-aarch64\",\"digest\":\"x\",\"browser_download_url\":\"y\"},{\"name\":\"qjs-linux-x86_64\",\"digest\":\"sha256:$sum\",\"browser_download_url\":\"${QJS_FROM}v1/qjs-linux-x86_64\"}]}"
+    assert qjs_in(std.bytes.of_str(good), "x86_64") == .Some(("${QJS_FROM}v1/qjs-linux-x86_64", sum.lower())) && qjs_in(std.bytes.of_str(good), "riscv64") is .None
+    assert qjs_in(std.bytes.of_str(good.replace("https://github.com/quickjs-ng", "https://github.com/evil")), "x86_64") is .None && qjs_in(std.bytes.of_str("nonsense"), "x86_64") is .None
+    let f = Fetch { ask: system.Ask.new() }
+    for l in ["@tEin Film", "@p50 NA 200.5 1000.7", "ERROR: [x] gone"] { f.hear(l) }
+    assert f.title == "Ein Film" && f.done == 50 && f.total == 200 && f.speed == 1000 && f.share() == 0.25 && f.wrong == "[x] gone"
+    assert is_page("https://example.org/v") && !is_page("file:///etc/passwd") && !is_page("--exec x") && format_for("720", true) == "bestvideo[height<=?720]+bestaudio/best[height<=?720]/best"
+}

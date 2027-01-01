@@ -47,6 +47,7 @@ pub extern service WaylandHost {
     priv fn active(handle: u64) -> u64 = "blood_linux_layer_active"
     priv fn session_locked(handle: u64) -> u64 = "blood_linux_session_locked"
     priv fn session_unlock(handle: u64) -> u64 = "blood_linux_session_unlock"
+    priv fn awake(handle: u64, on: u32) -> u64 = "blood_linux_awake"
     priv fn drag_fd(handle: u64) -> i32 = "blood_linux_drag_fd"
     priv fn drag_begin(handle: u64, list: [u8], rgba: [u8], w: u32, h: u32, scale: u32, dx: i32, dy: i32, actions: u32) -> u64 = "blood_linux_drag_begin"
     priv fn drag_state(handle: u64, mut out: [i64]) -> u64 = "blood_linux_drag_state"
@@ -152,6 +153,9 @@ pub struct FileDrag {
 /// The picture under the pointer during a drag: straight RGBA at `scale` pixels a point, its corner
 /// `dx`, `dy` points from the pointer.
 pub struct DragPicture { pub rgba: Vec<u8> = [], pub w: u32 = 0, pub h: u32 = 0, pub scale: u32 = 1, pub dx: i32 = 0, pub dy: i32 = 0 }
+
+/// Keeps the screen on while the window can be seen, or no longer. Returns false where that is not possible.
+pub fn keep_awake(handle: u64, on: bool) -> bool needs { ui.WaylandHost } { handle != 0 && ui.WaylandHost.awake(handle, if on { 1 } else { 0 }) != 0 }
 
 /// Makes the window `handle` take dragged files. Wait for the descriptor with `sh.fd`, then call
 /// `ui.drag_state`. -1 where files cannot be dragged.

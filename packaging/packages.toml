@@ -6,8 +6,8 @@
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
 needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-characters", "=bloody-de-hardware", "=bloody-de-archive", "=bloody-de-portal"]
-debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "gnome-keyring", "libpam-gnome-keyring", "bloody-de-passwords", "bloody-de-packages", "bloody-de-flatpak"]
-arch_opt = ["bloody-de-packages: package manager", "bloody-de-passwords: password viewer", "gnome-keyring: password store", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
+debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "gnome-keyring", "libpam-gnome-keyring", "bloody-de-passwords", "bloody-de-player", "bloody-de-packages", "bloody-de-flatpak"]
+arch_opt = ["bloody-de-packages: package manager", "bloody-de-passwords: password viewer", "bloody-de-player: media player", "gnome-keyring: password store", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
 debian_suggest = ["bloody-de-greeter", "bloody-de-plymouth", "bluez"]
 
 [bloody-de-wgpu]
@@ -103,6 +103,15 @@ files = ["usr/bin/bloody-passwords", "usr/share/applications/bloody-passwords.de
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 debian_opt = ["gnome-keyring", "libpam-gnome-keyring"]
 arch_opt = ["gnome-keyring: stores the passwords"]
+
+[bloody-de-player]
+about = "Media player and video downloader for bloody-de"
+files = ["usr/bin/bloody-player", "usr/share/applications/bloody-player.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-player.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-x", "curl", "python3 (>= 3.10)"]
+debian_opt = ["gstreamer1.0-libav", "gstreamer1.0-plugins-bad", "gstreamer1.0-plugins-ugly", "gstreamer1.0-pipewire | gstreamer1.0-pulseaudio | gstreamer1.0-alsa", "ffmpeg"]
+arch = ["gst-plugins-base", "gst-plugins-good", "curl", "python"]
+arch_opt = ["gst-libav: most video formats", "gst-plugins-bad: more formats", "gst-plugins-ugly: more formats", "gst-plugin-pipewire: sound through PipeWire", "ffmpeg: joins picture and sound of downloads"]
 
 [bloody-de-view]
 about = "Image viewer for bloody-de"

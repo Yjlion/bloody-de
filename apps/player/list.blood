@@ -1,0 +1,116 @@
+/// What is to be played: files, folders, playlists and addresses.
+namespace player
+
+const SOUND: [str; 16] = [".mp3", ".ogg", ".oga", ".opus", ".flac", ".wav", ".m4a", ".m4b", ".aac", ".wma", ".aiff", ".aif", ".ape", ".wv", ".mka", ".mid"]
+const SIGHT: [str; 19] = [".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".mpg", ".mpeg", ".ogv", ".wmv", ".flv", ".3gp", ".ts", ".m2ts", ".mts", ".vob", ".divx", ".mxf", ".asf"]
+const SUBTITLES: [str; 6] = [".srt", ".vtt", ".ass", ".ssa", ".sub", ".smi"]
+/// More than anybody plays, and a limit for a folder with everything in it.
+const MOST: u64 = 5000
+
+@derive(Eq, Show)
+struct Item { uri: str, name: str }
+
+fn ends_in(name: str, ends: [str]) -> bool { let n = name.lower(); if n.starts_with(".") { return false }; for e in ends { if n.ends_with(e) { return true } }; false }
+
+fn can_play(name: str) -> bool { ends_in(name, SOUND) || ends_in(name, SIGHT) }
+
+fn is_far(t: str) -> bool { let l = t.lower(); for s in ["http://", "https://", "rtsp://", "rtmp://", "mms://"] { if l.starts_with(s) { return true } }; false }
+
+/// A name without what the computer needs at its end.
+fn short_name(path: str) -> str {
+    let n = xdg.base(path).clone()
+    for i in 1..n.len() { let at = n.len() - i; if n.byte(at) == '.' { return if at > 0 { n[0..at].clone() } else { n } } }
+    n
+}
+
+fn item(t: str) -> Item {
+    if is_far(t) { return Item { uri: t.clone(), name: t.clone() } }
+    Item { uri: xdg.to_uri(t), name: short_name(t) }
+}
+
+/// Everything that can be played in a folder and the folders in it, by name.
+fn gather(dir: str, mut out: Vec<Item>, deep: u64) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { _ => return }
+    all.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering { a.name.lower().cmp(b.name.lower()) })
+    for e in all {
+        if out.len() >= MOST { return }
+        if e.name.starts_with(".") { continue }
+        let path = folder.join(dir, e.name)
+        if e.kind is .Dir { if deep > 0 { gather(path, mut out, deep - 1) } } else if can_play(e.name) { out.push(item(path)) }
+    }
+}
+
+/// The entries of an M3U file. `.None` if it is one of the lists that a single stream is made of.
+fn read_m3u(text: str, dir: str) -> Option<Vec<Item>> {
+    let out: Vec<Item> = []
+    let name = ""
+    for l in text.replace("\u{feff}", "").split("\n") {
+        let line = l.trim().clone()
+        if line.starts_with("#EXT-X-") { return .None }
+        if line.starts_with("#EXTINF:") { let at = line.find(",") catch { _ => continue }; name = line[at + 1..line.len()].trim().clone(); continue }
+        if line == "" || line.starts_with("#") || out.len() >= MOST { continue }
+        let i = if is_far(line) { item(line) } else if line.starts_with("file://") { item(xdg.to_path(line)) } else if line.starts_with("/") { item(line) } else { item(folder.join(dir, line.replace("\\", "/"))) }
+        if name != "" { i.name = name }
+        name = ""
+        out.push(move i)
+    }
+    .Some(out)
+}
+
+/// What the command line or a dialog named, one after another.
+fn items_of(targets: [str]) -> Vec<Item> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Item> = []
+    for t in targets {
+        if is_far(t) { out.push(item(t)); continue }
+        let path = xdg.to_path(t)
+        if !path.starts_with("/") { path = folder.join(std.sys.Env.var_non_empty("PWD") ?? xdg.home(), path) }
+        if shell.is_dir(path) { gather(path, mut out, 3); continue }
+        if ends_in(path, [".m3u", ".m3u8"]) {
+            let text: str = std.sys.Fs.read_text(path) catch { _ => "" }
+            if read_m3u(text, xdg.parent(path)) is .Some(all) { for i in all { out.push(i.clone()) }; continue }
+        }
+        out.push(item(path))
+    }
+    out
+}
+
+/// A file with subtitles that lies beside a video: `film.srt`, or `film.de.srt`, first the one in `lang`.
+fn subtitles_for(path: str, lang: str) -> str needs { std.sys.Fs } {
+    let dir = xdg.parent(path).clone()
+    let stem = short_name(path).lower()
+    let best = ""
+    let best_worth: u64 = 0
+    for e in (std.sys.Fs.list(dir) catch { _ => return "" }) {
+        let n = e.name.lower()
+        if !ends_in(e.name, SUBTITLES) || !n.starts_with(stem) { continue }
+        let rest = short_name(n)[stem.len()..short_name(n).len()].clone()
+        let worth: u64 = if rest == "" { 3 } else if rest.starts_with(".") || rest.starts_with("_") || rest.starts_with("-") { if rest[1..rest.len()].starts_with(lang[0..2]) { 2 } else { 1 } } else { 0 }
+        if worth > best_worth { best = folder.join(dir, e.name); best_worth = worth }
+    }
+    best
+}
+
+/// `1:02:03`, or `2:03`.
+fn clock(ns: i64) -> str {
+    let s = (std.num.max<i64>(ns, 0) / 1000000000).to_u64()
+    let two: fn(u64) -> str = { n => if n < 10 { "0$n" } else { "$n" } }
+    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+}
+
+test "names, times and playlists" {
+    assert clock(0) == "0:00" && clock(63500000000) == "1:03" && clock(3723000000000) == "1:02:03" && clock(-5) == "0:00"
+    assert short_name("/a/b.c.mp4") == "b.c" && short_name("/a/b") == "b" && can_play("X.MP3") && !can_play(".x.mp3") && !can_play("x.txt")
+    let all = read_m3u("#EXTM3U\n#EXTINF:12,Ein Lied\nsub/a.mp3\r\nhttp://radio.example/x\n/abs/b.ogg\n", "/m") ?? []
+    assert all.len() == 3 && all[0].name == "Ein Lied" && all[0].uri == "file:///m/sub/a.mp3" && all[1].uri == "http://radio.example/x" && all[2].name == "b"
+    assert read_m3u("#EXTM3U\n#EXT-X-VERSION:3\n", "/m") is .None
+}
+
+test "subtitles beside a film, and folders in order" {
+    provide { std.sys.MemFs } {
+        for n in ["film.mkv", "film.en.srt", "film.de.srt", "other.srt", "Alpha/2.mp3", "Alpha/1.mp3", "note.txt"] { xdg.write_text("/v/$n", "x")? }
+        assert subtitles_for("/v/film.mkv", "de") == "/v/film.de.srt" && subtitles_for("/v/other.mkv", "de") == "/v/other.srt" && subtitles_for("/v/none.mkv", "de") == ""
+        let all: Vec<Item> = []
+        gather("/v", mut all, 3)
+        assert all.len() == 3 && all[0].name == "1" && all[1].name == "2" && all[2].name == "film"
+    }
+}

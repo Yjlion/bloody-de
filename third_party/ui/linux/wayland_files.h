@@ -261,9 +261,22 @@ static void wl_files_drop_state(WlClipState *cs) {
     wl_drag_over(cs, false);
     if (cs->drag.src) wl_drag_source_gone(cs, WL_DRAG_SRC_CANCELLED);
     if (cs->drag.has_fd) close(cs->drag.fd);
+    wl_awake_end(&cs->awake);
+    wl_awake_end(&cs->awake_mgr);
     if (cs->shm) { wl_shm_destroy(cs->shm); cs->shm = NULL; }
     memset(&cs->drag, 0, sizeof cs->drag);
     wl_files_forget(cs);
+}
+
+// Keeps the screen on and unlocked while the window can be seen, or no longer.
+uint64_t blood_linux_awake(uint64_t handle, uint32_t on) {
+    BORROW_SHELL(s, handle);
+    WlClipState *cs = wl_files_state(s);
+    if (!cs || !cs->awake_mgr || !s->wl_surf) return 0u;
+    if (!on) wl_awake_end(&cs->awake);
+    else if (!cs->awake) cs->awake = wl_proxy_marshal_flags(cs->awake_mgr, 1, &wl_awake_inhibitor, 1, 0, NULL, s->wl_surf);
+    wl_display_flush(s->wl_dpy);
+    return cs->awake || !on ? 1u : 0u;
 }
 
 // Readable when the state of a drag is another one. Asking for it makes the window take files.

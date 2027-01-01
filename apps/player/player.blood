@@ -1,0 +1,408 @@
+/// `bloody-player`: plays video and music, and downloads videos. Takes files, folders, playlists and addresses.
+namespace player
+
+enum Msg {
+    Quit
+    Settings
+    Bar(shell.BarAct)
+    Window(ui.WindowInfo)
+    /// The engine has something.
+    News
+    Room
+    Others
+    Toggle
+    Step(i64)
+    Jump(u64)
+    /// Seconds from here, and to a second.
+    By(i64)
+    To(f32)
+    Volume(f32)
+    Louder(f32)
+    Mute
+    KeepVolume(f32)
+    Speed(u64)
+    Loop
+    Shuffle
+    Full
+    Leave
+    /// The pointer moved over the picture, and it has been still for a while.
+    Moved
+    Still
+    Side
+    Rows(kit.RowsAct)
+    Clear
+    // Dialogs.
+    Open
+    Add
+    AddSubtitles
+    Dialog(folder.PickAct)
+    Address
+    AddressText(str)
+    AddressGo
+    Tracks
+    Track { kind: str, id: str }
+    Shut
+    // Downloading.
+    Fetch
+    FetchText(str)
+    Quality(u64)
+    FetchGo
+    FetchNews
+    FetchStop
+    FetchPlay
+    FetchShow
+    Quiet(str)
+}
+
+@derive(Copy, Eq)
+enum Ask { None, Address, Tracks, Fetch }
+
+@derive(Copy, Eq)
+enum Pick { Open, Add, Subtitles }
+
+@derive(Copy, Eq)
+enum Again { No, All, One }
+
+struct State {
+    ctx: shell.Context
+    m: media.Player
+    frame: media.Frame = media.Frame {}
+    pic: ui.ImageId
+    /// A picture has come that the window does not have yet.
+    fresh: bool = false
+    pics: shell.Pictures
+    list: Vec<Item> = []
+    at: u64 = 0
+    /// Where in `list` it goes next while it is shuffled.
+    order: Vec<u64> = []
+    shuffled: bool = false
+    again: Again = .No
+    rows: kit.Rows
+    side: bool = false
+    mpris: Mpris = Mpris {}
+    fetch: Fetch
+    subtitles: str = ""
+    /// Started, and not yet counted: what others see as the track's number.
+    count: u64 = 0
+    volume: f32 = 0.8
+    muted: bool = false
+    speed: u64 = 2
+    ask: Ask = .None
+    address: str = ""
+    picker: Option<folder.Picker> = .None
+    pick: Pick = .Open
+    note: str = ""
+    wrong: str = ""
+    w: f32 = 900.0
+    h: f32 = 600.0
+    dense: f32 = 1.0
+    full: bool = false
+    /// In full screen the controls are only there while the pointer moves.
+    near: bool = true
+    moved: u64 = 0
+    still: u64 = 0
+    room_w: u64 = 0
+    room_h: u64 = 0
+    host: u64 = 0
+    awake: bool = false
+    /// It reached the end of the list.
+    last: bool = false
+    /// The programs for downloading are here.
+    helped: bool = false
+}
+
+const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+const FOOT: f32 = 92.0
+const SIDE: f32 = 280.0
+const SECOND: i64 = 1000000000
+
+fn all_id() -> ui.Id { ui.Id.root().child("root").child("all") }
+fn panel_id() -> ui.Id { all_id().child("ask").child("center").child("middle").child("panel") }
+fn play_id() -> ui.Id { all_id().child("foot").child("buttons").child("play") }
+
+fn State.t(s: State, key: str) -> str { s.ctx.t(key) }
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(6000), .Quiet(s.note.clone())) }
+
+fn State.has_picture(s: State) -> bool { s.m.open && !s.pic.is_none() && s.frame.w > 0 && (s.m.has("video") || s.m.tracks.len() == 0) }
+
+/// The room for the picture.
+fn State.stage(s: State) -> (f32, f32) { (if s.side && !s.full { std.num.max<f32>(s.w - SIDE, 100.0) } else { s.w }, if s.full { s.h } else { std.num.max<f32>(s.h - FOOT, 50.0) }) }
+
+/// What is played, by its own title if it has one.
+fn State.title(s: State) -> str {
+    if s.at >= s.list.len() { return "" }
+    if s.m.open && s.m.title != "" { s.m.title.clone() } else { s.list[s.at].name.clone() }
+}
+
+// ---- Playing
+
+fn State.start(mut s: State, at: u64, run: bool = true) needs { media.Engine, std.sys.Env, std.sys.Fs } {
+    if at >= s.list.len() { return }
+    s.at = at
+    s.rows.cursor = at
+    s.wrong = ""; s.note = ""; s.subtitles = ""; s.speed = 2; s.last = false
+    s.frame.w = 0
+    s.count += 1
+    let uri = s.list[at].uri.clone()
+    if uri.starts_with("file://") {
+        let path = xdg.to_path(uri)
+        if ends_in(path, SIGHT) { s.subtitles = subtitles_for(path, s.ctx.tr.lang) }
+    }
+    s.load(uri, 0, run)
+}
+
+fn State.load(mut s: State, uri: str, from: i64, run: bool) needs { media.Engine } { let sub = if s.subtitles != "" { xdg.to_uri(s.subtitles) } else { "" }; s.m.load(uri, sub, from, run) }
+
+/// The one that comes `by` steps later, going around. `.None` if there is nothing to go to.
+fn State.neighbour(s: State, by: i64) -> Option<u64> {
+    let n = s.list.len().to_i64()
+    if n == 0 { return .None }
+    if !s.shuffled || s.order.len() != s.list.len() { return .Some((((s.at.to_i64() + by) % n + n) % n).to_u64()) }
+    for i in 0..s.order.len() { if s.order[i] == s.at { return .Some(s.order[(((i.to_i64() + by) % n + n) % n).to_u64()]) } }
+    .Some(0)
+}
+
+/// Whether nothing comes after this one.
+fn State.is_last(s: State) -> bool { if s.shuffled && s.order.len() == s.list.len() && s.order.len() > 0 { s.order[s.order.len() - 1] == s.at } else { s.at + 1 >= s.list.len() } }
+
+fn State.shuffle(mut s: State) needs { std.sys.Random } {
+    s.order.clear()
+    for i in 0..s.list.len() { s.order.push(i) }
+    for i in 1..s.order.len() { let j = std.rand.below(std.rand.Bound(i + 1)) catch { _ => return }; let x = s.order[i]; s.order[i] = s.order[j]; s.order[j] = x }
+    // What plays now comes first, so that all the others follow.
+    for i in 0..s.order.len() { if s.order[i] == s.at { s.order[i] = s.order[0]; s.order[0] = s.at; break } }
+}
+
+fn State.ended(mut s: State) needs { media.Engine, std.sys.Env, std.sys.Fs } {
+    if s.again == .One || (s.again == .All && s.list.len() == 1) { s.m.seek(0, false); s.m.run(true); return }
+    if s.is_last() && s.again == .No { s.m.run(false); s.last = true; return }
+    if s.neighbour(1) is .Some(i) { s.start(i) }
+}
+
+/// Takes new things to play, in place of the others or after them.
+fn State.take(mut s: State, move all: Vec<Item>, add: bool, mut cmds: ui.Cmds<Msg>) needs { media.Engine, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if all.len() == 0 { s.say(s.t("player.nothing_found"), mut cmds); return }
+    let from = s.list.len()
+    if add && from > 0 { for i in all { s.list.push(i.clone()) } } else { s.list = all; from = 0 }
+    s.side = s.side || s.list.len() > 1
+    if from == 0 { s.start(0) }
+    if s.shuffled { s.shuffle() }
+}
+
+fn State.by(mut s: State, seconds: i64) needs { ipc.Sock, media.Engine } { s.m.seek(s.m.at + seconds * SECOND, true); s.last = false; let at = s.m.at; s.mpris.jumped(at) }
+
+fn State.toggle(mut s: State) needs { media.Engine, std.sys.Env, std.sys.Fs } {
+    if !s.m.open { let at = s.at; s.start(at); return }
+    if s.last { s.last = false; s.m.seek(0, false); s.m.run(true); return }
+    let on = !s.m.playing
+    s.m.run(on)
+}
+
+fn State.set_volume(mut s: State, to: f32, mut cmds: ui.Cmds<Msg>) needs { media.Engine } {
+    s.volume = std.num.clamp<f32>(to, 0.0, 1.0)
+    if s.muted { s.muted = false; s.m.mute(false) }
+    s.m.volume(s.volume.to_f64())
+    cmds.after(std.time.millis(600), .KeepVolume(s.volume))
+}
+
+fn State.set_speed(mut s: State, i: u64) needs { media.Engine } { if i < SPEEDS.len() { s.speed = i; s.m.speed(SPEEDS[i]) } }
+
+fn State.facts(s: State) -> Facts {
+    Facts { playing: s.m.playing, open: s.m.open, can_seek: s.m.can_seek, more: s.list.len() > 1, title: s.title(), artist: s.m.artist.clone(), album: s.m.album.clone(), uri: if s.at < s.list.len() { s.list[s.at].uri.clone() } else { "" }, length: s.m.length / 1000, volume: if s.muted { 0.0 } else { s.volume.to_f64() }, rate: SPEEDS[s.speed], track: s.count }
+}
+
+/// After news from the engine.
+fn State.heard(mut s: State) needs { media.Engine, std.sys.Env, std.sys.Fs } {
+    s.m.news()
+    if s.frame.fetch() { s.fresh = true }
+    if std.mem.replace(mut s.m.covered, false) {
+        if shell.decode_picture(media.cover(), false, 640, 640) is .Some(img) { s.pics.add("cover${s.count}", move img) }
+    }
+    if std.mem.replace(mut s.m.wrong, .None) is .Some(why) {
+        s.wrong = if s.m.dead { s.ctx.tr.f("player.no_engine", [("why", why)]) } else if s.m.missing.len() > 0 { s.ctx.tr.f("player.missing", [("names", std.text.join(s.m.missing, ", "))]) } else { s.ctx.tr.f("player.broken", [("why", why)]) }
+        // In a list the others go on. All that fail in a row end at the last one.
+        if !s.m.dead && s.list.len() > 1 && !s.is_last() { if s.neighbour(1) is .Some(i) { let wrong = s.wrong.clone(); s.start(i); s.note = wrong } }
+    }
+    if std.mem.replace(mut s.m.ended, false) { s.ended() }
+}
+
+// ---- Dialogs
+
+fn State.choose(mut s: State, what: Pick) needs { std.sys.Env, std.sys.Fs } {
+    s.ask = .None
+    s.pick = what
+    let here = if s.at < s.list.len() && s.list[s.at].uri.starts_with("file://") { xdg.parent(xdg.to_path(s.list[s.at].uri)).clone() } else { xdg.user_dir(.Videos) ?? xdg.home() }
+    let kinds: Vec<folder.Filter> = if what == .Subtitles { [folder.Filter { name: "", globs: ["*.srt", "*.vtt", "*.ass", "*.ssa", "*.sub", "*.smi"] }] } else { [folder.Filter { name: "", kinds: ["video/*", "audio/*", "application/ogg", "application/x-matroska"], globs: ["*.m3u", "*.m3u8"] }] }
+    let p = folder.Picker.new(if what == .Subtitles { .Open } else { .OpenMany }, if shell.is_dir(here) { here } else { xdg.home() }, all_id().child("dialog"), s.ctx.tr, "", kinds)
+    s.picker = .Some(move p)
+}
+
+fn State.tidy(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if std.mem.replace(mut s.picker, .None) is .Some(d) {
+        let p = move d
+        p.resize(s.w, s.h)
+        p.list.prepare(s.ctx.tr, shell.local_now().date)
+        if p.wants is .Some(id) { cmds.focus(id) }
+        p.wants = .None
+        s.picker = .Some(move p)
+    }
+}
+
+fn State.picked(mut s: State, move all: Vec<str>, mut cmds: ui.Cmds<Msg>) needs { media.Engine, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    match s.pick {
+        .Open => s.take(items_of(all), false, mut cmds)
+        .Add => s.take(items_of(all), true, mut cmds)
+        .Subtitles => if all.len() > 0 && s.at < s.list.len() {
+            s.subtitles = all[0].clone()
+            let (uri, from, run) = (s.list[s.at].uri.clone(), s.m.at, s.m.playing)
+            s.load(uri, from, run)
+        }
+    }
+}
+
+fn State.shut(mut s: State, mut cmds: ui.Cmds<Msg>) { s.ask = .None; cmds.focus(play_id()) }
+
+fn State.fetched(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if !s.fetch.news() { return }
+    let was = s.fetch.stage
+    s.fetch.stage = .Idle
+    // With the programs in place the video can come. An update that failed does not matter.
+    if was == .Helpers {
+        if s.fetch.wrong != "" && !has_helpers() { if s.ask == .Fetch { cmds.focus(panel_id().child("address")) }; return }
+        if !checked_lately() { xdg.write_text("${bin_dir()}/checked", "${std.sys.Clock.wall().ns}") catch { _ => return } }
+        s.fetch_go()
+        return
+    }
+    if s.ask == .Fetch { cmds.focus(if s.fetch.file != "" { panel_id().child("buttons").child("play") } else { panel_id().child("address") }) } else { s.say(if s.fetch.file != "" { s.ctx.tr.f("player.fetched", [("name", "\u{2068}${short_name(s.fetch.file)}\u{2069}")]) } else { s.t("player.not_fetched") }, mut cmds) }
+}
+
+fn State.fetch_go(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let home = xdg.home()
+    let (sound, sight) = (xdg.user_dir(.Music) ?? home.clone(), xdg.user_dir(.Videos) ?? home)
+    s.fetch.begin(sound, sight)
+}
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, media.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    match m {
+        .Quit => cmds.quit()
+        .Settings => { let _ = s.ctx.refresh() }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
+        .Window(info) => { s.w = info.w; s.ctx.bar.tall = info.h; if info.scale > 0.0 { s.dense = info.scale } }
+        .News => s.heard()
+        .Room => { let (w, h) = (s.room_w, s.room_h); s.m.room(w, h) }
+        .Others => for x in s.mpris.wishes(s.m.at) {
+            match x {
+                .Quit => cmds.quit()
+                .Next => cmds.send(.Step(1))
+                .Previous => cmds.send(.Step(-1))
+                .Run(on) => if on != s.m.playing { s.toggle() }
+                .Toggle => s.toggle()
+                .Stop => { s.m.stop(); s.frame.w = 0 }
+                .By(ns) => { let to = s.m.at + ns; s.m.seek(to, true); s.mpris.jumped(to) }
+                .To(ns) => { s.m.seek(ns, true); s.mpris.jumped(ns) }
+                .Open(uri) => s.take(items_of([uri.clone()]), false, mut cmds)
+                .Volume(v) => s.set_volume(v, mut cmds)
+                .Speed(r) => { let best: u64 = 0; for i in 0..SPEEDS.len() { if SPEEDS[i] <= r + 0.01 { best = i } }; s.set_speed(best) }
+            }
+        }
+        .Toggle => s.toggle()
+        // Going back first goes to the start, like everywhere.
+        .Step(by) => if by < 0 && s.m.at > 4 * SECOND && s.m.can_seek { s.m.seek(0, false); s.mpris.jumped(0) } else if s.neighbour(by) is .Some(i) { s.start(i) }
+        .Jump(i) => s.start(i)
+        .By(n) => s.by(n)
+        .To(x) => { s.last = false; s.m.seek((x.to_f64() * 1.0e9).to_i64(), false); let at = s.m.at; s.mpris.jumped(at) }
+        .Volume(v) => s.set_volume(v, mut cmds)
+        .Louder(by) => { let v = s.volume + by; s.set_volume(v, mut cmds) }
+        .Mute => { s.muted = !s.muted; s.m.mute(s.muted) }
+        .KeepVolume(v) => if v == s.volume { let _ = shell.save_value("player.volume", "$v") }
+        .Speed(i) => s.set_speed(i)
+        .Loop => s.again = match s.again { .No => .All, .All => .One, .One => .No }
+        .Shuffle => { s.shuffled = !s.shuffled; if s.shuffled { s.shuffle() } }
+        .Full => { s.full = !s.full; s.near = true; s.moved += 1; cmds.fullscreen() }
+        .Leave => if s.ask != .None { s.shut(mut cmds) } else if s.full { s.full = false; cmds.fullscreen() }
+        .Moved => { s.moved += 1; s.near = true }
+        .Still => { if s.moved == s.still { s.near = false }; s.still = s.moved }
+        .Side => s.side = !s.side
+        .Rows(a) => match s.rows.act(move a) { .Chose(i) => s.start(i), .Moved => cmds.focus(s.rows.id_of(all_id().child("middle").child("side").child("list"))), .Nothing => {} }
+        .Clear => { s.list.clear(); s.at = 0; s.m.stop(); s.frame.w = 0; s.wrong = "" }
+        .Open => s.choose(.Open)
+        .Add => s.choose(.Add)
+        .AddSubtitles => s.choose(.Subtitles)
+        .Dialog(a) => if std.mem.replace(mut s.picker, .None) is .Some(d) {
+            let p = move d
+            match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) { .Waiting => s.picker = .Some(move p), .Cancelled => cmds.focus(play_id()), .Files(all) => { s.picked(move all, mut cmds); cmds.focus(play_id()) } }
+        }
+        .Address => { s.ask = .Address; s.address = ""; cmds.focus(panel_id().child("address")) }
+        .AddressText(t) => s.address = t
+        .AddressGo => if is_far(s.address.trim()) { let t = s.address.trim().clone(); s.shut(mut cmds); s.take(items_of([t]), false, mut cmds) }
+        .Tracks => { s.ask = .Tracks; cmds.focus(panel_id().child("buttons").child("close")) }
+        .Track { kind, id } => s.m.choose(kind, id)
+        .Shut => s.shut(mut cmds)
+        .Fetch => { s.ask = .Fetch; s.helped = has_helpers(); if s.fetch.stage == .Idle { s.fetch.file = ""; s.fetch.wrong = "" }; cmds.focus(if s.fetch.stage == .Idle { panel_id().child("address") } else { panel_id().child("buttons").child("close") }) }
+        .FetchText(t) => s.fetch.address = t
+        .Quality(i) => { s.fetch.quality = i; let _ = shell.save_value("player.quality", "$i") }
+        .FetchGo => if s.fetch.stage == .Idle && is_page(s.fetch.address) { s.fetch_go(); cmds.focus(panel_id().child("buttons").child("close")) }
+        .FetchNews => s.fetched(mut cmds)
+        .FetchStop => { s.fetch.stop(); cmds.focus(panel_id().child("address")) }
+        .FetchPlay => if s.fetch.file != "" { let f = s.fetch.file.clone(); s.shut(mut cmds); s.take(items_of([f]), false, mut cmds) }
+        .FetchShow => if s.fetch.file != "" { let _ = shell.start(["bloody-files", s.fetch.file.clone()]) }
+        .Quiet(old) => if s.note == old { s.note = "" }
+    }
+    s.ctx.bar.away = s.full
+    s.h = s.ctx.bar.room()
+    s.rows.fit(s.list.len(), std.num.max<f32>(s.stage().1 - 48.0, 44.0))
+    let (w, h) = s.stage()
+    let (rw, rh) = ((w * s.dense).to_u64(), (h * s.dense).to_u64())
+    if rw != s.room_w || rh != s.room_h { s.room_w = rw; s.room_h = rh; cmds.after(std.time.millis(250), .Room) }
+    let now = s.facts()
+    s.mpris.tell(now)
+    s.tidy(mut cmds)
+}
+
+fn run(targets: [str]) needs { ipc.Sock, media.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open(), m: media.Player.start(), pic: ui.ImageId.none(), pics: shell.Pictures.new(), rows: kit.Rows { step: 40.0 }, fetch: Fetch { ask: system.Ask.new() } }
+    s.volume = s.ctx.settings.player_volume
+    s.fetch.quality = s.ctx.settings.player_quality
+    s.m.volume(s.volume.to_f64())
+    s.mpris.open()
+    let first = ui.Cmds.new<Msg>()
+    if targets.len() > 0 { s.take(items_of(targets), false, mut first) }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Bloody Player", s.ctx.window(900.0, 600.0, 420.0, 300.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.on_close(.Quit)
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.m.fd >= 0 { sh.fd(s.m.fd, .News) }
+            if s.mpris.fd() >= 0 { sh.fd(s.mpris.fd(), .Others) }
+            if s.fetch.ask.fd() >= 0 { sh.fd(s.fetch.ask.fd(), .FetchNews) }
+            if s.full && s.near && s.m.playing { sh.every("still", std.time.millis(2500), .Still) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
+        let title = if s.title() == "" { s.t("player.title") } else { "${s.title()} – ${s.t("player.title")}" }
+        let change = s.fresh || s.pics.waiting()
+        let awake = s.m.playing && s.has_picture()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            s.host = w.host_handle()
+            if s.fresh { s.pic = w.replace_image(s.pic, s.frame.px, s.frame.w, s.frame.h); s.fresh = false }
+            s.pics.flush(mut w)
+        })
+        // Nobody wants a dark screen in the middle of a film.
+        if awake != s.awake { s.awake = awake; let _ = ui.keep_awake(s.host, awake) }
+        if change { r.invalidate(ui.app.MAIN) }
+    }
+    s.fetch.stop()
+    s.m.stop()
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == GETTER { get_helpers(); return 0 }
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, media.Engine } { run(args) }
+    0
+}

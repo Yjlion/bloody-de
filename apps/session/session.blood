@@ -334,12 +334,34 @@ fn paint(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     } catch { theme.Error { what } => { say(what); 1 } }
 }
 
+/// `media play-pause|pause|next|previous|stop`: tells the program that plays something, or else the first that could.
+fn media(what: str) -> u8 needs { ipc.Sock, std.sys.Env, std.sys.Stdio } {
+    let member = match what { "play-pause" => "PlayPause", "pause" => "Pause", "next" => "Next", "previous" => "Previous", "stop" => "Stop", _ => { say("media needs play-pause, pause, next, previous or stop"); return 2 } }
+    let (path, face) = ("/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player")
+    try {
+        let b = dbus.Bus.session()?
+        let best = ""
+        for n in b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", [])?[0].items() {
+            let name = n.text()
+            if !name.starts_with("org.mpris.MediaPlayer2.") { continue }
+            // One that does not answer is passed over soon.
+            let state = b.call(name, path, "org.freedesktop.DBus.Properties", "Get", [dbus.s(face), dbus.s("PlaybackStatus")], 1000) catch { _ => continue }
+            if state.len() > 0 && state[0].text() == "Playing" { best = name; break }
+            if best == "" { best = name }
+        }
+        if best != "" { let _ = b.call(best, path, face, member, [], 3000)? }
+        b.close()
+        0
+    } catch { dbus.Error { what, .. } => { say(what); 1 } }
+}
+
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
     provide { ipc.Sock } {
         match args.get(0) ?? "" {
             "" => prepare()
             "theme" => paint(args)
+            "media" => media(args.get(1) ?? "")
             "inside" => inside() catch { dbus.Error { what, .. } => { say(what); 1u8 } }
             _ => if dbus.tell(BUS_NAME, args[0]) { 0u8 } else { say("no desktop session is running"); 1u8 }
         }

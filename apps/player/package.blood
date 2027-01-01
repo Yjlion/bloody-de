@@ -1,0 +1,18 @@
+/// `bloody-player`: plays video and music, and downloads videos with yt-dlp.
+Package {
+    name: "player"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "shell" }
+        Dep { name: "folder" }
+        Dep { name: "system" }
+        Dep { name: "dbus" }
+        Dep { name: "media", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+}

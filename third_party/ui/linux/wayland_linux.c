@@ -171,6 +171,8 @@ typedef struct WlClipState {
     bool                           files_cut;
     uint32_t                       sel_kinds;
     struct wl_shm                 *shm;
+    struct wl_proxy               *awake_mgr;
+    struct wl_proxy               *awake;
     uint32_t                       press_serial;
     bool                           has_press;
     WlDrag                         drag;
@@ -1592,6 +1594,8 @@ static void apply_empty_input_region(LinuxShell *s) {
     }
 }
 
+#include "wayland_awake.h"
+
 static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
     WaylandRegistry *state = d;
     LinuxShell *s = state->shell;
@@ -1625,6 +1629,9 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
                 wl_clip_ensure_device(s);
             }
         }
+    } else if (strcmp(iface, wl_awake_manager.name) == 0) {
+        WlClipState *cs = wl_clip_find(s);
+        if (cs && !cs->awake_mgr) cs->awake_mgr = wl_registry_bind(reg, name, &wl_awake_manager, 1);
     } else if (strcmp(iface, wl_shm_interface.name) == 0) {
         WlClipState *cs = wl_clip_find(s);
         if (cs && !cs->shm) cs->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);

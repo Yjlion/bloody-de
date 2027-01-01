@@ -42,6 +42,9 @@ pub struct Settings {
     /// The characters copied last, as codes, and the font they are shown in; empty for the usual one.
     pub recent_characters: Vec<str> = []
     pub character_font: str = ""
+    pub player_volume: f32 = 0.8
+    /// A place in the list of qualities for downloads.
+    pub player_quality: u64 = 1
     /// `none`, `manual` or `auto`.
     pub proxy_mode: str = "none"
     pub proxy_host: str = ""
@@ -153,6 +156,9 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "characters")
     if t.get_array("recent") is .Some(list) { s.recent_characters.clear(); for item in list { if item is .Str { v } && v.len() <= 6 { s.recent_characters.push(v.clone()) } } }
     if t.get_str("font") is .Some(v) && v.len() < 200 { s.character_font = v }
+    t = table(doc, "player")
+    if number(t, "volume") is .Some(v) { s.player_volume = std.num.clamp(v, 0.0, 1.0).to_f32() }
+    if t.get_int("quality") is .Some(n) && n >= 0 && n <= 4 { s.player_quality = n.to_u64() }
     t = table(doc, "editor")
     if t.get_bool("wrap") is .Some(v) { s.edit_wrap = v }
     if t.get_bool("line_numbers") is .Some(v) { s.edit_numbers = v }

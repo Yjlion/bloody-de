@@ -1,0 +1,154 @@
+/// The thread that plays. Messages to and from it are fields separated by 0x1f.
+namespace media
+
+pub extern service Engine {
+    priv fn start() -> i32 = "bloody_media_start"
+    priv fn send(text: [u8]) = "bloody_media_send"
+    priv fn next(mut out: [u8]) -> i64 = "bloody_media_next"
+    priv fn at() -> i64 = "bloody_media_at"
+    priv fn frame(mut out: [u8], mut w: i32, mut h: i32) -> i64 = "bloody_media_frame"
+    priv fn cover(mut out: [u8]) -> i64 = "bloody_media_cover"
+}
+
+/// A way to hear or read what is played.
+@derive(Eq, Show)
+pub struct Track { pub kind: str, pub id: str, pub lang: str, pub title: str, pub on: bool }
+
+/// What plays, as far as it is known.
+pub struct Player {
+    pub fd: i32 = -1
+    pub open: bool = false
+    pub playing: bool = false
+    /// Nanoseconds; the length is 0 if there is none, as for a radio station.
+    pub length: i64 = 0
+    pub can_seek: bool = false
+    pub at: i64 = 0
+    /// Percent of what has to be there before it goes on.
+    pub filled: u64 = 100
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub tracks: Vec<Track> = []
+    /// Set once: a new picture, a new cover, the end, and what went wrong.
+    pub drawn: bool = false
+    pub covered: bool = false
+    pub ended: bool = false
+    pub wrong: Option<str> = .None
+    /// Parts of GStreamer that it would need.
+    pub missing: Vec<str> = []
+    /// Nothing can be played at all.
+    pub dead: bool = false
+}
+
+/// A picture, RGBA. `px` is used again for the next one.
+pub struct Frame { pub px: Vec<u8> = [], pub w: u64 = 0, pub h: u64 = 0 }
+
+pub fn Player.start() -> Player needs { Engine } { let fd = Engine.start(); Player { fd, dead: fd < 0 } }
+
+fn say(fields: [str]) needs { Engine } {
+    let line = ""
+    for f in fields { if line != "" { line.push("\u{1f}") }; line.push(f.replace("\u{1f}", " ").replace("\u{0}", "")) }
+    Engine.send(std.bytes.of_str(line))
+}
+
+/// Opens an address, with the one of a file with subtitles if there is one.
+pub fn Player.load(mut p: Player, uri: str, subtitles: str, from: i64, run: bool) needs { Engine } {
+    p.forget()
+    p.open = true
+    p.playing = run
+    say(["open", uri.clone(), subtitles.clone(), "$from", if run { "1" } else { "0" }])
+}
+
+fn Player.forget(mut p: Player) {
+    p.open = false; p.playing = false; p.length = 0; p.can_seek = false; p.at = 0; p.filled = 100
+    p.title = ""; p.artist = ""; p.album = ""
+    p.tracks.clear(); p.missing.clear()
+    p.drawn = false; p.covered = false; p.ended = false; p.wrong = .None
+}
+
+pub fn Player.stop(mut p: Player) needs { Engine } { p.forget(); say(["stop"]) }
+pub fn Player.run(mut p: Player, on: bool) needs { Engine } { if p.open { p.playing = on; say([if on { "play" } else { "pause" }]) } }
+
+/// `exact` takes longer, and is for small steps.
+pub fn Player.seek(mut p: Player, to: i64, exact: bool) needs { Engine } {
+    if !p.open || !p.can_seek { return }
+    p.at = std.num.clamp<i64>(to, 0, std.num.max<i64>(p.length, 0))
+    p.ended = false
+    say(["seek", "${p.at}", if exact { "1" } else { "0" }])
+}
+
+pub fn Player.speed(p: Player, rate: f64) needs { Engine } { if p.open { say(["rate", "$rate"]) } }
+pub fn Player.volume(p: Player, share: f64) needs { Engine } { say(["volume", "$share"]) }
+pub fn Player.mute(p: Player, on: bool) needs { Engine } { say(["mute", if on { "1" } else { "0" }]) }
+/// How large pictures can get, in pixels.
+pub fn Player.room(p: Player, w: u64, h: u64) needs { Engine } { say(["room", "$w", "$h"]) }
+/// Takes another track of a kind; an empty `id` takes none.
+pub fn Player.choose(p: Player, kind: str, id: str) needs { Engine } { if p.open { say(["track", kind.clone(), id.clone()]) } }
+
+pub fn Player.has(p: Player, kind: str) -> bool { for t in p.tracks { if t.kind == kind { return true } }; false }
+
+fn next() -> Option<Vec<str>> needs { Engine } {
+    let buf: Vec<u8> = Vec.filled(1024, 0u8)
+    let n = Engine.next(mut buf)
+    if n < 0 { buf = Vec.filled((0 - n).to_u64(), 0u8); n = Engine.next(mut buf) }
+    if n <= 0 { return .None }
+    buf.truncate(n.to_u64())
+    let out: Vec<str> = []
+    for f in std.text.from_utf8_lossy(buf).split("\u{1f}") { out.push(f.clone()) }
+    .Some(out)
+}
+
+/// Takes in everything new.
+pub fn Player.news(mut p: Player) needs { Engine } {
+    while next() is .Some(f) { p.hear(f) }
+    let at = Engine.at()
+    if p.open && at >= 0 { p.at = at }
+    p.drawn = true
+}
+
+fn Player.hear(mut p: Player, f: [str]) {
+    let one = if f.len() > 1 { f[1].clone() } else { "" }
+    match f[0] {
+        "dead" => { p.dead = true; p.wrong = .Some(one) }
+        "state" => p.playing = one == "playing"
+        "length" => if f.len() > 2 { p.length = std.num.parse_i64(one) catch { _ => 0 }; p.can_seek = f[2] == "1" }
+        "filled" => p.filled = std.num.parse_u64(one) catch { _ => 100 }
+        "tag" => if f.len() > 2 { match one { "title" => p.title = f[2].clone(), "artist" => p.artist = f[2].clone(), "album" => p.album = f[2].clone(), _ => {} } }
+        "tracks" => p.tracks.clear()
+        "track" => if f.len() > 5 { p.tracks.push(Track { kind: one, id: f[2].clone(), lang: f[3].clone(), title: f[4].clone(), on: f[5] == "1" }) }
+        "cover" => p.covered = true
+        "missing" => if !p.missing.contains(one) { p.missing.push(one) }
+        "end" => p.ended = true
+        "broken" => { p.open = false; p.playing = false; p.wrong = .Some(one) }
+        _ => {}
+    }
+}
+
+/// Fetches the newest picture. Returns false if there is no newer one.
+pub fn Frame.fetch(mut f: Frame) -> bool needs { Engine } {
+    let w: i32 = 0
+    let h: i32 = 0
+    loop {
+        let need = Engine.frame(mut f.px, mut w, mut h)
+        if need <= 0 { return false }
+        let n = need.to_u64()
+        if n <= f.px.len() { f.px.truncate(n); f.w = w.to_u64(); f.h = h.to_u64(); return true }
+        f.px = Vec.filled(n, 0u8)
+    }
+}
+
+/// The picture on the cover, as the file it is.
+pub fn cover() -> Vec<u8> needs { Engine } {
+    let none: Vec<u8> = []
+    let n = Engine.cover(mut none)
+    if n <= 0 { return none }
+    let out: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    if Engine.cover(mut out) > n { return none }
+    out
+}
+
+test "what the engine says" {
+    let p = Player {}
+    for l in ["state|playing", "length|5000|1", "tag|title|Lied", "tracks", "track|audio|a1|German||1", "track|text|t1||Notes|0", "broken|no such file"] { let f: Vec<str> = []; for x in l.split("|") { f.push(x.clone()) }; p.hear(f) }
+    assert p.length == 5000 && p.can_seek && p.title == "Lied" && p.has("text") && !p.has("video") && p.tracks[0].on && !p.playing && p.wrong == .Some("no such file")
+}

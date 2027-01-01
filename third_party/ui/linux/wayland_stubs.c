@@ -15,6 +15,7 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
 }
 uint64_t blood_linux_session_locked(uint64_t handle) { (void)handle; return 0; }
 uint64_t blood_linux_session_unlock(uint64_t handle) { (void)handle; return 0; }
+uint64_t blood_linux_awake(uint64_t handle, uint32_t on) { (void)handle; (void)on; return 0; }
 int32_t blood_linux_drag_fd(uint64_t handle) { (void)handle; return -1; }
 uint64_t blood_linux_drag_begin(uint64_t handle, const uint8_t *list, uint64_t len, const uint8_t *rgba, uint64_t rgba_len,
                                 uint32_t w, uint32_t h, uint32_t scale, int32_t dx, int32_t dy, uint32_t actions) {
