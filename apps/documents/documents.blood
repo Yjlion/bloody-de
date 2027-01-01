@@ -1,0 +1,600 @@
+/// `bloody-documents [FILE]`: shows PDF files, books and comics, and remembers where one was.
+namespace documents
+
+enum Msg {
+    Quit
+    Settings
+    Bar(shell.BarAct)
+    Window(ui.WindowInfo)
+    News
+    Open
+    Dialog(folder.PickAct)
+    Step(i64)
+    First
+    Last
+    Go { page: u64, y: f32 }
+    Back
+    Wheel { dy: f32, precise: bool }
+    /// By so many screens, or by so many lines.
+    Screen(f32)
+    Line(f32)
+    Sideways(i64)
+    Bar0(f32)
+    Zoom(f32)
+    Fit(Fit)
+    Mode(Mode)
+    FromRight
+    Size(f32)
+    Keep(u64)
+    Down { x: f32, y: f32, clicks: u32 }
+    Move { x: f32, y: f32 }
+    Up
+    Copy
+    All
+    Find
+    FindText(str)
+    FindNow(str)
+    FindStep(i64)
+    GoTo
+    GoToText(str)
+    GoToNow
+    Contents
+    Rows(kit.RowsAct)
+    Print
+    PrintWhat(u64)
+    PrintNow
+    Printed
+    Secret(ui.FieldChange)
+    Unlock
+    Full
+    Escape
+    Quiet(str)
+}
+
+@derive(Copy, Eq)
+enum Ask { None, Password, Print, GoTo }
+
+/// A page that has been drawn, and how large.
+struct Drawn { page: u64, w: u64, h: u64 }
+
+struct State {
+    ctx: shell.Context
+    desk: paper.Desk
+    plan: Plan = Plan {}
+    kind: paper.Kind = .Pdf
+    path: str = ""
+    title: str = ""
+    /// Waiting for the first pages, or for new ones after the size of the text changed.
+    busy: bool = false
+    wrong: str = ""
+    password: str = ""
+    secret: kit.Secret
+    tried: bool = false
+    pics: shell.Pictures
+    drawn: Vec<Drawn> = []
+    asked: Vec<Drawn> = []
+    layers: Vec<(u64, paper.Layer)> = []
+    links: Vec<(u64, Vec<paper.Link>)> = []
+    reading: Vec<u64> = []
+    contents: Vec<paper.Entry> = []
+    side: bool = false
+    rows: kit.Rows
+    /// Where the pointer went down and is now, as a page and a character. Nothing is picked if they are the same.
+    from: Option<(u64, u64)> = .None
+    to: Option<(u64, u64)> = .None
+    held: bool = false
+    press: (f32, f32)
+    moved: bool = false
+    hint: str = ""
+    finding: bool = false
+    find: str = ""
+    /// How often it is on which page, and the next page to look at.
+    found: Vec<(u64, u64)> = []
+    look: u64 = 0
+    /// Which one is shown, counted from the first of its page.
+    hit: Option<(u64, u64)> = .None
+    /// It still has to be brought into view.
+    hunt: bool = false
+    back: Vec<(u64, f32)> = []
+    ask: Ask = .None
+    number: str = ""
+    what: u64 = 0
+    job: ipc.Child
+    sheet: str = ""
+    printing: bool = false
+    picker: Option<folder.Picker> = .None
+    note: str = ""
+    w: f32 = 900.0
+    h: f32 = 700.0
+    dense: f32 = 1.0
+    full: bool = false
+    /// Places to return to that are waiting for the pages.
+    resume: u64 = 0
+    /// The page that will be written down in a moment.
+    seen: u64 = 0
+    /// How often new pages were asked for; only the last ones count.
+    layouts: u64 = 0
+    /// Pictures that are no longer needed.
+    spare: Vec<str> = []
+}
+
+const BAR: f32 = 52.0
+const FIND: f32 = 48.0
+const SIDE: f32 = 270.0
+/// More than this many pixels for one page would fill the memory; beyond, it is drawn smaller and stretched.
+const MOST: f32 = 24000000.0
+const ZOOMS: [f32; 13] = [0.25, 0.33, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0]
+
+fn all_id() -> ui.Id { ui.Id.root().child("root").child("all") }
+fn panel_id() -> ui.Id { all_id().child("ask").child("center").child("middle").child("panel") }
+fn stage_id() -> ui.Id { all_id().child("main").child("middle").child("stage") }
+
+fn State.t(s: State, key: str) -> str { s.ctx.t(key) }
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(5000), .Quiet(s.note.clone())) }
+fn State.shown(s: State) -> bool { s.plan.sizes.len() > 0 }
+fn picture(page: u64) -> str { "p$page" }
+
+// ---- Files
+
+fn places_file() -> str needs { std.sys.Env } { "${xdg.state_home()}/bloody-de/documents" }
+
+/// Writes down where the file is open, before the older ones.
+fn State.keep(s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.path == "" || !s.shown() { return }
+    let p = s.plan
+    let out = "${p.page()}\t${match p.mode { .Scroll => "scroll", .One => "one", .Two => "two" }}\t${match p.fit { .Width => "width", .Page => "page", .Free => "${p.zoom}" }}\t${p.from_right}\t${s.path}\n"
+    let n: u64 = 0
+    for l in (std.sys.Fs.read_text(places_file()) catch { _ => "" }).split("\n") { if l != "" && !l.ends_with("\t${s.path}") && n < 300 { out.push(l); out.push("\n"); n += 1 } }
+    xdg.write_text(places_file(), out) catch { _ => {} }
+}
+
+/// Goes on as it was left. Returns whether the file was open before.
+fn State.recall(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for l in (std.sys.Fs.read_text(places_file()) catch { _ => "" }).split("\n") {
+        if !l.ends_with("\t${s.path}") { continue }
+        let w = l.split("\t")
+        if w.len() < 5 { continue }
+        s.resume = std.num.parse_u64(w[0]) catch { _ => 0 }
+        s.plan.mode = match w[1] { "one" => .One, "two" => .Two, _ => .Scroll }
+        s.plan.fit = match w[2] { "width" => .Width, "page" => .Page, _ => .Free }
+        if s.plan.fit == .Free { s.plan.zoom = std.num.clamp<f32>((std.num.parse_f64(w[2]) catch { _ => 1.0 }).to_f32(), 0.1, 8.0) }
+        s.plan.from_right = w[3] == "true"
+        return true
+    }
+    false
+}
+
+fn State.open(mut s: State, path: str) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    s.keep()
+    s.path = path.clone()
+    s.password = ""
+    s.tried = false
+    s.start()
+}
+
+fn State.start(mut s: State) needs { ipc.Sock } {
+    s.title = ""; s.wrong = ""; s.note = ""; s.ask = .None; s.hint = ""; s.busy = true; s.layouts = 1; s.resume = 0; s.seen = 0
+    s.contents.clear(); s.back.clear(); s.found.clear(); s.hit = .None; s.find = ""; s.finding = false; s.look = 0
+    s.plan = Plan { w: s.plan.w, h: s.plan.h }
+    s.forget()
+    s.desk.open(s.path, s.password, s.ctx.settings.book_size.to_f64())
+}
+
+/// Nothing that was drawn or read counts any more.
+fn State.forget(mut s: State) {
+    for d in s.drawn { s.spare.push(picture(d.page)) }
+    s.drawn.clear(); s.asked.clear(); s.layers.clear(); s.links.clear(); s.reading.clear(); s.from = .None; s.to = .None; s.held = false
+}
+
+// ---- Pages
+
+/// How large a page should be drawn.
+fn State.want(s: State, page: u64) -> (u64, u64) {
+    let (pw, ph) = s.plan.sizes[page]
+    let k = s.plan.z * s.dense
+    let many = pw * k * ph * k
+    if many > MOST { k *= std.f32.sqrt(MOST / many) }
+    (std.num.max<u64>((pw * k + 0.5).to_u64(), 1), std.num.max<u64>((ph * k + 0.5).to_u64(), 1))
+}
+
+fn has(all: [Drawn], page: u64, w: u64, h: u64) -> bool { for d in all { if d.page == page && d.w == w && d.h == h { return true } }; false }
+
+/// Asks for what is in view and not there yet, then for what comes next. Two at a time, so that leafing through does not
+/// pile up pages that nobody looks at any more.
+fn State.order(mut s: State) needs { ipc.Sock } {
+    if !s.shown() || s.busy { return }
+    let near: Vec<u64> = []
+    for x in s.plan.spots() { near.push(x.page) }
+    if near.len() == 0 { return }
+    for p in near {
+        let known = false
+        for r in s.reading { if r == p { known = true } }
+        for l in s.layers { if l.0 == p { known = true } }
+        if !known { s.reading.push(p); s.desk.read(p) }
+    }
+    let last = std.num.max<u64>(near[near.len() - 1], near[0])
+    let first = std.num.min<u64>(near[near.len() - 1], near[0])
+    if last + 1 < s.plan.sizes.len() { near.push(last + 1) }
+    if first > 0 { near.push(first - 1) }
+    for p in near {
+        if s.asked.len() >= 2 { break }
+        let (w, h) = s.want(p)
+        if has(s.drawn, p, w, h) || has(s.asked, p, w, h) { continue }
+        s.asked.push(Drawn { page: p, w, h })
+        s.desk.draw(p, w, h)
+    }
+    // What is far away goes.
+    let i: u64 = 0
+    while i < s.drawn.len() {
+        let p = s.drawn[i].page
+        if p + 3 < first || p > last + 3 { s.spare.push(picture(p)); let _ = s.drawn.swap_remove(i) catch { _ => break } } else { i += 1 }
+    }
+    while s.layers.len() > 24 { let _ = s.layers.remove(0) catch { _ => break } }
+    while s.links.len() > 24 { let _ = s.links.remove(0) catch { _ => break } }
+}
+
+fn State.layer(s: State, page: u64) -> Option<u64> { for i in 0..s.layers.len() { if s.layers[i].0 == page { return .Some(i) } }; .None }
+
+/// The page under a place in the stage, and where on it that is, in points.
+fn State.under(s: State, x: f32, y: f32) -> Option<(u64, f32, f32)> {
+    let best: Option<(u64, f32, f32)> = .None
+    let near: f32 = 1.0e9
+    for p in s.plan.spots() {
+        let d = std.num.max<f32>(std.num.max<f32>(p.y - y, y - p.y - p.h), 0.0) + std.num.max<f32>(std.num.max<f32>(p.x - x, x - p.x - p.w), 0.0)
+        if d < near { near = d; best = .Some((p.page, (x - p.x) / s.plan.z, (y - p.y) / s.plan.z)) }
+    }
+    best
+}
+
+fn State.letter(s: State, x: f32, y: f32) -> Option<(u64, u64)> {
+    let .Some((page, px, py)) = s.under(x, y) else { return .None }
+    let .Some(i) = s.layer(page) else { return .None }
+    if s.layers[i].1.boxes.len() == 0 { return .None }
+    .Some((page, s.layers[i].1.at(px, py)))
+}
+
+fn State.link_at(s: State, x: f32, y: f32) -> Option<paper.Link> {
+    let .Some((page, px, py)) = s.under(x, y) else { return .None }
+    for l in s.links { if l.0 == page { for k in l.1 { if px >= k.area.l && px <= k.area.r && py >= k.area.t && py <= k.area.b { return .Some(k.clone()) } } } }
+    .None
+}
+
+/// What is picked on a page: from one character up to another.
+fn State.picked(s: State, page: u64) -> (u64, u64) {
+    let (.Some(a), .Some(b)) = (s.from, s.to) else { return (0, 0) }
+    let (lo, hi) = if a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1) { (a, b) } else { (b, a) }
+    if page < lo.0 || page > hi.0 { return (0, 0) }
+    (if page == lo.0 { lo.1 } else { 0 }, if page == hi.0 { hi.1 } else { 1000000000 })
+}
+
+fn State.chosen(s: State) -> str {
+    let (.Some(a), .Some(b)) = (s.from, s.to) else { return "" }
+    let out = ""
+    for p in std.num.min<u64>(a.0, b.0)..std.num.max<u64>(a.0, b.0) + 1 { if s.layer(p) is .Some(i) { let (lo, hi) = s.picked(p); out.push(s.layers[i].1.cut(lo, hi)) } }
+    out
+}
+
+/// The word around a character.
+fn word_at(l: paper.Layer, at: u64) -> (u64, u64) {
+    let letter: fn(str) -> bool = { c => c != "" && !" \n\t.,;:!?()[]{}\"'“”‘’«»„…/\\|<>—–".contains(c) }
+    let (lo, hi) = (at, at)
+    while lo > 0 && letter(l.cut(lo - 1, lo)) { lo -= 1 }
+    while hi < l.starts.len() && letter(l.cut(hi, hi + 1)) { hi += 1 }
+    (lo, hi)
+}
+
+fn State.jump(mut s: State, page: u64, y: f32) {
+    let (r, at) = s.plan.spot()
+    if s.shown() { s.back.push((s.plan.rows[r].0, if s.plan.mode == .Scroll { at } else { s.plan.top / s.plan.z })) }
+    if s.back.len() > 100 { let _ = s.back.remove(0) catch { _ => (0u64, 0.0f32) } }
+    s.plan.go(page, y)
+}
+
+// ---- Finding
+
+fn State.total(s: State) -> u64 { let n: u64 = 0; for f in s.found { n += f.1 }; n }
+
+/// Which of all hits is shown, from 1.
+fn State.nth(s: State) -> u64 { let .Some(h) = s.hit else { return 0 }; let n: u64 = 0; for f in s.found { if f.0 < h.0 { n += f.1 } }; n + h.1 + 1 }
+
+fn State.next_hit(mut s: State, by: i64) {
+    if s.found.len() == 0 { return }
+    let here = s.plan.page()
+    if s.hit is .Some(h) {
+        for i in 0..s.found.len() {
+            if s.found[i].0 != h.0 { continue }
+            if by > 0 { s.hit = if h.1 + 1 < s.found[i].1 { .Some((h.0, h.1 + 1)) } else { .Some((s.found[(i + 1) % s.found.len()].0, 0)) } }
+            else { let k = (i + s.found.len() - 1) % s.found.len(); s.hit = if h.1 > 0 { .Some((h.0, h.1 - 1)) } else { .Some((s.found[k].0, s.found[k].1 - 1)) } }
+            break
+        }
+    } else {
+        s.hit = .Some((s.found[0].0, 0))
+        for f in s.found { if f.0 >= here { s.hit = .Some((f.0, 0)); break } }
+    }
+    s.hunt = true
+    s.reach()
+}
+
+/// Brings the hit into view, once the text of its page is there.
+fn State.reach(mut s: State) {
+    if !s.hunt { return }
+    let .Some(h) = s.hit else { s.hunt = false; return }
+    let seen = false
+    for p in s.plan.spots() { if p.page == h.0 { seen = true } }
+    if !seen { s.plan.go(h.0) }
+    let .Some(i) = s.layer(h.0) else { return }
+    s.hunt = false
+    let all = s.layers[i].1.find(s.find)
+    if h.1 >= all.len() { return }
+    let marks = s.layers[i].1.marks(all[h.1].0, all[h.1].1)
+    if marks.len() == 0 { return }
+    let y = marks[0].t
+    for p in s.plan.spots() { if p.page == h.0 && p.y + y * s.plan.z > 40.0 && p.y + marks[0].b * s.plan.z < s.plan.h - 40.0 { return } }
+    s.plan.go(h.0, std.num.max<f32>(y - s.plan.h * 0.3 / s.plan.z, 0.0))
+}
+
+// ---- News from the helper
+
+fn State.heard(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let news = s.desk.news()
+    while news.len() > 0 {
+        let n = news.remove(0) catch { _ => break }
+        match move n {
+            .Opened { kind, from_right, title } => {
+                s.kind = kind; s.title = title
+                s.plan.mode = if kind == .Pdf { .Scroll } else { .One }
+                s.plan.fit = if kind == .Pdf { .Width } else { .Page }
+                s.plan.from_right = from_right
+                let _ = s.recall()
+            }
+            .Pages(all) => if s.layouts > 1 { s.layouts -= 1 } else {
+                s.layouts = 0
+                // After new pages were made from the same book it goes on at the same share of it.
+                let share = if s.shown() { s.plan.page().to_f32() / s.plan.sizes.len().to_f32() } else { -1.0 }
+                s.plan.sizes = move all
+                s.forget()
+                s.plan.sort()
+                s.busy = false
+                if share >= 0.0 { let p = (share * s.plan.sizes.len().to_f32() + 0.5).to_u64(); s.plan.go(p) } else { let p = s.resume; s.plan.go(p); cmds.focus(stage_id()) }
+                if s.find != "" { cmds.send(.FindNow(s.find.clone())) }
+            }
+            .Contents(all) => { s.contents = move all; s.side = s.side && s.contents.len() > 0 }
+            .Page { page, w, h, px } => {
+                let i: u64 = 0
+                while i < s.asked.len() { if s.asked[i].page == page && s.asked[i].w == w.to_u64() && s.asked[i].h == h.to_u64() { let _ = s.asked.swap_remove(i) catch { _ => break } } else { i += 1 } }
+                i = 0
+                while i < s.drawn.len() { if s.drawn[i].page == page { let _ = s.drawn.swap_remove(i) catch { _ => break } } else { i += 1 } }
+                s.drawn.push(Drawn { page, w: w.to_u64(), h: h.to_u64() })
+                s.pics.add(picture(page), image.Image { w, h, pixels: px })
+            }
+            .Text { page, layer } => {
+                let i: u64 = 0
+                while i < s.reading.len() { if s.reading[i] == page { let _ = s.reading.swap_remove(i) catch { _ => break } } else { i += 1 } }
+                s.layers.push((page, move layer))
+                s.reach()
+            }
+            .Links { page, all } => s.links.push((page, move all))
+            .Found { page, count } => if s.finding && page + 1 == s.look {
+                if count > 0 { s.found.push((page, count)) }
+                // The first one from here on is shown as soon as it is known.
+                if s.hit is .None && count > 0 && page >= s.plan.page() { s.hit = .Some((page, 0)); s.hunt = true; s.reach() }
+                if s.look < s.plan.sizes.len() { let (p, t) = (s.look, s.find.clone()); s.look += 1; s.desk.find(p, t) } else if s.hit is .None && s.found.len() > 0 { s.next_hit(1) }
+            }
+            .Printed(good) => if good { s.send_sheet(s.sheet.clone(), "") } else { s.printing = false; s.drop_sheet(); s.say(s.t("documents.not_printed"), mut cmds) }
+            .Refused(why) => {
+                s.busy = false
+                if why == "password" {
+                    s.ask = .Password
+                    s.secret.wipe()
+                    s.wrong = if s.tried { s.t("documents.wrong_password") } else { "" }
+                    cmds.focus(panel_id().child("secret"))
+                } else { s.wrong = s.t(match why { "unknown" => "documents.unknown", "protected" => "documents.protected", _ => "documents.broken" }); s.path = "" }
+            }
+            .Gone => { s.busy = false; s.wrong = s.t("documents.broken"); s.forget(); s.plan.sizes.clear(); s.plan.sort(); s.path = "" }
+        }
+    }
+}
+
+// ---- Printing
+
+fn State.send_sheet(mut s: State, file: str, pages: str) needs { ipc.Sock } {
+    let argv: Vec<str> = ["lp", "-t", xdg.base(s.path).clone(), "-o", "fit-to-page"]
+    if pages != "" { argv.push("-P"); argv.push(pages.clone()) }
+    argv.push("--")
+    argv.push(file.clone())
+    s.job = ipc.Child.start(argv)
+}
+
+fn State.drop_sheet(mut s: State) needs { std.sys.Fs } { if s.sheet != "" { std.sys.Fs.remove(s.sheet) catch { _ => {} }; s.sheet = "" } }
+
+fn State.print(mut s: State) needs { ipc.Sock, std.sys.Clock, std.sys.Env } {
+    if s.printing || !s.shown() { return }
+    s.printing = true
+    let p = s.plan.page()
+    // CUPS reads most PDF files itself, and better than a copy of them.
+    if s.kind == .Pdf && s.password == "" { s.send_sheet(s.path.clone(), if s.what == 1 { "${p + 1}" } else { "" }); return }
+    s.sheet = "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? xdg.cache_home()}/bloody-print-${std.sys.Clock.wall().ns}.pdf"
+    let (from, to) = if s.what == 1 { (p, p + 1) } else { (0u64, s.plan.sizes.len()) }
+    s.desk.print(s.sheet, from, to)
+}
+
+// ---- What happens
+
+fn State.near_zoom(s: State, up: bool) -> f32 {
+    let now = s.plan.z / USUAL
+    if up { for z in ZOOMS { if z > now * 1.02 { return z } }; return ZOOMS[ZOOMS.len() - 1] }
+    let best = ZOOMS[0]
+    for z in ZOOMS { if z < now * 0.98 { best = z } }
+    best
+}
+
+fn State.set_zoom(mut s: State, z: f32) {
+    // What is in the middle stays there.
+    let mid = s.plan.top + s.plan.h * 0.5
+    let old = s.plan.z
+    s.plan.fit = .Free; s.plan.zoom = std.num.clamp<f32>(z, 0.1, 8.0)
+    s.plan.measure()
+    if s.plan.mode != .Scroll || s.plan.row == 0 { s.plan.top = mid * s.plan.z / old - s.plan.h * 0.5 } else { s.plan.top += s.plan.h * 0.5 * (s.plan.z / old - 1.0) }
+    s.plan.settle()
+}
+
+fn State.choose(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    s.ask = .None
+    let here = if s.path != "" { xdg.parent(s.path).clone() } else { xdg.user_dir(.Documents) ?? xdg.home() }
+    let p = folder.Picker.new(.Open, if shell.is_dir(here) { here } else { xdg.home() }, all_id().child("dialog"), s.ctx.tr, "", [folder.Filter { name: "", kinds: ["application/pdf", "application/epub+zip", "application/vnd.comicbook+zip", "application/vnd.comicbook-rar"], globs: ["*.pdf", "*.epub", "*.cbz", "*.cbr", "*.cb7", "*.cbt"] }])
+    s.picker = .Some(move p)
+}
+
+fn State.tidy(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if std.mem.replace(mut s.picker, .None) is .Some(d) {
+        let p = move d
+        p.resize(s.w, s.h)
+        p.list.prepare(s.ctx.tr, shell.local_now().date)
+        if p.wants is .Some(id) { cmds.focus(id) }
+        p.wants = .None
+        s.picker = .Some(move p)
+    }
+}
+
+fn is_web(t: str) -> bool { let l = t.lower(); l.starts_with("https://") || l.starts_with("http://") || l.starts_with("mailto:") }
+
+fn State.follow(mut s: State, l: paper.Link, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if l.page >= 0 { s.jump(l.page.to_u64(), l.y); return }
+    // A document must not start anything else.
+    if !is_web(l.address) { return }
+    let kind = "x-scheme-handler/${if l.address.lower().starts_with("mailto") { "mailto" } else if l.address.lower().starts_with("https") { "https" } else { "http" }}"
+    let all = xdg.load_defaults().apps_for(xdg.all_apps(s.ctx.tr.lang), kind)
+    let good: bool = if all.len() == 0 { false } else { try { all[0].launch([l.address.clone()])?; true } catch { _ => false } }
+    if !good { s.say(s.t("documents.no_browser"), mut cmds) }
+}
+
+fn State.shut(mut s: State, mut cmds: ui.Cmds<Msg>) { s.ask = .None; cmds.focus(stage_id()) }
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    match m {
+        .Quit => cmds.quit()
+        .Settings => { let _ = s.ctx.refresh() }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
+        .Window(info) => { s.w = info.w; s.ctx.bar.tall = info.h; if info.scale > 0.0 { s.dense = info.scale } }
+        .News => s.heard(mut cmds)
+        .Open => s.choose()
+        .Dialog(a) => if std.mem.replace(mut s.picker, .None) is .Some(d) {
+            let p = move d
+            match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) { .Waiting => s.picker = .Some(move p), .Cancelled => cmds.focus(stage_id()), .Files(all) => if all.len() > 0 { s.open(all[0]) } }
+        }
+        .Step(by) => s.plan.step(by)
+        .First => s.plan.go(0)
+        .Last => if s.shown() { let n = s.plan.sizes.len() - 1; s.plan.go(n) }
+        .Go { page, y } => s.jump(page, y)
+        .Back => if s.back.len() > 0 { let (p, y) = s.back.pop() catch { _ => return }; s.plan.go(p, y) }
+        .Wheel { dy, precise } => s.plan.scroll(if precise { dy } else if dy > 0.0 { 90.0 } else { -90.0 }, !precise)
+        .Screen(n) => { let far = (s.plan.h - 40.0) * n; s.plan.scroll(far, true) }
+        .Line(n) => s.plan.scroll(60.0 * n, false)
+        .Sideways(n) => { let more = s.plan.wider(); if more > 0.0 { s.plan.side += 60.0 * n.to_f32() / more; s.plan.settle() } else { s.plan.step(if s.plan.from_right { 0 - n } else { n }) } }
+        .Bar0(share) => { s.plan.top = share * s.plan.tall() - s.plan.h * 0.5; s.plan.settle() }
+        .Zoom(z) => s.set_zoom(z)
+        .Fit(f) => { s.plan.fit = f; s.plan.side = 0.5; s.plan.measure() }
+        .Mode(x) => s.plan.change(x)
+        .FromRight => s.plan.from_right = !s.plan.from_right
+        .Size(by) => if s.kind == .Book && s.shown() {
+            let size = if by == 0.0 { 11.0 } else { std.num.clamp<f32>(s.ctx.settings.book_size + by, 7.0, 28.0) }
+            s.ctx.settings.book_size = size
+            let _ = shell.save_value("documents.text_size", "$size")
+            s.busy = true
+            s.layouts += 1
+            s.desk.layout(size.to_f64())
+        }
+        .Down { x, y, clicks } => {
+            cmds.focus(stage_id())
+            s.press = (x, y); s.moved = false; s.held = true
+            let at = s.letter(x, y)
+            s.from = at; s.to = at
+            if clicks >= 2 && at is .Some((page, i)) { if s.layer(page) is .Some(k) { let (lo, hi) = word_at(s.layers[k].1, i); s.from = .Some((page, lo)); s.to = .Some((page, hi)); s.moved = true; s.held = false } }
+        }
+        .Move { x, y } => if s.held {
+            if std.f32.abs(x - s.press.0) + std.f32.abs(y - s.press.1) > 4.0 { s.moved = true }
+            if s.moved && s.from is .Some(_) { if s.letter(x, y) is .Some(at) { s.to = .Some(at) } }
+            if y < 0.0 { s.plan.scroll(-30.0, false) } else if y > s.plan.h { s.plan.scroll(30.0, false) }
+        } else { s.hint = if s.link_at(x, y) is .Some(l) && l.address != "" { l.address.clone() } else { "" } }
+        .Up => { let was = s.held; s.held = false; if was && !s.moved { let (x, y) = s.press; if s.link_at(x, y) is .Some(l) { s.follow(l, mut cmds) } } }
+        .Copy => { let t = s.chosen(); if t != "" && ui.engine.host_clipboard_write(s.ctx.host, t) { s.say(s.t("documents.copied"), mut cmds) } }
+        .All => if s.shown() { let p = s.plan.page(); s.from = .Some((p, 0)); s.to = .Some((p, 1000000000)) }
+        .Find => if s.shown() { s.finding = true; cmds.focus(all_id().child("main").child("finder").child("what")) }
+        .FindText(t) => { s.find = t; cmds.after(std.time.millis(250), .FindNow(s.find.clone())) }
+        .FindNow(t) => if t == s.find {
+            s.found.clear(); s.hit = .None; s.hunt = false; s.look = 0
+            if t.trim() != "" && s.shown() && s.finding { s.look = 1; s.desk.find(0, t) }
+        }
+        .FindStep(by) => s.next_hit(by)
+        .GoTo => if s.shown() { s.ask = .GoTo; s.number = ""; cmds.focus(panel_id().child("number")) }
+        .GoToText(t) => s.number = t
+        .GoToNow => { let n = std.num.parse_u64(s.number.trim()) catch { _ => 0 }; if n > 0 && n <= s.plan.sizes.len() { s.jump(n - 1, 0.0); s.shut(mut cmds) } }
+        .Contents => s.side = !s.side && s.contents.len() > 0
+        .Rows(a) => match s.rows.act(move a) { .Chose(i) => if i < s.contents.len() && s.contents[i].page >= 0 { let (p, y) = (s.contents[i].page.to_u64(), s.contents[i].y); s.jump(p, y) }, .Moved => cmds.focus(s.rows.id_of(all_id().child("main").child("middle").child("side").child("list"))), .Nothing => {} }
+        .Print => if s.shown() { s.ask = .Print; s.what = 0; cmds.focus(panel_id().child("buttons").child("yes")) }
+        .PrintWhat(i) => s.what = i
+        .PrintNow => { s.print(); s.shut(mut cmds); s.note = s.t("view.printing") }
+        .Printed => if s.job.ended() is .Some(code) { s.printing = false; s.drop_sheet(); s.say(s.t(if code == 0 { "view.printed" } else { "documents.not_printed" }), mut cmds) }
+        .Secret(c) => s.secret.edit(move c)
+        .Unlock => if !s.secret.is_empty() { s.password = s.secret.reveal(); s.secret.wipe(); s.tried = true; s.start(); cmds.focus(stage_id()) }
+        .Full => { s.full = !s.full; cmds.fullscreen() }
+        .Escape => {
+            if s.ask != .None { if s.ask == .Password { s.path = "" }; s.wrong = ""; s.shut(mut cmds) }
+            else if s.finding { s.finding = false; s.find = ""; s.found.clear(); s.hit = .None; cmds.focus(stage_id()) }
+            else if s.full { s.full = false; cmds.fullscreen() }
+            else { s.from = .None; s.to = .None }
+        }
+        .Keep(p) => if p == s.seen { s.keep() }
+        .Quiet(old) => if s.note == old { s.note = "" }
+    }
+    s.ctx.bar.away = s.full
+    s.h = s.ctx.bar.room()
+    let w = std.num.max<f32>(s.w - (if s.side && !s.full { SIDE } else { 0.0 }), 80.0)
+    let h = std.num.max<f32>(s.h - (if s.full { 0.0 } else { BAR }) - (if s.finding { FIND } else { 0.0 }), 80.0)
+    if w != s.plan.w || h != s.plan.h { s.plan.w = w; s.plan.h = h; s.plan.measure() }
+    s.rows.fit(s.contents.len(), h - 44.0)
+    // Not only at the end, which a session that is shut down may not leave time for.
+    if s.shown() && !s.busy && s.plan.page() != s.seen { s.seen = s.plan.page(); cmds.after(std.time.millis(1500), .Keep(s.seen)) }
+    s.order()
+    s.tidy(mut cmds)
+}
+
+fn run(targets: [str]) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let s = State { ctx: shell.Context.open(), desk: paper.Desk.new(), pics: shell.Pictures.new(), secret: kit.Secret.new(), rows: kit.Rows { step: 36.0 }, job: ipc.Child {}, press: (0.0, 0.0) }
+    if targets.len() > 0 { s.open(xdg.to_path(targets[0])) }
+    // Each file has a window of its own.
+    for i in 1..targets.len() { let _ = shell.start(["bloody-documents", targets[i].clone()]) }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Bloody Documents", s.ctx.window(900.0, 760.0, 420.0, 320.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.desk.fd() >= 0 { sh.fd(s.desk.fd(), .News) }
+            if s.job.fd >= 0 { sh.fd(s.job.fd, .Printed) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
+        let title = if s.path == "" { s.t("documents.title") } else { "${xdg.base(s.path)} – ${s.t("documents.title")}" }
+        let change = s.pics.waiting()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            s.pics.flush(mut w)
+            for n in s.spare { let again = false; for d in s.drawn { if picture(d.page) == n { again = true } }; if !again { s.pics.remove(n, mut w) } }
+            s.spare.clear()
+        })
+        if change { r.invalidate(ui.app.MAIN) }
+    }
+    s.keep()
+    s.desk.close()
+    s.drop_sheet()
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == paper.WORKER { provide { paper.Engine } { paper.serve() }; return 0 }
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock } { run(args) }
+    0
+}

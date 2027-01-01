@@ -3,7 +3,7 @@
 # makes a missing desktop header a build error instead of a silently headless program.
 prefix=${BLOODY_WGPU:-/opt/wgpu}
 # Each of our C files says itself which libraries it needs; the folders of their headers differ.
-for p in wpe-webkit-2.0 wpe-platform-headless-2.0 wpebackend-fdo-1.0 gstreamer-app-1.0 gstreamer-video-1.0 poppler-glib; do
+for p in wpe-webkit-2.0 wpe-platform-headless-2.0 wpebackend-fdo-1.0 gstreamer-app-1.0 gstreamer-video-1.0 poppler-glib pangocairo libxml-2.0; do
     flags="${flags:-} $(pkg-config --cflags-only-I "$p" 2>/dev/null)"
 done
 exec "${BLOODY_CLANG:-clang-19}" \

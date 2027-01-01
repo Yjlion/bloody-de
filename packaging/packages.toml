@@ -6,8 +6,8 @@
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
 needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-characters", "=bloody-de-hardware", "=bloody-de-archive", "=bloody-de-portal"]
-debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "gnome-keyring", "libpam-gnome-keyring", "bloody-de-passwords", "bloody-de-player", "bloody-de-packages", "bloody-de-flatpak"]
-arch_opt = ["bloody-de-packages: package manager", "bloody-de-passwords: password viewer", "bloody-de-player: media player", "gnome-keyring: password store", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
+debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "gnome-keyring", "libpam-gnome-keyring", "bloody-de-passwords", "bloody-de-player", "bloody-de-documents", "bloody-de-packages", "bloody-de-flatpak"]
+arch_opt = ["bloody-de-packages: package manager", "bloody-de-passwords: password viewer", "bloody-de-player: media player", "bloody-de-documents: document viewer", "gnome-keyring: password store", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
 debian_suggest = ["bloody-de-greeter", "bloody-de-plymouth", "bluez"]
 
 [bloody-de-wgpu]
@@ -188,3 +188,13 @@ debian = ["greetd", "labwc", "libpam-systemd"]
 arch = ["greetd", "labwc"]
 after_install = "systemd-tmpfiles --create bloody-greeter.conf || true"
 note = "To use this login screen run: sudo bloody-greeter-setup"
+
+# Poppler is under the GPL, so the program built with it can only be passed on under the GPL. Its source stays under the MIT licence.
+[bloody-de-documents]
+about = "PDF, EPUB and comic book viewer for bloody-de"
+license = "GPL-2.0-or-later"
+files = ["usr/bin/bloody-documents", "usr/share/applications/bloody-documents.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-documents.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian_opt = ["poppler-data", "cups-client"]
+arch = ["poppler-glib", "pango", "cairo", "libxml2", "libarchive"]
+arch_opt = ["poppler-data: Chinese, Japanese and Korean text in some PDF files", "cups: printing"]

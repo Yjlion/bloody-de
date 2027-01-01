@@ -1,0 +1,16 @@
+/// `paper`: turns PDF files, EPUB books and comics into pages. Poppler is under the GPL, and so is a program with this in it.
+Package {
+    name: "paper"
+    ffi: Ffi {
+        symbols: ["bloody_paper_*"]
+        linux: Link {
+            c_sources: ["paper.c", "pdf.c", "book.c", "css.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+            libs: ["poppler-glib", "pangocairo-1.0", "pango-1.0", "cairo", "xml2", "archive", "gio-2.0", "gobject-2.0", "glib-2.0"]
+        }
+    }
+    deps: [
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "shell" }
+        Dep { name: "image", source: .Blood }
+    ]
+}

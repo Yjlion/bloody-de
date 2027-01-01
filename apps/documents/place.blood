@@ -1,0 +1,186 @@
+/// Where the pages are in the window.
+namespace documents
+
+/// One below the other, or only as many at once as fit beside each other.
+@derive(Copy, Eq)
+enum Mode { Scroll, One, Two }
+
+@derive(Copy, Eq)
+enum Fit { Width, Page, Free }
+
+const GAP: f32 = 12.0
+/// Points to the pixels of a usual screen.
+const USUAL: f32 = 1.3333334
+
+/// A page on screen, in the coordinates of the room for pages.
+struct Spot { page: u64, x: f32, y: f32, w: f32, h: f32 }
+
+struct Plan {
+    sizes: Vec<(f32, f32)> = []
+    mode: Mode = .Scroll
+    fit: Fit = .Width
+    /// 1 is the real size. Only for `.Free`; `z` is what comes of it.
+    zoom: f32 = 1.0
+    from_right: bool = false
+    w: f32 = 800.0
+    h: f32 = 600.0
+    /// The first page of each row and how many are in it, and where the row begins.
+    rows: Vec<(u64, u64)> = []
+    tops: Vec<f32> = []
+    row: u64 = 0
+    top: f32 = 0.0
+    /// The middle of the view, as a share of the width.
+    side: f32 = 0.5
+    z: f32 = 1.0
+    /// How far the wheel went on at the end of a page.
+    over: f32 = 0.0
+}
+
+/// Puts the pages into rows. A cover and wide pages stand alone.
+fn Plan.sort(mut p: Plan) {
+    let now = p.page()
+    p.rows.clear()
+    let i: u64 = 0
+    let wide: fn((f32, f32)) -> bool = { s => s.0 > s.1 }
+    while i < p.sizes.len() {
+        let two = p.mode == .Two && i > 0 && i + 1 < p.sizes.len() && !wide(p.sizes[i]) && !wide(p.sizes[i + 1])
+        p.rows.push((i, if two { 2 } else { 1 }))
+        i += if two { 2 } else { 1 }
+    }
+    p.row = p.row_of(now)
+    p.measure()
+}
+
+/// Shows the pages in another way, at the same page.
+fn Plan.change(mut p: Plan, mode: Mode) { let now = p.page(); p.mode = mode; p.top = 0.0; p.sort(); p.go(now) }
+
+fn Plan.row_of(p: Plan, page: u64) -> u64 { for i in 0..p.rows.len() { if page < p.rows[i].0 + p.rows[i].1 { return i } }; if p.rows.len() > 0 { p.rows.len() - 1 } else { 0 } }
+
+/// The size of a row in points.
+fn Plan.row_size(p: Plan, r: u64) -> (f32, f32) {
+    let (first, n) = p.rows[r]
+    let w: f32 = 0.0
+    let h: f32 = 0.0
+    for i in first..first + n { w += p.sizes[i].0; h = std.num.max<f32>(h, p.sizes[i].1) }
+    (w, h)
+}
+
+/// Works out the scale and the places, and keeps what is in view.
+fn Plan.measure(mut p: Plan) {
+    if p.rows.len() == 0 { p.tops.clear(); p.top = 0.0; return }
+    if p.row >= p.rows.len() { p.row = p.rows.len() - 1 }
+    let old = p.z
+    let (here, y) = p.spot()
+    let pw: f32 = 1.0
+    let ph: f32 = 1.0
+    if p.mode == .Scroll { for s in p.sizes { pw = std.num.max<f32>(pw, s.0); ph = std.num.max<f32>(ph, s.1) } } else { let (w, h) = p.row_size(p.row); pw = w; ph = h }
+    let across = std.num.max<f32>(p.w - 2.0 * GAP, 40.0) / pw
+    let down = std.num.max<f32>(p.h - 2.0 * GAP, 40.0) / ph
+    p.z = match p.fit { .Width => across, .Page => std.num.min<f32>(across, down), .Free => p.zoom * USUAL }
+    p.z = std.num.clamp<f32>(p.z, 0.05, 12.0)
+    p.tops.clear()
+    let at = GAP
+    for r in 0..p.rows.len() { p.tops.push(at); at += p.row_size(r).1 * p.z + GAP }
+    p.tops.push(at)
+    if p.mode == .Scroll { p.top = p.tops[here] - GAP + y * p.z } else if old > 0.0 { p.top = p.top * p.z / old }
+    p.settle()
+}
+
+/// The row at the top of the view, and how far down in it that is, in points.
+fn Plan.spot(p: Plan) -> (u64, f32) {
+    if p.mode != .Scroll || p.tops.len() != p.rows.len() + 1 { return (p.row, 0.0) }
+    for r in 0..p.rows.len() { if p.top + GAP < p.tops[r + 1] { return (r, (p.top + GAP - p.tops[r]) / p.z) } }
+    (p.rows.len() - 1, 0.0)
+}
+
+/// The height of everything that can be scrolled through now.
+fn Plan.tall(p: Plan) -> f32 { if p.rows.len() == 0 { 0.0 } else if p.mode == .Scroll { p.tops[p.rows.len()] } else { p.row_size(p.row).1 * p.z + 2.0 * GAP } }
+
+fn Plan.settle(mut p: Plan) { p.top = std.num.clamp<f32>(p.top, 0.0, std.num.max<f32>(p.tall() - p.h, 0.0)); p.side = std.num.clamp<f32>(p.side, 0.0, 1.0) }
+
+/// The page that counts as the one being read.
+fn Plan.page(p: Plan) -> u64 {
+    if p.rows.len() == 0 { return 0 }
+    if p.mode != .Scroll || p.tops.len() != p.rows.len() + 1 { return p.rows[std.num.min<u64>(p.row, p.rows.len() - 1)].0 }
+    // At the end it is the last one, even if that is short.
+    if p.top > 0.0 && p.top + p.h >= p.tall() - 1.0 { return p.sizes.len() - 1 }
+    for r in 0..p.rows.len() { if p.top + p.h * 0.4 < p.tops[r + 1] { return p.rows[r].0 } }
+    p.sizes.len() - 1
+}
+
+/// Goes to a page, and so many points down in it.
+fn Plan.go(mut p: Plan, page: u64, y: f32 = 0.0) {
+    if p.sizes.len() == 0 { return }
+    let r = p.row_of(std.num.min<u64>(page, p.sizes.len() - 1))
+    p.over = 0.0
+    if p.mode == .Scroll { p.top = p.tops[r] - GAP + y * p.z } else { if p.row != r { p.row = r; p.measure() }; p.top = y * p.z }
+    p.settle()
+}
+
+fn Plan.step(mut p: Plan, by: i64) {
+    if p.rows.len() == 0 { return }
+    let r = (if p.mode == .Scroll { p.row_of(p.page()) } else { p.row }).to_i64() + by
+    if r >= 0 && r < p.rows.len().to_i64() { let first = p.rows[r.to_u64()].0; p.go(first) } else if p.mode == .Scroll { p.top = if by < 0 { 0.0 } else { p.tall() }; p.settle() }
+}
+
+/// Moves up or down. At the end of a page it goes on to the next one, a wheel without notches only after a while.
+fn Plan.scroll(mut p: Plan, dy: f32, eager: bool) {
+    let most = std.num.max<f32>(p.tall() - p.h, 0.0)
+    if p.mode != .Scroll && ((dy > 0.0 && p.top >= most - 1.0) || (dy < 0.0 && p.top <= 1.0)) {
+        if p.over * dy < 0.0 { p.over = 0.0 }
+        p.over += dy
+        if !eager && std.f32.abs(p.over) < 160.0 { return }
+        let was = p.row
+        p.step(if dy > 0.0 { 1 } else { -1 })
+        p.over = 0.0
+        if dy < 0.0 && p.row != was { p.top = p.tall(); p.settle() }
+        return
+    }
+    p.over = 0.0
+    p.top += dy
+    p.settle()
+}
+
+/// The left edge of what is `w` wide, where it does not fit beside the middle that is in view.
+fn Plan.left(p: Plan, w: f32) -> f32 { if w + 2.0 * GAP <= p.w { (p.w - w) * 0.5 } else { GAP - (w + 2.0 * GAP - p.w) * p.side } }
+
+/// How much of the width does not fit.
+fn Plan.wider(p: Plan) -> f32 { let w: f32 = 0.0; for s in p.spots() { w = std.num.max<f32>(w, s.w) }; std.num.max<f32>(w + 2.0 * GAP - p.w, 0.0) }
+
+/// The pages in view.
+fn Plan.spots(p: Plan) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    if p.rows.len() == 0 || p.tops.len() != p.rows.len() + 1 { return out }
+    for r in (if p.mode == .Scroll { p.spot().0 } else { p.row })..(if p.mode == .Scroll { p.rows.len() } else { p.row + 1 }) {
+        let (rw, rh) = p.row_size(r)
+        let free = std.num.max<f32>((p.h - rh * p.z) * 0.5, GAP)
+        let y = if p.mode == .Scroll { p.tops[r] - p.top } else { free - p.top }
+        if y > p.h { break }
+        let (first, n) = p.rows[r]
+        let x = p.left(rw * p.z)
+        for k in 0..n {
+            let page = if p.from_right { first + n - 1 - k } else { first + k }
+            let (w, h) = (p.sizes[page].0 * p.z, p.sizes[page].1 * p.z)
+            out.push(Spot { page, x, y: y + (rh * p.z - h) * 0.5, w, h })
+            x += w
+        }
+    }
+    out
+}
+
+test "pages lie below and beside each other" {
+    let p = Plan { sizes: [(600.0, 800.0), (600.0, 800.0), (600.0, 800.0), (900.0, 600.0), (600.0, 800.0)], w: 624.0, h: 400.0 }
+    p.sort()
+    assert p.z < 0.67 && p.z > 0.66 && p.fit == .Width && p.spots().len() == 1 && p.page() == 0
+    p.go(2, 90.0); assert p.page() == 2 && p.spots()[0].page == 2 && p.spots()[0].y < 0.0
+    p.fit = .Free; p.zoom = 1.5; p.measure(); assert p.page() == 2 && p.z == 2.0 && p.wider() > 0.0
+    p.step(-1); assert p.page() == 1
+    p.fit = .Page; p.change(.Two)
+    assert p.rows == [(0, 1), (1, 2), (3, 1), (4, 1)] && p.page() == 1 && p.spots().len() == 2 && p.spots()[0].page == 1 && p.spots()[1].x > p.spots()[0].x
+    p.from_right = true; assert p.spots()[0].page == 2
+    p.scroll(40.0, false); assert p.row == 1
+    p.scroll(140.0, false); assert p.row == 2
+    p.scroll(-40.0, true); assert p.row == 1
+    p.step(9); assert p.row == 1
+    let none = Plan {}; none.sort(); none.go(3); none.step(1); none.scroll(9.0, true); assert none.page() == 0 && none.spots().len() == 0
+}

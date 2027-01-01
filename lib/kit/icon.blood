@@ -91,6 +91,8 @@ fn icon_path(name: str) -> str {
         "rotate-left" => "A 12 13 7 -120 170 M 8.5 7 L 4.5 6.5 M 8.5 7 L 8.5 2.8"
         "rotate-right" => "A 12 13 7 10 300 M 15.5 7 L 19.5 6.5 M 15.5 7 L 15.5 2.8"
         "play" => "M 7 4.5 L 19 12 L 7 19.5 Z"
+        "text-larger" => "M 3 18 L 8.5 5 L 14 18 M 5 13.5 L 12 13.5 M 18.5 8 L 18.5 14 M 15.5 11 L 21.5 11"
+        "text-smaller" => "M 3 18 L 8.5 5 L 14 18 M 5 13.5 L 12 13.5 M 15.5 11 L 21.5 11"
         "track-back" => "M 19 5 L 9 12 L 19 19 Z M 6 5 L 6 19"
         "track-forward" => "M 5 5 L 15 12 L 5 19 Z M 18 5 L 18 19"
         "captions" => "M 3 5 L 21 5 L 21 19 L 3 19 Z M 7 12 L 12 12 M 15 12 L 17 12 M 7 15.5 L 9 15.5 M 12 15.5 L 17 15.5"

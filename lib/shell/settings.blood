@@ -43,6 +43,8 @@ pub struct Settings {
     pub recent_characters: Vec<str> = []
     pub character_font: str = ""
     pub player_volume: f32 = 0.8
+    /// The text of books, in points.
+    pub book_size: f32 = 11.0
     /// A place in the list of qualities for downloads.
     pub player_quality: u64 = 1
     /// `none`, `manual` or `auto`.
@@ -159,6 +161,8 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "player")
     if number(t, "volume") is .Some(v) { s.player_volume = std.num.clamp(v, 0.0, 1.0).to_f32() }
     if t.get_int("quality") is .Some(n) && n >= 0 && n <= 4 { s.player_quality = n.to_u64() }
+    t = table(doc, "documents")
+    if number(t, "text_size") is .Some(v) { s.book_size = std.num.clamp(v, 7.0, 28.0).to_f32() }
     t = table(doc, "editor")
     if t.get_bool("wrap") is .Some(v) { s.edit_wrap = v }
     if t.get_bool("line_numbers") is .Some(v) { s.edit_numbers = v }

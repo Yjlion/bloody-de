@@ -443,6 +443,54 @@ player() {
     kill $p; wait $p 2>/dev/null; who=bloody-settings
 }
 
+# PDF files, a book and a comic, and damaged ones.
+documents() {
+    who=bloody-documents; d=$(mktemp -d); python3 -I tests/documents.py "$d" || fail "no documents to open"
+    "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2.5; shot documents
+    if [ -n "${LOOK:-}" ]; then
+        keys 67 w500; shot documents-side; keys +29 25 -29 w500; shot documents-print; keys 1 w200; kill $p; "$BIN/$who" "$d/walk.epub" & p=$!; sleep 3; shot documents-book; kill $p
+        "$BIN/$who" "$d/locked.pdf" & p=$!; sleep 1.5; shot documents-locked; kill $p; return
+    fi
+    tree $who; has $who "1 of 5"; has $who "The first page tells of oaks"
+    # Pages, the contents, and back again.
+    keys 109 w600; has $who "2 of 5"; has $who "thousand years"; keys 107 w600; has $who "5 of 5"; keys 102 w500; has $who "1 of 5"
+    keys 67 w400; has $who "The map"; shot documents-side; press "The map"; sleep 0.5; has $who "4 of 5"; shot documents-map; keys +56 105 -56 w400; has $who "1 of 5"; keys 67 w300; lacks $who "The map"
+    keys +29 34 -29 w300; $PROBE type 3; keys 28 w500; has $who "3 of 5"; keys 102 w400
+    # Finding, over all pages.
+    keys +29 33 -29 w300; $PROBE type birch; sleep 1.5; has $who "1 of 7"; keys 28 w400; has $who "2 of 7"; has $who "2 of 5"; shot documents-find; keys +42 28 -42 +42 28 -42 w500; has $who "7 of 7"; has $who "5 of 5"; keys 1 w300 102 w400; lacks $who "7 of 7"
+    # Picking text: a word, from one line to the next, and the whole page.
+    copied() { keys +29 46 -29 w300 +29 33 -29 w200 +29 30 -29 111 +29 47 -29 w400; python3 tests/a11y.py $who --read Find | grep -F -- "$1" > /dev/null || fail "not copied: $1, but $(python3 tests/a11y.py $who --read Find)"; keys 1 w300; }
+    keys +29 11 -29 w800; shot documents-page; $PROBE pointer 1280x720 496,139 496,139 w300; copied Guide; python3 tests/a11y.py $who --read Find 2>/dev/null | grep Trees > /dev/null && fail "more than a word was picked"
+    $PROBE pointer 1280x720 +497,139 m560,160 m520,189 w200 -520,189 w200; shot documents-picked; copied "Trees"; copied "The first"
+    keys +29 30 -29 w200; copied "More on the web."
+    # Links: inside, and an address, which is shown first.
+    $PROBE pointer 1280x720 m480,283 w300; has $who "https://example.org/trees"; $PROBE pointer 1280x720 480,283 w400; has $who "No program is set up"; $PROBE pointer 1280x720 480,235 w500; has $who "3 of 5"; keys +56 105 -56 w400; has $who "1 of 5"
+    # Larger, by keys and by the wheel, and side by side.
+    keys +29 13 -29 w600 +29 13 -29 w800; shot documents-large; keys 108 108 108 w600; shot documents-large; keys +29 2 -29 w500
+    # Where it was is remembered.
+    keys 109 109 w2200; has $who "3 of 5"; kill $p; wait $p 2>/dev/null; "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2; keys 109 w400; keys +29 16 -29 w800; wait $p 2>/dev/null; "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2; has $who "4 of 5"
+    # Printing: a plain PDF file goes to the printer as it is, one page of it by its number.
+    cat > "$d/lp" <<SH
+#!/bin/sh
+echo "\$@" > "$d/printed"; for f; do :; done; cp "\$f" "$d/sheet.pdf"
+SH
+    chmod +x "$d/lp"; kill $p; wait $p 2>/dev/null; PATH="$d:$PATH" "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2
+    keys +29 25 -29 w500; shot documents-print; press "Page 4"; press Print; sleep 1; has $who "Sent to the printer"; grep -F -- "-P 4 -- $d/trees.pdf" "$d/printed" > /dev/null || fail "lp was told $(cat "$d/printed")"; kill $p; wait $p 2>/dev/null
+    # With a password, which never goes to the printer either.
+    PATH="$d:$PATH" "$BIN/$who" "$d/locked.pdf" & p=$!; sleep 2; has $who "This document has a password"; $PROBE type wrong; keys 28 w1200; has $who "That is not the password"; shot documents-locked; $PROBE type sesame; keys 28 w1500; has $who "1 of 5"; has $who "The first page"
+    keys +29 25 -29 w500; press Print; sleep 1.5; head -c 5 "$d/sheet.pdf" | grep %PDF > /dev/null && ! grep -a Encrypt "$d/sheet.pdf" > /dev/null || fail "the locked document was not printed"; ls "${XDG_RUNTIME_DIR:-/nowhere}" | grep bloody-print && fail "the copy for the printer was left behind"; kill $p; wait $p 2>/dev/null
+    # A book: chapters, a link, larger text.
+    "$BIN/$who" "$d/walk.epub" & p=$!; sleep 3; has $who "Setting out"; has $who "a tree & a café"; shot documents-book; a=$(python3 tests/a11y.py $who | grep -o '1 of [0-9]*' | head -1)
+    keys 67 w400; press "The last word"; sleep 0.8; has $who "that was the lantern"; shot documents-book-end; press "Setting out"; sleep 0.5; press "Larger text"; press "Larger text"; press "Larger text"; sleep 1.5; b=$(python3 tests/a11y.py $who | grep -o '1 of [0-9]*' | head -1)
+    [ "${b#1 of }" -gt "${a#1 of }" ] || fail "larger text needs no more pages: $a, $b"; shot documents-book-large; holds 'text_size = 14.0'; kill $p; wait $p 2>/dev/null
+    # A comic from right to left, with a damaged page.
+    "$BIN/$who" "$d/ink.cbz" & p=$!; sleep 2; has $who "1 of 10"; shot documents-comic; keys 105 w600; has $who "2 of 10"; keys 106 w400; has $who "1 of 10"; keys 68 w300; press View; press "Two pages side by side"; sleep 0.5; keys 109 w700; has $who "2 of 10"; has $who "Page 3"; shot documents-two; keys 109 109 w700; shot documents-hole; kill $p; wait $p 2>/dev/null
+    for f in broken.pdf broken.epub; do "$BIN/$who" "$d/$f" & p=$!; sleep 1.5; has $who "It may be damaged"; kill $p; wait $p 2>/dev/null; done; shot documents-broken
+    "$BIN/$who" "$d/broken.cbz" & p=$!; sleep 1.5; has $who "but not this one"; kill $p; wait $p 2>/dev/null; "$BIN/$who" "$d/cut.cbz" & p=$!; sleep 1.5; has $who "1 of"; kill $p; wait $p 2>/dev/null; "$BIN/$who" "$d/notes.txt" & p=$!; sleep 1.5; has $who "but not this one"; shot documents-unknown; kill $p; wait $p 2>/dev/null
+    "$BIN/$who" & p=$!; sleep 1.5; has $who "Open a PDF file, a book or a comic"; shot documents-empty; kill $p; wait $p 2>/dev/null; pgrep -f paper-worker > /dev/null && fail "a helper stayed behind"
+    who=bloody-settings
+}
+
 # With a real gnome-keyring, whose data is thrown away afterwards.
 passwords() {
     who=bloody-passwords; export XDG_DATA_HOME=$(mktemp -d)
@@ -645,6 +693,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords player}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords player documents}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code
