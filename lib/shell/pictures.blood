@@ -66,6 +66,12 @@ pub fn Pictures.remove(mut p: Pictures, name: str, mut w: ui.Window) needs { ui.
     if p.slots.remove(name) is .Some(s) { w.release_image(s.id) }
 }
 
+/// Drops every picture, also those not yet in the window.
+pub fn Pictures.empty(mut p: Pictures, mut w: ui.Window) needs { ui.WindowHost } {
+    for name in p.slots.keys_view().to_vec() { p.remove(name, mut w) }
+    p.ready.clear()
+}
+
 /// The size in pixels of an uploaded picture.
 pub fn Pictures.size(p: Pictures, name: str) -> Option<(u32, u32)> {
     if p.slots.lookup_str(name) is .Some(s) { .Some((s.w, s.h)) } else { .None }

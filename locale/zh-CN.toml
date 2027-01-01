@@ -451,6 +451,12 @@ fit_contain = "完整显示"
 fit_center = "居中"
 fit_tile = "平铺"
 fit_stretch = "拉伸"
+blood = "血红色"
+icons = "图标"
+cursors = "鼠标指针"
+cursor_size = "鼠标指针大小"
+own_theme = "Bloody，使用强调色"
+theme_note = "已打开的程序可能在重新启动前仍显示旧指针。"
 
 [access]
 reader_note = "在任何地方按 Super+Alt+S 可开关屏幕阅读器。"

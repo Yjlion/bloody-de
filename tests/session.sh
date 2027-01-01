@@ -13,6 +13,7 @@ printf '[Desktop Entry]\nType=Application\nName=Marker\nExec=touch %s/autostarte
 printf '[Desktop Entry]\nType=Application\nName=No\nHidden=true\nExec=touch %s/hidden\n' "$HOME" > "$HOME/.config/autostart/b.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Zebra Tester\nCategories=Utility;\nIcon=utilities-terminal\nExec=touch %s/launched\n' "$HOME" > "$HOME/.local/share/applications/zebra.desktop"
 printf '[region]\nlanguage = "%s"\n[appearance]\nmode = "%s"\naccent = "%s"\n[keyboard]\nlayouts = ["us", "de"]\n' "${UI_LANG:-en}" "${MODE:-dark}" "${ACCENT:-#3584e4}" > "$HOME/.config/bloody-de/settings.toml"
+export XDG_DATA_DIRS=$BLOODY_DATA/../share:/usr/local/share:/usr/share
 export LOGS=$out; . tests/system.sh; export sys
 exec dbus-run-session -- sh -c '
 set -u; out=$1; code=0
@@ -80,6 +81,18 @@ if [ -z "${LOOK:-}" ]; then
 fi
 $PROBE pointer 1280x720 200,100 w400
 if [ -z "${LOOK:-}" ]; then
+  # The theme for the accent was made at login. A new accent gets its own, and the pointer changes with it.
+  icons=$HOME/.local/share/icons
+  python3 tests/theme.py Bloody || fail "the theme in the packages"
+  python3 tests/theme.py Bloody-3584e4 || fail "the theme for the accent"
+  grim -c "$out/desk-pointer1.png"
+  sed -i "s/#3584e4/#3a944a/" "$HOME/.config/bloody-de/settings.toml"
+  for i in $(seq 1 100); do grep -q "XCURSOR_THEME=Bloody-3a944a" "$XDG_RUNTIME_DIR/bloody-de/labwc/environment" && break; sleep 0.1; done
+  echo "the theme for a new accent took about ${i}00 ms"
+  python3 tests/theme.py Bloody-3a944a || fail "the theme for another accent"
+  [ -e "$icons/Bloody-3584e4" ] && fail "the theme for the old accent is still there"
+  $PROBE pointer 1280x720 210,110 w800; grim -c "$out/desk-pointer2.png"
+  cmp -s "$out/desk-pointer1.png" "$out/desk-pointer2.png" && fail "the pointer did not change"
   bloody-session next-layout; sleep 1
   grep -q "XKB_DEFAULT_LAYOUT=de,us" "$XDG_RUNTIME_DIR/bloody-de/labwc/environment" || fail "the keyboard layout did not change"
   grep -q "current = 1" "$HOME/.config/bloody-de/settings.toml" || fail "the layout was not saved"

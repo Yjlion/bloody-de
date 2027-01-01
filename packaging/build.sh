@@ -30,4 +30,9 @@ install -Dm644 -t $stage/usr/share/polkit-1/actions session/polkit/*
 cp VERSION $stage/usr/share/bloody-de/version
 install -Dm644 -t $stage/usr/share/bloody-de/locale locale/*
 install -Dm644 -t $stage/usr/share/bloody-de/wallpapers session/wallpapers/*
+python3 session/theme/make.py $stage/usr/share/icons/Bloody $stage/usr/share/bloody-de/cursors $out/boot
+LD_LIBRARY_PATH=/opt/wgpu/lib $stage/usr/bin/bloody-session theme cursors $stage/usr/share/bloody-de/cursors $stage/usr/share/icons/Bloody/cursors
+LD_LIBRARY_PATH=/opt/wgpu/lib $stage/usr/bin/bloody-session theme pictures $out/boot $stage/usr/share/plymouth/themes/bloody
+install -Dm644 -t $stage/usr/share/plymouth/themes/bloody session/plymouth/bloody.plymouth
+install -Dm755 session/plymouth/bloody-plymouth-setup $stage/usr/bin/bloody-plymouth-setup
 python3 packaging/make.py $d $stage out/$d/packages"

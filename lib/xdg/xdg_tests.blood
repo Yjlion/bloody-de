@@ -141,3 +141,17 @@ test "the trash never writes over what it holds, and forgets what is gone" {
         assert list_trash(home_trash()).len() == 0
     }
 }
+
+test "themes are listed once, by name, and hidden ones only if it is Adwaita" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        put("/usr/share/icons/Adwaita/index.theme", "[Icon Theme]\nName=Adwaita\nHidden=true\nDirectories=a\n")?
+        put("/usr/share/icons/Adwaita/cursors/default", "x")?
+        put("/usr/share/icons/zed/index.theme", "[Icon Theme]\nName=Alpha\nDirectories=a\n")?
+        put("/h/.local/share/icons/zed/index.theme", "[Icon Theme]\nName=Alpha\nDirectories=a\n")?
+        put("/h/.local/share/icons/Bloody-00ff00/index.theme", "[Icon Theme]\nHidden=true\nDirectories=a\n")?
+        let icons = list_themes(false)
+        assert icons.len() == 2 && icons[0].0 == "Adwaita" && icons[1].0 == "zed" && icons[1].1 == "Alpha"
+        assert list_themes(true).len() == 1
+    }
+}

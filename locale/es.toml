@@ -473,6 +473,12 @@ fit_contain = "Mostrar entera"
 fit_center = "Centrar"
 fit_tile = "Mosaico"
 fit_stretch = "Estirar"
+blood = "Rojo sangre"
+icons = "Iconos"
+cursors = "Puntero del ratón"
+cursor_size = "Tamaño del puntero"
+own_theme = "Bloody, en el color de acento"
+theme_note = "Los programas ya abiertos pueden mostrar el puntero anterior hasta que se reinicien."
 
 [access]
 reader_note = "Super+Alt+S activa y desactiva el lector de pantalla en cualquier lugar."

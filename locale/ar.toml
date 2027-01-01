@@ -506,6 +506,12 @@ fit_contain = "إظهارها كاملة"
 fit_center = "توسيط"
 fit_tile = "تكرار"
 fit_stretch = "تمديد"
+blood = "أحمر دموي"
+icons = "الأيقونات"
+cursors = "مؤشر الفأرة"
+cursor_size = "حجم مؤشر الفأرة"
+own_theme = "Bloody، بلون التمييز"
+theme_note = "قد تعرض البرامج المفتوحة المؤشر القديم حتى يعاد تشغيلها."
 
 [access]
 reader_note = "يشغّل Super+Alt+S قارئ الشاشة ويوقفه في أي مكان."

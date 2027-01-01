@@ -6,6 +6,7 @@ Package {
         Dep { name: "i18n" }
         Dep { name: "kit" }
         Dep { name: "xdg" }
+        Dep { name: "theme" }
         Dep { name: "wl" }
         Dep { name: "dbus" }
         Dep { name: "system" }

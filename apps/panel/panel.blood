@@ -50,6 +50,7 @@ enum Msg {
     Sure
     /// Reads the system's services again.
     Due
+    Icons
     Jobs
     JobsRead
     Wire(Wire)
@@ -78,6 +79,8 @@ struct State {
     icons: shell.AppIcons
     on_bar: shell.Pictures
     on_popup: shell.Pictures
+    /// The icons shown are of another theme than the one in use.
+    stale: bool = false
     now: std.time.DateTime
     popup: Popup = .None
     /// The pop-up has just been opened and has not had the keyboard yet.
@@ -168,7 +171,8 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
     try {
         match m {
             .Clock => { s.now = shell.local_now(); if s.sound.fd() < 0 { let _ = s.sound.refresh() } }
-            .Settings => { let lang = s.ctx.tr.lang.clone(); if s.ctx.refresh() && s.ctx.tr.lang != lang { s.watch_apps() } }
+            .Settings => { let lang = s.ctx.tr.lang.clone(); if s.ctx.refresh() { s.ctx.settings.share_pointer(); if s.ctx.tr.lang != lang { s.watch_apps() } }; if s.icons.refresh(s.ctx.settings.icons()) { s.stale = true } }
+            .Icons => if s.icons.refresh(s.ctx.settings.icons()) { s.stale = true }
             .Command => for c in s.remote.commands()? { s.command(c) }
             .Windows => if std.mem.replace(mut s.windows, .None) is .Some(w) { let _ = w.refresh()?; s.windows = .Some(move w) }
             .Audio => { let _ = s.sound.refresh() }
@@ -266,6 +270,7 @@ fn specs(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     sh.fd(s.ctx.fd(), .Settings)
     sh.fd(s.remote.fd(), .Command)
     sh.fd(s.apps_watch.fd, .Apps)
+    sh.fd(s.icons.fd(), .Icons)
     if s.windows is .Some(w) { sh.fd(w.client.conn.fd, .Windows) }
     if s.sound.fd() >= 0 { sh.fd(s.sound.fd(), .Audio) }
     if s.system is .Some(b) { sh.fd(b.conn.fd, .System) }
@@ -297,9 +302,11 @@ fn run(command: str) -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys
         return if command != "" && dbus.tell("org.bloody.Panel", command) { 0u8 } else { 1u8 }
     }
     let now = shell.local_now()
+    let ctx = shell.Context.open()
+    let icons = shell.AppIcons.open(64, ctx.settings.icons())
     let s = State {
-        ctx: shell.Context.open(), remote, windows: open_windows(), sound: audio.Audio.open(), system: open_system(), apps_watch: ipc.Watch.open()
-        icons: shell.AppIcons.open(64), on_bar: shell.Pictures.new(), on_popup: shell.Pictures.new(), jobs_ask: system.Ask.new(), now, month: now.date
+        ctx, remote, windows: open_windows(), sound: audio.Audio.open(), system: open_system(), apps_watch: ipc.Watch.open()
+        icons, on_bar: shell.Pictures.new(), on_popup: shell.Pictures.new(), jobs_ask: system.Ask.new(), now, month: now.date
     }
     s.read_services()
     s.watch_apps()
@@ -315,6 +322,10 @@ fn run(command: str) -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys
         let want = (s.ctx.settings.scale * 1000.0).to_u64()
         if scales.0 != want && r.with_window(Win.Bar, { mut w => let _ = w.set_ui_scale(want) }) { scales.0 = want }
         if s.popup is .None { scales.1 = 0 } else if scales.1 != want && r.with_window(Win.Popup, { mut w => let _ = w.set_ui_scale(want) }) { scales.1 = want }
+        if s.stale && r.with_window(Win.Bar, { mut w => s.on_bar.empty(mut w) }) {
+            s.stale = false
+            let _ = r.with_window(Win.Popup, { mut w => s.on_popup.empty(mut w) })
+        }
         let more = s.more_icons()
         if s.on_bar.waiting() && r.with_window(Win.Bar, { mut w => s.on_bar.flush(mut w) }) { r.invalidate(Win.Bar) }
         if s.on_popup.waiting() && r.with_window(Win.Popup, { mut w => s.on_popup.flush(mut w) }) { r.invalidate(Win.Popup) }

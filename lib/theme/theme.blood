@@ -1,0 +1,192 @@
+/// The icon and cursor theme "Bloody". The packages contain it in blood red; for another accent this
+/// makes a copy in the user's own icon folder, with the changed icons and all cursors in it.
+namespace theme
+
+/// The accent the packages contain.
+pub const BLOOD: u32 = 0xb3121d
+
+/// A file in every folder made here. It holds the version, so that a newer one is made after an update.
+const MARK: str = ".made-by-bloody-de"
+const SIZES: [u64; 4] = [24, 32, 48, 64]
+
+@derive(Eq, Show)
+pub struct Error { pub what: str }
+
+fn hex(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0u64..6u64 { let d = ((rgb >> (20 - 4 * i).to_u32()) & 15).to_u64(); out.push(digits[d..d + 1]) }
+    out
+}
+
+/// `rgb` moved towards white (`to` 255) or black (0) by `part` hundredths.
+fn towards(rgb: u32, to: u32, part: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] { let c = rgb >> shift & 255; out = out << 8 | (c * (100 - part) + to * part + 50) / 100 }
+    out
+}
+
+/// The accent and its light, dark and pale shade, as they stand in the drawings. `session/theme/make.py` has those of blood red.
+fn shades(rgb: u32) -> [str; 4] { ["#${hex(rgb)}", "#${hex(towards(rgb, 255, 22))}", "#${hex(towards(rgb, 0, 32))}", "#${hex(towards(rgb, 255, 84))}"] }
+
+fn recolored(text: str, accent: u32) -> str {
+    let out = text.clone()
+    let from = shades(BLOOD)
+    let to = shades(accent)
+    for i in 0u64..4u64 { out = out.replace(from[i], to[i]) }
+    out
+}
+
+/// What the theme in this accent is called.
+pub fn name_for(accent: u32) -> str { if accent == BLOOD { "Bloody" } else { "Bloody-${hex(accent)}" } }
+
+fn bad(what: str) -> Error { Error { what: what.clone() } }
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { Error } { std.sys.Fs.read_text(path) catch { _ => fail bad("cannot read $path") } }
+
+fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Error } { std.sys.Fs.write_atomic(path, bytes) catch { _ => fail bad("cannot write $path") } }
+
+fn folder(path: str) needs { std.sys.Fs } fails { Error } { std.sys.Fs.make_dir_all(path) catch { _ => fail bad("cannot create $path") } }
+
+/// One picture of a cursor: `px` is red, green, blue and alpha, not multiplied.
+struct Shot { size: u64, w: u64, h: u64, x: u64, y: u64, wait_ms: u64, px: Vec<u8> }
+
+/// A cursor file as libXcursor reads it.
+fn xcursor(shots: [Shot]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("Xcur")
+    b.push_u32_le(16); b.push_u32_le(0x10000); b.push_u32_le(shots.len().to_u32())
+    let at = 16 + 12 * shots.len()
+    for s in shots {
+        b.push_u32_le(0xfffd0002); b.push_u32_le(s.size.to_u32()); b.push_u32_le(at.to_u32())
+        at += 36 + s.w * s.h * 4
+    }
+    for s in shots {
+        b.push_u32_le(36); b.push_u32_le(0xfffd0002); b.push_u32_le(s.size.to_u32()); b.push_u32_le(1)
+        b.push_u32_le(s.w.to_u32()); b.push_u32_le(s.h.to_u32()); b.push_u32_le(s.x.to_u32()); b.push_u32_le(s.y.to_u32()); b.push_u32_le(s.wait_ms.to_u32())
+        for i in 0..s.w * s.h {
+            let a = s.px[i * 4 + 3].to_u32()
+            // Blue comes first, and the colours are multiplied with the opacity.
+            for c in [2u64, 1, 0] { b.push_byte(((s.px[i * 4 + c].to_u32() * a + 127) / 255).to_u8()) }
+            b.push_byte(a.to_u8())
+        }
+    }
+    b.into_vec()
+}
+
+/// Draws the cursors that `list` in `from` names into the folder `to`.
+fn cursors(from: str, to: str, accent: u32) needs { std.sys.Fs } fails { Error } {
+    folder(to)?
+    for line in read("$from/list")?.lines() {
+        let words = line.split(" ")
+        if words.len() < 4 { continue }
+        let name = words[0].clone()
+        let x = std.num.parse_f64(words[1]) ?? 0.0
+        let y = std.num.parse_f64(words[2]) ?? 0.0
+        let frames = std.num.parse_u64(words[3]) ?? 1
+        let shots: Vec<Shot> = []
+        for f in 0..frames {
+            let text = recolored(read("$from/$name-$f.svg")?, accent)
+            for size in SIZES {
+                let s = svg.render(std.bytes.of_str(text), size, size) catch { _ => fail bad("cannot draw $name") }
+                let k = size.to_f64() / 24.0
+                shots.push(Shot { size, w: s.width, h: s.height, x: (x * k).to_u64(), y: (y * k).to_u64(), wait_ms: if frames > 1 { 80 } else { 0 }, px: move s.pixels })
+            }
+        }
+        let file = xcursor(shots)
+        write("$to/$name", file)?
+        for i in 4..words.len() { write("$to/${words[i]}", file)? }
+    }
+}
+
+/// Makes a whole theme folder in `to`: from the icons in `icons`, those with the accent in them, and all cursors.
+pub fn make(icons: str, drawings: str, to: str, accent: u32) needs { std.sys.Fs } fails { Error } {
+    let index = read("$icons/index.theme")?
+    let parts = std.sys.Fs.list(icons) catch { _ => fail bad("cannot read $icons") }
+    let blood = shades(BLOOD)
+    for p in parts {
+        if p.name.contains(".") || p.name == "cursors" { continue }
+        folder("$to/${p.name}")?
+        for f in std.sys.Fs.list("$icons/${p.name}") catch { _ => fail bad("cannot read $icons/${p.name}") } {
+            if !f.name.ends_with(".svg") { continue }
+            let text = read("$icons/${p.name}/${f.name}")?
+            let has = false
+            for c in blood { if text.contains(c) { has = true } }
+            if has { let new = recolored(text, accent); write("$to/${p.name}/${f.name}", std.bytes.of_str(new))? }
+        }
+    }
+    cursors(drawings, "$to/cursors", accent)?
+    let own = index.replace("\nName=Bloody\n", "\nName=${name_for(accent)}\nHidden=true\n").replace("\nInherits=", "\nInherits=Bloody,")
+    write("$to/index.theme", std.bytes.of_str(own))?
+}
+
+/// Only the cursors, for the theme in the packages.
+pub fn make_cursors(drawings: str, to: str) needs { std.sys.Fs } fails { Error } { cursors(drawings, to, BLOOD)? }
+
+/// Turns every SVG file of a folder into a PNG file of its own size, for Plymouth.
+pub fn make_pictures(drawings: str, to: str) needs { std.sys.Fs } fails { Error } {
+    folder(to)?
+    for f in std.sys.Fs.list(drawings) catch { _ => fail bad("cannot read $drawings") } {
+        if !f.name.ends_with(".svg") { continue }
+        let s = svg.render(std.bytes.of_str(read("$drawings/${f.name}")?), 0, 0) catch { _ => fail bad("cannot draw ${f.name}") }
+        let png = image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels }) catch { _ => fail bad("cannot pack ${f.name}") }
+        write("$to/${f.name.replace(".svg", ".png")}", png)?
+    }
+}
+
+/// Makes sure that the theme for this accent is there, and returns its name. Copies for earlier accents go.
+pub fn ensure(accent: u32) -> str needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let name = name_for(accent)
+    let own = "${xdg.data_home()}/icons"
+    let version = (std.sys.Fs.read_text("${xdg.app_dir()}/version") catch { _ => "" }).trim()
+    if accent != BLOOD && (std.sys.Fs.read_text("$own/$name/$MARK") catch { _ => "-" }) != version {
+        let source: Option<str> = .None
+        for d in xdg.data_dirs() { if source is .None && d != xdg.data_home() && xdg.exists("$d/icons/Bloody/index.theme") { source = .Some("$d/icons/Bloody") } }
+        let Some(icons) = source else { fail bad("the icon theme Bloody is not installed") }
+        let part = "$own/.$name.part"
+        std.sys.Fs.remove_tree(part) catch { _ => {} }
+        make(icons, "${xdg.app_dir()}/cursors", part, accent)?
+        write("$part/$MARK", std.bytes.of_str(version))?
+        std.sys.Fs.remove_tree("$own/$name") catch { _ => {} }
+        std.sys.Fs.rename(part, "$own/$name") catch { _ => fail bad("cannot create $own/$name") }
+    }
+    for d in std.sys.Fs.list(own) catch { _ => [] } {
+        // Only what was made here: somebody else's folder has no mark.
+        if d.name != name && d.name.starts_with("Bloody-") && xdg.exists("$own/${d.name}/$MARK") { std.sys.Fs.remove_tree("$own/${d.name}") catch { _ => {} } }
+    }
+    name
+}
+
+const DRAWING: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><rect width=\"12\" height=\"24\" fill=\"#b3121d\"/></svg>"
+
+test "shades of blood red are those in the drawings" {
+    let s = shades(BLOOD)
+    assert s[0] == "#b3121d" && s[1] == "#c4464f" && s[2] == "#7a0c14" && s[3] == "#f3d9db"
+    assert name_for(BLOOD) == "Bloody" && name_for(0x3584e4) == "Bloody-3584e4"
+}
+
+test "a theme for another accent is made once, and replaces only our own" {
+    let env = std.sys.EnvMap.from([("HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env) } {
+        xdg.write_text("/usr/share/icons/Bloody/index.theme", "[Icon Theme]\nName=Bloody\nInherits=Adwaita\nDirectories=places\n")?
+        xdg.write_text("/usr/share/icons/Bloody/places/folder.svg", DRAWING)?
+        xdg.write_text("/usr/share/icons/Bloody/places/plain.svg", "<svg/>")?
+        xdg.write_text("/usr/share/bloody-de/version", "1\n")?
+        xdg.write_text("/usr/share/bloody-de/cursors/list", "default 12 3 1 left_ptr\n")?
+        xdg.write_text("/usr/share/bloody-de/cursors/default-0.svg", DRAWING)?
+        xdg.write_text("/h/.local/share/icons/Bloody-mine/index.theme", "")?
+        assert ensure(BLOOD)? == "Bloody" && !xdg.exists("/h/.local/share/icons/Bloody")
+        assert ensure(0x00ff00)? == "Bloody-00ff00"
+        let at = "/h/.local/share/icons/Bloody-00ff00"
+        assert read("$at/places/folder.svg")?.contains("#00ff00") && !xdg.exists("$at/places/plain.svg")
+        assert read("$at/index.theme")?.contains("Inherits=Bloody,Adwaita")
+        let c = std.sys.Fs.read("$at/cursors/left_ptr")?
+        // Four sizes; the first is 24 wide with its point at 12, 3 and a green first pixel.
+        assert c[12] == 4 && c.len() == 16 + 12 * 4 + 36 * 4 + 4 * (576 + 1024 + 2304 + 4096)
+        let first: u64 = 16 + 12 * 4
+        assert c[first + 16] == 24 && c[first + 24] == 12 && c[first + 28] == 3
+        assert c[first + 36] == 0 && c[first + 37] == 255 && c[first + 38] == 0 && c[first + 39] == 255
+        assert ensure(0x0000ff)? == "Bloody-0000ff"
+        assert !xdg.exists(at) && xdg.exists("/h/.local/share/icons/Bloody-mine")
+    }
+}

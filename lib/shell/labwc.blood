@@ -60,7 +60,7 @@ fn hex(c: ui.Color) -> str {
     color_text(part(c.r) << 16 | part(c.g) << 8 | part(c.b))
 }
 
-/// `environment`: the keyboard. The layout in use comes first and the others stay reachable for shortcuts.
+/// `environment`: the mouse pointer and the keyboard. The layout in use comes first and the others stay reachable for shortcuts.
 fn environment(s: Settings) -> str {
     let names = ""
     let variants = ""
@@ -73,7 +73,13 @@ fn environment(s: Settings) -> str {
         // X keyboard maps hold four layouts at most.
         if i == 3 { break }
     }
-    "XKB_DEFAULT_LAYOUT=$names\nXKB_DEFAULT_VARIANT=$variants\nXKB_DEFAULT_OPTIONS=${s.layout_options}\n"
+    "XKB_DEFAULT_LAYOUT=$names\nXKB_DEFAULT_VARIANT=$variants\nXKB_DEFAULT_OPTIONS=${s.layout_options}\nXCURSOR_THEME=${s.cursors()}\nXCURSOR_SIZE=${s.cursor_size}\n"
+}
+
+/// Tells programs started from this one about the mouse pointer.
+pub fn Settings.share_pointer(s: Settings) needs { ipc.Sock } {
+    ipc.set_env("XCURSOR_THEME", s.cursors())
+    ipc.set_env("XCURSOR_SIZE", "${s.cursor_size}")
 }
 
 /// The folder labwc reads, private to this session.
@@ -104,5 +110,5 @@ pub fn write_labwc_greeter(s: Settings) needs { ipc.Sock, std.sys.Env, std.sys.F
 test "the layout in use comes first" {
     let s = Settings { layouts: ["us", "de(neo)", "ara"], layout: 1 }
     assert environment(s).starts_with("XKB_DEFAULT_LAYOUT=de,ara,us\nXKB_DEFAULT_VARIANT=neo,,\n")
-    assert themerc(s).contains("menu.items.active.bg.color: #3584e4")
+    assert themerc(s).contains("menu.items.active.bg.color: #b3121d") && environment(s).contains("XCURSOR_THEME=Bloody\nXCURSOR_SIZE=24\n")
 }

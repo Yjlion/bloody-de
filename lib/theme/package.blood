@@ -1,0 +1,10 @@
+/// `theme`: the desktop's icons and cursors in any accent colour.
+Package {
+    name: "theme"
+    caps: []
+    deps: [
+        Dep { name: "xdg" }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+}

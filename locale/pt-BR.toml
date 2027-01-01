@@ -473,6 +473,12 @@ fit_contain = "Mostrar inteira"
 fit_center = "Centralizar"
 fit_tile = "Lado a lado"
 fit_stretch = "Esticar"
+blood = "Vermelho-sangue"
+icons = "Ícones"
+cursors = "Ponteiro do mouse"
+cursor_size = "Tamanho do ponteiro"
+own_theme = "Bloody, na cor de destaque"
+theme_note = "Programas já abertos podem mostrar o ponteiro antigo até serem reiniciados."
 
 [access]
 reader_note = "Super+Alt+S liga e desliga o leitor de tela em qualquer lugar."

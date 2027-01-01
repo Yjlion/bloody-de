@@ -473,6 +473,12 @@ fit_contain = "Afficher en entier"
 fit_center = "Centrer"
 fit_tile = "Mosaïque"
 fit_stretch = "Étirer"
+blood = "Rouge sang"
+icons = "Icônes"
+cursors = "Pointeur de la souris"
+cursor_size = "Taille du pointeur"
+own_theme = "Bloody, dans la couleur d'accentuation"
+theme_note = "Les programmes déjà ouverts peuvent garder l'ancien pointeur jusqu'à leur redémarrage."
 
 [access]
 reader_note = "Super+Alt+S active et désactive le lecteur d’écran partout."

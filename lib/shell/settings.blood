@@ -9,7 +9,11 @@ pub struct Settings {
     /// A catalog code, or empty to follow the system.
     pub language: str = ""
     pub dark: bool = true
-    pub accent: u32 = 0x3584e4
+    pub accent: u32 = theme.BLOOD
+    /// Themes by folder name, or empty for our own in the accent.
+    pub icon_theme: str = ""
+    pub cursor_theme: str = ""
+    pub cursor_size: u64 = 24
     /// Size of text and controls, 1.0 to 2.0.
     pub scale: f64 = 1.0
     pub wallpaper: str = ""
@@ -95,6 +99,9 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "appearance")
     if t.get_str("mode") is .Some(v) { s.dark = v != "light" }
     if t.get_str("accent") is .Some(v) && parse_color(v) is .Some(c) { s.accent = c }
+    if t.get_str("icon_theme") is .Some(v) && theme_name(v) { s.icon_theme = v }
+    if t.get_str("cursor_theme") is .Some(v) && theme_name(v) { s.cursor_theme = v }
+    if t.get_int("cursor_size") is .Some(n) && n >= 16 && n <= 96 { s.cursor_size = n.to_u64() }
     if number(t, "scale") is .Some(v) { s.scale = std.num.clamp(v, 1.0, 2.0) }
     if t.get_str("wallpaper") is .Some(v) { s.wallpaper = v }
     if t.get_str("wallpaper_color") is .Some(v) && parse_color(v) is .Some(c) { s.wallpaper_color = c }
@@ -147,6 +154,13 @@ fn plain(s: str) -> bool {
     }
     true
 }
+
+/// A folder name that can also go into an environment file as it is.
+fn theme_name(s: str) -> bool { s.len() < 100 && !s.contains("/") && !s.contains("\n") && !s.contains("$$") && !s.starts_with(".") }
+
+/// The folder names of the themes in use.
+pub fn Settings.icons(s: Settings) -> str { if s.icon_theme == "" { theme.name_for(s.accent) } else { s.icon_theme.clone() } }
+pub fn Settings.cursors(s: Settings) -> str { if s.cursor_theme == "" { theme.name_for(s.accent) } else { s.cursor_theme.clone() } }
 
 fn valid_layout(s: str) -> bool { s != "" && s.len() < 40 && plain(s) && !s.contains(",") }
 

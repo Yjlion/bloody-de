@@ -4,7 +4,35 @@
 /// `probe ime DRAFT TEXT`: waits for a text field, composes DRAFT, then replaces it with TEXT.
 /// `probe type TEXT`: types any characters. `probe idle`: prints idle and active changes for 3 s.
 /// `probe pointer WIDTHxHEIGHT TOKEN...`: `X,Y` clicks, `rX,Y` right-clicks, `+X,Y` presses, `-X,Y` releases, `sX,Y` turns the wheel down, `w500` waits.
+/// `probe sheet OUT.png SIZE COLUMNS FOLDER`: every SVG file of a folder on a chequered page, half light and half dark.
 namespace probe
+
+fn sheet(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let px = std.num.parse_u64(a[1]) ?? 48
+    let across = std.num.parse_u64(a[2]) ?? 16
+    let names: Vec<str> = []
+    for d in std.sys.Fs.list(a[3]) catch { _ => [] } { if d.name.ends_with(".svg") { names.push(d.name.clone()) } }
+    names.sort()
+    let cell = px + 12
+    let w = cell * across
+    let h = cell * ((names.len() + across - 1) / across)
+    let out = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: Vec.with_capacity(w * h * 4) }
+    for _ in 0..h { for x in 0..w { let c: u8 = if x / cell % 2 == 0 { 246 } else { 40 }; out.pixels.push(c); out.pixels.push(c); out.pixels.push(c); out.pixels.push(255) } }
+    for n in 0..names.len() {
+        let bytes = std.sys.Fs.read("${a[3]}/${names[n]}") catch { _ => return 1 }
+        let s = svg.render(bytes, px, px) catch { _ => { std.sys.Stdio.eprintln("cannot draw ${names[n]}"); continue } }
+        std.sys.Stdio.eprintln("${n / across}:${n % across} ${names[n]}")
+        for y in 0..s.height { for x in 0..s.width {
+            let from = (y * s.width + x) * 4
+            let to = ((n / across * cell + 6 + y) * w + n % across * cell + 6 + x) * 4
+            let k = s.pixels[from + 3].to_u32()
+            for c in 0u64..3u64 { out.pixels[to + c] = ((s.pixels[from + c].to_u32() * k + out.pixels[to + c].to_u32() * (255 - k)) / 255).to_u8() }
+        } }
+    }
+    let png = image.png_encode(out) catch { _ => return 1 }
+    std.sys.Fs.write(a[0], png) catch { _ => return 1 }
+    0
+}
 
 fn pointer(tokens: [str]) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails { wl.Error } {
     let c = wl.Client.open()?
@@ -159,7 +187,9 @@ fn run(a: Vec<str>) needs { std.sys.Host, ipc.Sock } fails { std.sys.IoError, db
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ipc.Sock } {
-        try { run(std.os.args())?; 0 } catch {
+        let args = std.os.args()
+        if args.len() == 5 && args[0] == "sheet" { return sheet(args[1..args.len()]) }
+        try { run(args)?; 0 } catch {
             dbus.Error { what, .. } => { std.sys.Stdio.eprintln("probe: $what"); 1 },
             wl.Error { what } => { std.sys.Stdio.eprintln("probe: $what"); 1 },
             std.sys.IoError { .. } => 1,

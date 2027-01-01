@@ -3,7 +3,7 @@ namespace kit
 
 /// Light or dark, plus the accent. Small enough to pass by value everywhere.
 @derive(Copy, Eq)
-pub struct Palette { pub dark: bool = true, pub accent: ui.Color = ui.Color { r: 0.208, g: 0.518, b: 0.894, a: 1.0 } }
+pub struct Palette { pub dark: bool = true, pub accent: ui.Color = ui.Color { r: 0.702, g: 0.071, b: 0.114, a: 1.0 } }
 
 /// WCAG AA for normal text.
 const AA: f64 = 4.5
@@ -42,8 +42,9 @@ pub fn Palette.danger(p: Palette) -> ui.Color { kit_status_color(p, .Danger) }
 
 pub fn accent(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
-/// Accent presets, by stable name.
-pub const ACCENTS: [(str, u32); 8] = [
+/// Accent presets, by stable name. The first is the default, and the colour of the icons in the packages.
+pub const ACCENTS: [(str, u32); 9] = [
+    ("blood", 0xb3121d)
     ("blue", 0x3584e4), ("teal", 0x2190a4), ("green", 0x3a944a), ("yellow", 0xc88800)
     ("orange", 0xed5b00), ("red", 0xe62d42), ("pink", 0xd56199), ("purple", 0x9141ac)
 ]

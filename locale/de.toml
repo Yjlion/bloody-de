@@ -462,6 +462,12 @@ fit_contain = "Ganz zeigen"
 fit_center = "Zentrieren"
 fit_tile = "Kacheln"
 fit_stretch = "Strecken"
+blood = "Blutrot"
+icons = "Symbole"
+cursors = "Mauszeiger"
+cursor_size = "Größe des Mauszeigers"
+own_theme = "Bloody, in der Akzentfarbe"
+theme_note = "Bereits geöffnete Programme zeigen den alten Zeiger vielleicht bis zu ihrem nächsten Start."
 
 [access]
 reader_note = "Super+Alt+S schaltet den Bildschirmleser überall ein und aus."

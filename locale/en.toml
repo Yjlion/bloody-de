@@ -463,6 +463,12 @@ fit_contain = "Show all of it"
 fit_center = "Centre"
 fit_tile = "Tile"
 fit_stretch = "Stretch"
+blood = "Blood red"
+icons = "Icons"
+cursors = "Mouse pointer"
+cursor_size = "Size of the mouse pointer"
+own_theme = "Bloody, in the accent colour"
+theme_note = "Programs that are already open may show the old pointer until they are started again."
 
 [access]
 reader_note = "Super+Alt+S switches the screen reader on and off everywhere."

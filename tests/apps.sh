@@ -284,6 +284,7 @@ settings() {
     press "Airplane mode"; called "Set WirelessEnabled False"; called "Set Powered False"; press "Airplane mode"
     press Bluetooth "Keyboard K3: Pair"; has bloody-settings "'004711'"; shot settings-pair; press Pair; called "pairing confirmed"; called "Connect []"; has bloody-settings "Keyboard K3: Connected"
     press Appearance Dark Green; holds 'mode = "dark"'; holds 'accent = "#3a944a"'; press Light
+    press "Blood red"; holds 'accent = "#b3121d"'; press "Mouse pointer: Bloody, in the accent colour" Adwaita; holds 'cursor_theme = "Adwaita"'; press "Mouse pointer: Adwaita" "Bloody, in the accent colour"; holds 'cursor_theme = ""'
     press Wallpaper sea.svg; grep "^wallpaper = .*/sea.svg" "$settings" > /dev/null || fail "the wallpaper was not kept"
     press Keyboard "Add a layout"; $PROBE type german; sleep 0.3; shot settings-chooser; keys 28 w400; holds 'layouts = ["us", "de"]'; press "German"; holds "current = 1"; press "Remove: English (US)"; holds 'layouts = ["de"]'
     # A display turned the wrong way comes back by itself or with Escape, and stays when somebody says so.

@@ -473,6 +473,12 @@ fit_contain = "הצגת כולה"
 fit_center = "מרכוז"
 fit_tile = "ריצוף"
 fit_stretch = "מתיחה"
+blood = "אדום דם"
+icons = "סמלים"
+cursors = "סמן העכבר"
+cursor_size = "גודל סמן העכבר"
+own_theme = "Bloody, בצבע ההדגשה"
+theme_note = "תוכניות שכבר פתוחות עשויות להציג את הסמן הישן עד להפעלתן מחדש."
 
 [access]
 reader_note = "‏Super+Alt+S מפעיל ומכבה את קורא המסך בכל מקום."

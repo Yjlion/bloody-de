@@ -6,6 +6,8 @@ vm.py prepare IMAGE PACKAGES DIR   makes DIR/ready.qcow2 from a cloud image: a u
 vm.py test DIR [PART...]           starts it, signs in with the keyboard and checks the desktop; the parts are
                                    desktop, drives, servers, settings, packages, flatpak (all without one)
                                    BLOODY_NEW="FILE..." puts newly built programs in first
+vm.py boot DIR [FOLDER]            boots twice with our boot screen and an encrypted disk, and goes back with --undo;
+                                   FOLDER is a tree of files to put in first, such as out/debian/stage
 vm.py shell DIR [COMMAND]          starts it for looking around; prints how to connect
 Needs qemu, KVM and cloud-localds. DIR also gets the screenshots; /tmp is often too small. The machine and its key are for tests only."""
 import json, os, pathlib, shlex, socket, subprocess, sys, time
@@ -14,7 +16,7 @@ KEYS = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash"}
 SHIFTED = {":": "semicolon", "|": "backslash", "@": "2", "_": "minus"}
 
 class Machine:
-    def __init__(self, dir, disk, seed=None):
+    def __init__(self, dir, disk, seed=None, disks=()):
         self.dir, self.port = pathlib.Path(dir), 22022 + os.getpid() % 1000
         self.qmp_path, self.sticks = self.dir / "qmp.sock", []
         self.qmp_path.unlink(missing_ok=True)
@@ -23,6 +25,7 @@ class Machine:
                 "-drive", f"file={disk},if=virtio,discard=unmap", "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{self.port}-:22",
                 "-qmp", f"unix:{self.qmp_path},server,nowait", "-qmp", f"unix:{self.dir}/second.sock,server,nowait", "-serial", f"file:{self.dir}/serial.txt"]
         if seed: args += ["-drive", f"file={seed},if=virtio,format=raw,readonly=on"]
+        for d in disks: args += ["-drive", f"file={self.dir / d},if=virtio,format=raw"]
         self.process = subprocess.Popen(args)
         for _ in range(100):
             if self.qmp_path.exists(): break
@@ -98,6 +101,17 @@ class Machine:
 
     def shot(self, name):
         self.ask("screendump", filename=str((self.dir / f"{name}.png").resolve()), format="png")
+
+    def sees(self, color, least=100):
+        """Whether the screen shows this colour in some places."""
+        file = self.dir / "look.ppm"
+        self.ask("screendump", filename=str(file.resolve()), format="ppm")
+        pixels = file.read_bytes()[-1280 * 800 * 3:]
+        want, n, at = color.to_bytes(3, "big"), 0, pixels.find(color.to_bytes(3, "big"))
+        while at >= 0 and n < least:
+            n += at % 3 == 0
+            at = pixels.find(want, at + 1)
+        return n >= least
 
     def stop(self):
         try: self.ask("system_powerdown")
@@ -392,10 +406,59 @@ def test(dir, *parts):
     finally:
         m.stop()
 
+def boot(dir, tree=None):
+    """Debian only: on Arch the HOOKS and the boot loader are the user's to change."""
+    with open(pathlib.Path(dir) / "secret.disk", "wb") as f: f.truncate(64 << 20)
+    m = Machine(dir, overlay(dir), disks=["secret.disk"])
+    def restart(answer=None, name="boot"):
+        before = m.ssh("cat /proc/sys/kernel/random/boot_id")
+        m.ssh("sudo systemctl reboot", check=False)
+        shown = 0
+        for i in range(40):
+            time.sleep(1)
+            m.shot(f"{name}-{i:02}")
+            shown = shown + 1 if m.sees(0xc4464f) else 0
+            if shown == 4: break
+        else: raise RuntimeError("our boot screen did not show")
+        if answer:
+            m.type(answer + "\n")
+            drop = False
+            for i in range(8):
+                time.sleep(0.5)
+                m.shot(f"{name}-after-{i}")
+                # The turning arc is much larger than the bar is so early.
+                drop = drop or m.sees(0xc4464f, 300)
+            if not drop: raise RuntimeError("the boot screen has no picture")
+        m.until("another start", f"[ $(cat /proc/sys/kernel/random/boot_id) != {before} ]", 60)
+    try:
+        m.wait_ssh()
+        if tree: subprocess.run(m.ssh_args() + ["ana@127.0.0.1", "sudo tar xf - --no-same-owner -C /"], input=subprocess.run(["tar", "cf", "-", "-C", tree, "usr/bin/bloody-plymouth-setup", "usr/share/plymouth"], check=True, capture_output=True).stdout, check=True)
+        m.ssh("sudo DEBIAN_FRONTEND=noninteractive sh -c 'apt-get update -qq && apt-get install -y -qq plymouth plymouth-themes plymouth-label cryptsetup-initramfs'")
+        config = m.ssh("cat /etc/plymouth/plymouthd.conf; sudo plymouth-set-default-theme")
+        said = m.ssh("sudo bloody-plymouth-setup 2>&1")
+        if "splash" not in said: raise RuntimeError(f"no word about the missing option: {said}")
+        m.ssh("sudo bloody-plymouth-setup 2>&1")
+        if m.ssh("sudo plymouth-set-default-theme") != "bloody": raise RuntimeError("the theme was not set")
+        # A disk that has to be opened before the real system starts.
+        m.ssh("d=$(lsblk -dno NAME,SIZE | grep ' 64M' | cut -d' ' -f1); printf secret | sudo cryptsetup luksFormat -q --pbkdf-memory 65536 /dev/$d - && echo \"data UUID=$(sudo blkid -s UUID -o value /dev/$d) none luks,initramfs\" | sudo tee /etc/crypttab")
+        m.ssh("printf 'GRUB_TIMEOUT=0\\nGRUB_CMDLINE_LINUX=\\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"\\nGRUB_TERMINAL=console\\n' | sudo tee /etc/default/grub.d/zz-test.cfg && sudo update-grub 2>&1 && sudo update-initramfs -u 2>&1")
+        restart("secret")
+        m.ssh("test -e /dev/mapper/data")
+        print(m.ssh("sudo bloody-plymouth-setup --undo 2>&1 | tail -n 1"))
+        if m.ssh("cat /etc/plymouth/plymouthd.conf; sudo plymouth-set-default-theme") != config: raise RuntimeError("the old settings did not come back")
+        if "Nothing" not in m.ssh("sudo bloody-plymouth-setup --undo"): raise RuntimeError("undone twice")
+        print("ok: vm boot")
+    except Exception:
+        m.shot("failed")
+        raise
+    finally:
+        m.stop()
+
 if __name__ == "__main__":
     what, args = sys.argv[1], sys.argv[2:]
     if what == "prepare": prepare(*args)
     elif what == "test": test(*args)
+    elif what == "boot": boot(*args)
     elif what == "shell":
         m = Machine(args[0], overlay(args[0]))
         print(f"ssh -i {args[0]}/key -p {m.port} ana@127.0.0.1   (QMP: {args[0]}/second.sock)", flush=True)

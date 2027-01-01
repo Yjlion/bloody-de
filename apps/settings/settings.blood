@@ -15,7 +15,7 @@ const PAGES: [(Page, str, str); 18] = [
 ]
 
 /// What a list of choices is for.
-enum What { Language, Layout, Zone, Mode(u64), Turn(u64), Fit, Lock, Dark, Program(u64), Startup, Proxy, Printer(system.Choice), LogUnit, LogLevel, LogPeriod, FireDefault, FireShown, FireFace(str), FireAllow }
+enum What { Language, Layout, Zone, Mode(u64), Turn(u64), Fit, Lock, Dark, Program(u64), Startup, Proxy, Printer(system.Choice), LogUnit, LogLevel, LogPeriod, FireDefault, FireShown, FireFace(str), FireAllow, Icons, Pointer }
 
 struct Chooser { what: What, title: str, all: Vec<(str, str)>, now: str, find: str = "", at: u64 = 0 }
 
@@ -224,7 +224,7 @@ fn State.saved(mut s: State, ok: bool, mut cmds: ui.Cmds<Msg>) { if !ok { s.fail
 
 // ---- Lists of choices
 
-fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
     let all: Vec<(str, str)> = []
     let now = ""
     let title = ""
@@ -276,6 +276,13 @@ fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { s
             now = if what is .FireDefault { s.fire.list.zone.clone() } else { s.fire.list.shown.clone() }
             if what is .FireFace(face) { for (i, z) in s.fire.list.active { if i == face { now = z.clone() } } }
         }
+        .Icons | .Pointer => {
+            let pointers = what is .Pointer
+            title = if pointers { "looks.cursors" } else { "looks.icons" }
+            all.push(("", s.t("looks.own_theme")))
+            for p in xdg.list_themes(pointers) { if p.0 != "Bloody" { all.push((p.0.clone(), p.1.clone())) } }
+            now = if pointers { s.ctx.settings.cursor_theme.clone() } else { s.ctx.settings.icon_theme.clone() }
+        }
         .FireAllow => { title = "firewall.allow"; for k in s.fire.list.known { if !s.fire.list.services.contains(k) { all.push((k.clone(), k.clone())) } } }
     }
     if all.len() == 0 { return }
@@ -316,6 +323,8 @@ fn State.pick(mut s: State, move what: What, id: str, mut cmds: ui.Cmds<Msg>) ne
         .FireShown => s.fire.list.show(id)
         .FireFace(face) => s.fire_face(face, id, mut cmds)
         .FireAllow => s.fire.list.allow(id, true)
+        .Icons => s.saved(shell.save_text("appearance.icon_theme", id), mut cmds)
+        .Pointer => s.saved(shell.save_text("appearance.cursor_theme", id), mut cmds)
     }
 }
 

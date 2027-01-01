@@ -1,10 +1,44 @@
 /// Program icons, found and decoded once and then shared by all windows.
 namespace shell
 
-pub struct AppIcons { priv themes: xdg.IconThemes, priv px: u32, priv made: Map<str, image.Image> = Map.new(), priv missing: Map<str, bool> = Map.new() }
+pub struct AppIcons {
+    priv themes: xdg.IconThemes
+    priv px: u32
+    priv made: Map<str, image.Image> = Map.new()
+    priv missing: Map<str, bool> = Map.new()
+    /// Notices when the session has finished a theme for a new accent.
+    priv watch: ipc.Watch
+    /// The theme in use, and whether the user's folder had it.
+    priv theme: str
+    priv there: bool
+}
 
-pub fn AppIcons.open(px: u32) -> AppIcons needs { std.sys.Env, std.sys.Fs } {
-    AppIcons { themes: xdg.load_icon_themes(["Papirus", "breeze", "Adwaita", "AdwaitaLegacy"]), px }
+fn own_icons() -> str needs { std.sys.Env } { "${xdg.data_home()}/icons" }
+
+fn icon_themes(first: str) -> xdg.IconThemes needs { std.sys.Env, std.sys.Fs } { xdg.load_icon_themes([first.clone(), "Bloody", "Papirus", "breeze", "Adwaita", "AdwaitaLegacy"]) }
+
+/// `first` is the theme to look in first, see `Settings.icons`.
+pub fn AppIcons.open(px: u32, first: str) -> AppIcons needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    std.sys.Fs.make_dir_all(own_icons()) catch { _ => {} }
+    let watch = ipc.Watch.open()
+    let _ = watch.add(own_icons())
+    AppIcons { themes: icon_themes(first), px, watch, theme: first.clone(), there: xdg.exists("${own_icons()}/$first") }
+}
+
+/// Wait for this descriptor with `sh.fd`, then call `refresh`.
+pub fn AppIcons.fd(a: AppIcons) -> i32 { a.watch.fd }
+
+/// Call it after a change of the settings too. Returns whether there are other icons now, so that windows have to drop theirs.
+pub fn AppIcons.refresh(mut a: AppIcons, first: str) -> bool needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let _ = a.watch.changed()
+    let there = xdg.exists("${own_icons()}/$first")
+    if first == a.theme && there == a.there { return false }
+    a.theme = first.clone()
+    a.there = there
+    a.themes = icon_themes(first)
+    a.made.clear()
+    a.missing.clear()
+    true
 }
 
 /// Puts the icon called `name` into `to`, loading it if needed. Returns false if there is none.

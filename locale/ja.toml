@@ -451,6 +451,12 @@ fit_contain = "全体を表示"
 fit_center = "中央"
 fit_tile = "並べる"
 fit_stretch = "引き伸ばす"
+blood = "血の赤"
+icons = "アイコン"
+cursors = "マウスポインター"
+cursor_size = "マウスポインターの大きさ"
+own_theme = "Bloody（アクセントカラー）"
+theme_note = "すでに開いているプログラムは、再起動するまで古いポインターを表示することがあります。"
 
 [access]
 reader_note = "Super+Alt+S でどこでもスクリーンリーダーをオン・オフできます。"

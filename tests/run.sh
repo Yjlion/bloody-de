@@ -11,7 +11,8 @@ for p in probe smoke; do blood build \$p.main -o $out/\$p; done
 for p in greeter keyboard lock session panel desktop polkit calc view edit terminal files settings packages flatpak portal; do blood build \$p.main -o $out/bin/bloody-\$p; done
 for p in greeter keyboard lock; do cp $out/bin/bloody-\$p $out/\$p; done" || exit 1
 # What the packages install under /usr/share/bloody-de.
-rm -rf "$out/data"; mkdir -p "$out/data"; cp -r locale session/wallpapers "$out/data/"
+rm -rf "$out/data"; mkdir -p "$out/data"; cp -r locale session/wallpapers "$out/data/"; cp VERSION "$out/data/version"
+build/dev.sh sh -c "python3 session/theme/make.py $out/share/icons/Bloody $out/data/cursors $out/boot && $out/bin/bloody-session theme cursors $out/data/cursors $out/share/icons/Bloody/cursors" || exit 1
 # Test accounts and the lock screen's PAM rules, for tests/signin.sh only.
 # The tests sign in as whoever runs them.
 sed "s/^ana:x:1000:1000/ana:x:$(id -u):$(id -g)/; s/^boris:x:1001:1001/boris:x:2001:2001/" tests/data/passwd > "$out/passwd"
