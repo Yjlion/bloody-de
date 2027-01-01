@@ -23,3 +23,8 @@ RUN pacman -Sy --noconfirm --needed pipewire pipewire-pulse wireplumber libpulse
 RUN pacman -Sy --noconfirm --needed xdg-desktop-portal xdg-desktop-portal-wlr && pacman -Scc --noconfirm
 # Network folders, and a server to reach.
 RUN pacman -Sy --noconfirm --needed gvfs openssh && pacman -Scc --noconfirm
+# The browser, the player, documents, archives, secrets and finding devices, with what their tests need.
+RUN pacman -Syu --noconfirm --needed wpewebkit bubblewrap xdg-dbus-proxy \
+        gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav \
+        poppler-glib libarchive unicode-character-database hwdata \
+        gnome-keyring libsecret avahi openssl gtk3 && setcap -r /usr/bin/labwc; pacman -Scc --noconfirm
