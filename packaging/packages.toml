@@ -6,8 +6,8 @@
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
 needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-characters", "=bloody-de-hardware", "=bloody-de-archive", "=bloody-de-portal"]
-debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "bloody-de-packages", "bloody-de-flatpak"]
-arch_opt = ["bloody-de-packages: package manager", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
+debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "gnome-keyring", "libpam-gnome-keyring", "bloody-de-passwords", "bloody-de-packages", "bloody-de-flatpak"]
+arch_opt = ["bloody-de-packages: package manager", "bloody-de-passwords: password viewer", "gnome-keyring: password store", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
 debian_suggest = ["bloody-de-greeter", "bloody-de-plymouth", "bluez"]
 
 [bloody-de-wgpu]
@@ -96,6 +96,13 @@ about = "Archiver for bloody-de"
 files = ["usr/bin/bloody-archive", "usr/share/applications/bloody-archive.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-archive.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 arch = ["libarchive"]
+
+[bloody-de-passwords]
+about = "Password viewer for bloody-de, for gnome-keyring and other secret services"
+files = ["usr/bin/bloody-passwords", "usr/share/applications/bloody-passwords.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-passwords.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian_opt = ["gnome-keyring", "libpam-gnome-keyring"]
+arch_opt = ["gnome-keyring: stores the passwords"]
 
 [bloody-de-view]
 about = "Image viewer for bloody-de"

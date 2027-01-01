@@ -402,6 +402,34 @@ archive() {
     who=bloody-settings
 }
 
+# With a real gnome-keyring, whose data is thrown away afterwards.
+passwords() {
+    who=bloody-passwords; export XDG_DATA_HOME=$(mktemp -d)
+    gk=$(printf 'open sesame' | gnome-keyring-daemon --daemonize --login 2>/dev/null); eval "export $(echo "$gk" | tr '\n' ' ')"; gnome-keyring-daemon --start --components=secrets > /dev/null 2>&1; sleep 1
+    printf 'hunter2' | secret-tool store --label='Mail for Ana' service imap account ana || fail "secret-tool could not store"
+    "$BIN/$who" & p=$!; sleep 2.5; shot passwords
+    [ -n "${LOOK:-}" ] && { keys 15 w100 15 w100; press "Mail for Ana"; sleep 0.5; shot passwords; kill $p; return; }
+    tree $who; has $who "Mail for Ana"; has $who "Opened by signing in"
+    press "Mail for Ana"; sleep 0.4; has $who "imap"; lacks $who hunter2; press Show; sleep 0.5; has $who hunter2; press Hide; sleep 0.3; lacks $who hunter2
+    # A new one, seen by other programs.
+    keys +29 49 -29 w500; $PROBE type 'Library'; keys 15; $PROBE type 'ana.b'; keys 15; $PROBE type 'books.example'; keys 15; $PROBE type 'pa55 w0rd'; sleep 0.3; lacks $who 'pa55'; shot passwords-new; keys 28 w1200
+    has $who "Library ana.b"; [ "$(secret-tool lookup username ana.b url books.example)" = 'pa55 w0rd' ] || fail "the new password did not arrive"
+    # Copied for a while.
+    press "Library ana.b"; sleep 0.3; keys +29 +42 46 -42 -29 w500; has $who "The clipboard forgets it"; keys +29 33 -29 +29 47 -29 w400; python3 tests/a11y.py $who --read "Search passwords" | grep -F 'pa55 w0rd' > /dev/null || fail "nothing was copied"; has $who "Nothing found"
+    keys 1 w300; $PROBE type 'books'; sleep 0.4; has $who "Library"; lacks $who "Mail for Ana"; shot passwords-find; keys 1 w300
+    # Changed here, and by another program.
+    press "Library ana.b"; sleep 0.3; keys 60 w800; has $who "Edit the entry"; keys +29 30 -29; $PROBE type 'Town library'; press "Make one up"; sleep 0.3; shot passwords-edit; press Save; sleep 1; has $who "Town library"
+    new=$(secret-tool lookup username ana.b url books.example); [ ${#new} = 20 ] || fail "the made-up password is '$new'"
+    printf 'hunter3' | secret-tool store --label='Mail for Ana' service imap account ana; printf x | secret-tool store --label=Other a b; sleep 1; has $who Other
+    press "Mail for Ana"; press Show; sleep 0.5; has $who hunter3; press Edit; sleep 0.8; has $who "Another program made this entry"; keys 1 w300
+    press Other; sleep 0.3; press "Delete for good"; sleep 0.5; has $who "Delete this password?"; keys 15 28 w1000; secret-tool lookup a b > /dev/null && fail "the entry was not deleted"
+    # Locking, and the store's own question for the password.
+    press "Opened by signing in"; sleep 0.3; press Lock; sleep 1; has $who "This keyring is locked"; lacks $who "Town library"; shot passwords-locked
+    press Unlock; sleep 2; shot passwords-ask; $PROBE type 'open sesame'; keys 28 w1500; has $who "Town library"
+    sleep 20; keys +29 33 -29 +29 30 -29 +29 47 -29 w400; python3 tests/a11y.py $who --read "Search passwords" | grep -F 'pa55' > /dev/null && fail "the clipboard still holds the password"
+    kill $p; wait $p 2>/dev/null; pkill -u "$(id -u)" gnome-keyring-d; who=bloody-settings
+}
+
 # A laptop made of files, and then the real computer, whatever that is.
 hardware() {
     who=bloody-hardware; pc=$(mktemp -d); python3 tests/hardware.py "$pc"; export BLOODY_HARDWARE=$pc
@@ -567,6 +595,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

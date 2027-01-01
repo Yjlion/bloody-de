@@ -4,7 +4,7 @@
 vm.py prepare IMAGE PACKAGES DIR   makes DIR/ready.qcow2 from a cloud image: a user "ana" with the
                                    password "secret", the packages, and our login screen switched on
 vm.py test DIR [PART...]           starts it, signs in with the keyboard and checks the desktop; the parts are
-                                   desktop, drives, servers, settings, packages, flatpak (all without one)
+                                   desktop, passwords, drives, servers, settings, packages, flatpak (all without one)
                                    BLOODY_NEW="FILE..." puts newly built programs in first
 vm.py boot DIR [FOLDER]            boots twice with our boot screen and an encrypted disk, and goes back with --undo;
                                    FOLDER is a tree of files to put in first, such as out/debian/stage
@@ -139,10 +139,10 @@ def prepare(image, packages, dir):
         archive = subprocess.run(["tar", "cf", "-", "-C", packages, "."], check=True, capture_output=True).stdout
         subprocess.run(["ssh", "-i", dir / "key", "-p", str(m.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "ana@127.0.0.1", "mkdir -p /tmp/p && tar xf - -C /tmp/p"], input=archive, check=True)
         if m.ssh("command -v apt-get || true"):
-            m.ssh("sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /tmp/p/*.deb foot python3-gi python3-dbus gir1.2-atspi-2.0 gir1.2-gtk-4.0 at-spi2-core pipewire-audio pkexec cups cups-client cups-pk-helper gvfs gvfs-fuse gvfs-backends firewalld cryptsetup-bin dosfstools", timeout=1500)
+            m.ssh("sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /tmp/p/*.deb foot python3-gi python3-dbus gir1.2-atspi-2.0 gir1.2-gtk-4.0 gnome-keyring libpam-gnome-keyring libsecret-tools at-spi2-core pipewire-audio pkexec cups cups-client cups-pk-helper gvfs gvfs-fuse gvfs-backends firewalld cryptsetup-bin dosfstools", timeout=1500)
             m.ssh("sudo apt-get clean")
         else:
-            m.ssh("sudo pacman -Syu --noconfirm --needed foot python-gobject python-dbus gtk4 at-spi2-core cups cups-pk-helper gvfs gvfs-smb firewalld cryptsetup dosfstools && sudo pacman -U --noconfirm /tmp/p/*.pkg.tar.zst && sudo pacman -Scc --noconfirm", timeout=1500)
+            m.ssh("sudo pacman -Syu --noconfirm --needed foot python-gobject python-dbus gtk4 gnome-keyring libsecret at-spi2-core cups cups-pk-helper gvfs gvfs-smb firewalld cryptsetup dosfstools && sudo pacman -U --noconfirm /tmp/p/*.pkg.tar.zst && sudo pacman -Scc --noconfirm", timeout=1500)
         # A print queue that writes to a file, and things that should and should not start by themselves.
         m.ssh("echo 'FileDevice Yes' | sudo tee -a /etc/cups/cups-files.conf && sudo systemctl enable cups && sudo systemctl restart cups && sudo lpadmin -p Test -D 'Test printer' -E -v file:///var/spool/cups/tmp/printed -m raw && sudo lpadmin -d Test", timeout=60)
         entry = lambda name, more: m.ssh(f"mkdir -p ~/.config/autostart && printf '[Desktop Entry]\\nType=Application\\nName={name}\\nExec=sh -c \"echo {name} >> /tmp/started\"\\n{more}' > ~/.config/autostart/{name}.desktop")
@@ -330,7 +330,14 @@ def flatpak(m):
         w.press("Hello, Installed", "Remove"); w.sees("button 'Cancel'"); w.press("Remove"); w.allow("the program to go", f"! test -e {there}/exports/share/applications/org.bloody.Hello.desktop"); w.close()
         print("flatpak ok:", where, "with" if asked else "without", "a password")
 
-PARTS = {"drives": drives, "servers": servers, "settings": settings, "packages": packages, "flatpak": flatpak}
+def passwords(m):
+    """Signing in has opened the password store: nothing asks, and what is stored is there after the program that stored it."""
+    m.ssh(IN_SESSION + "printf towel | timeout 10 secret-tool store --label=Test what test", timeout=30)
+    r = m.ssh(IN_SESSION + "timeout 10 secret-tool lookup what test; busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked", timeout=30)
+    if "towel" not in r or "b false" not in r or m.ssh("pgrep gcr-prompter || true"): raise RuntimeError(f"the password store was not opened by signing in: {r}")
+    print("passwords ok")
+
+PARTS = {"passwords": passwords, "drives": drives, "servers": servers, "settings": settings, "packages": packages, "flatpak": flatpak}
 
 def test(dir, *parts):
     m = Machine(dir, overlay(dir))

@@ -2,9 +2,10 @@
 # Makes greetd show the bloody-de login screen. "bloody-greeter-setup --undo" goes back.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "Run this as root: sudo bloody-greeter-setup" >&2; exit 1; }
-config=/etc/greetd/config.toml; old=/etc/greetd/config.toml.before-bloody; other=/etc/greetd/display-manager.before-bloody
+config=/etc/greetd/config.toml; old=/etc/greetd/config.toml.before-bloody; other=/etc/greetd/display-manager.before-bloody; rules=/etc/pam.d/bloody-greeter
 if [ "${1:-}" = --undo ]; then
-    [ -e "$old" ] && mv "$old" "$config"
+    [ ! -e "$old" ] || mv "$old" "$config"
+    rm -f "$rules"
     if [ -e "$other" ]; then
         systemctl disable greetd.service
         systemctl enable --force "$(cat "$other")"
@@ -16,6 +17,12 @@ fi
 # Keep what was there the first time only, so that running this twice loses nothing.
 [ -e "$old" ] || [ ! -e "$config" ] || cp -p "$config" "$old"
 cp /usr/share/bloody-de/greetd.toml "$config"
+# Signing in also opens the password store. Where greetd's own rules do not see to that, ours add it to them.
+# A dash at the start means that nothing is amiss without gnome-keyring.
+if [ -e /etc/pam.d/greetd ] && ! grep -q pam_gnome_keyring /etc/pam.d/greetd; then
+    printf '%s\n' '# Written by bloody-greeter-setup.' 'auth     include  greetd' '-auth    optional pam_gnome_keyring.so' 'account  include  greetd' 'password include  greetd' 'session  include  greetd' '-session optional pam_gnome_keyring.so auto_start' > "$rules"
+    printf '\n[general]\nservice = "bloody-greeter"\n' >> "$config"
+fi
 now=$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || true); now=${now##*/}
 if [ -n "$now" ] && [ "$now" != greetd.service ]; then
     echo "$now" > "$other"

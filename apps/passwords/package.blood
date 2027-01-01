@@ -1,0 +1,14 @@
+/// `bloody-passwords`: shows and changes what is in the password store.
+Package {
+    name: "passwords"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "shell" }
+        Dep { name: "system" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}
