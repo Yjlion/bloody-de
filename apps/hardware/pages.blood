@@ -1,0 +1,448 @@
+/// What each page shows, read afresh from /proc and /sys.
+namespace hardware
+
+extern service Space {
+    fn free(path: [u8]) -> i64 = "bloody_hw_free"
+    fn addresses(mut out: [u8]) -> u64 = "bloody_hw_addresses"
+}
+
+@derive(Copy, Eq)
+enum Page { Computer, Processor, Memory, Graphics, Drives, Network, Usb, Pci, Battery, Sensors, System }
+
+const PAGES: [(Page, str, str); 11] = [
+    (.Computer, "hw.computer", "desktop"), (.Processor, "about.processor", "calculator"), (.Memory, "about.memory", "list"), (.Graphics, "hw.graphics", "picture"), (.Drives, "hw.drives", "drive"), (.Network, "settings.network", "globe")
+    (.Usb, "hw.usb", "bolt"), (.Pci, "hw.pci", "grid"), (.Battery, "hw.battery", "battery"), (.Sensors, "hw.sensors", "info"), (.System, "about.system", "settings")
+]
+
+/// One line. `own` lines tell whose computer this is and stay out of the report; `told` is what the report says instead.
+struct Fact { label: str, value: str, own: bool = false, told: str = "" }
+
+struct Group { title: str, facts: Vec<Fact> = [] }
+
+fn Group.add(mut g: Group, label: str, value: str) { if value != "" { g.facts.push(Fact { label: label.clone(), value: value.clone() }) } }
+fn Group.add_own(mut g: Group, label: str, value: str) { if value != "" { g.facts.push(Fact { label: label.clone(), value: value.clone(), own: true }) } }
+
+struct Machine {
+    root: str
+    /// The lists of device names, read when they are first needed.
+    pci: Option<str> = .None
+    usb: Option<str> = .None
+}
+
+fn a_list(kind: str) -> str needs { std.sys.Fs } {
+    for dir in ["/usr/share/misc", "/usr/share/hwdata"] { let t = std.sys.Fs.read_text("$dir/$kind.ids") catch { _ => continue }; return t }
+    ""
+}
+
+fn Machine.pci_ids(mut m: Machine) needs { std.sys.Fs } { if m.pci is .None { m.pci = .Some(a_list("pci")) } }
+fn Machine.usb_ids(mut m: Machine) needs { std.sys.Fs } { if m.usb is .None { m.usb = .Some(a_list("usb")) } }
+
+/// Without the legal ending that makes names long.
+fn short_maker(t: str) -> str {
+    let out = t.clone()
+    for tail in [" Corporation", ", Inc.", " Inc.", " Inc", ", Ltd.", " Ltd.", " Co.", ", LLC", " Technology", " Technologies"] { if out.ends_with(tail) && out.len() > tail.len() { out = out[0..out.len() - tail.len()].clone() } }
+    out
+}
+
+fn joined(a: str, b: str) -> str { if a == "" { b.clone() } else if b == "" || b.starts_with(a) { if b == "" { a.clone() } else { b.clone() } } else { "$a $b" } }
+
+/// A text that means nothing, which some makers leave in.
+fn is_filler(t: str) -> bool { let l = t.lower(); for x in ["", "to be filled by o.e.m.", "default string", "system product name", "system manufacturer", "not specified", "none", "o.e.m.", "unknown"] { if l == x { return true } }; false }
+
+fn real(t: str) -> str { if is_filler(t) { "" } else { t.clone() } }
+
+/// Maker and name of the PCI device in `dir`.
+fn Machine.pci_name(mut m: Machine, dir: str) -> str needs { std.sys.Fs } {
+    m.pci_ids()
+    let (v, d) = (read("$dir/vendor").replace("0x", ""), read("$dir/device").replace("0x", ""))
+    let (who, what) = look_up(m.pci ?? "", v, d)
+    if what != "" { return joined(short_maker(who), what) }
+    if v == "" { "" } else { joined(short_maker(who), "$v:$d") }
+}
+
+fn driver_of(dir: str) -> str needs { std.sys.Fs } { value_of(std.sys.Fs.read_text("$dir/uevent") catch { _ => "" }, "DRIVER", "=") }
+
+/// Caches and the like are counted in powers of 1024.
+fn halves(tr: i18n.Catalog, kib: u64) -> str {
+    if kib < 1024 { return tr.t("size.kb").replace("{n}", tr.number(kib)) }
+    let tenths = kib * 10 / 1024
+    tr.t("size.mb").replace("{n}", if tenths % 10 == 0 { tr.number(tenths / 10) } else { tr.decimal("${tenths / 10}.${tenths % 10}") })
+}
+
+fn hertz(tr: i18n.Catalog, khz: u64) -> str { let c = (khz + 5000) / 10000; "${tr.decimal("${c / 100}.${if c % 100 < 10 { "0" } else { "" }}${c % 100}")} GHz" }
+
+fn yes_no(tr: i18n.Catalog, on: bool) -> str { tr.t(if on { "hw.yes" } else { "hw.no" }) }
+
+/// Days, hours and minutes.
+fn span(tr: i18n.Catalog, seconds: u64) -> str {
+    let (d, h, m) = (seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60)
+    if d > 0 { tr.f("hw.span_days", [("d", tr.number(d)), ("h", "$h"), ("m", "$m")]) } else { tr.f("hw.span", [("h", "$h"), ("m", "$m")]) }
+}
+
+struct Cpu { name: str, cores: u64, threads: u64, virtual: bool, flags: str, mhz: Vec<f64> }
+
+fn read_cpu(text: str) -> Cpu {
+    let c = Cpu { name: "", cores: 0, threads: 0, virtual: false, flags: "", mhz: [] }
+    let seen: Vec<str> = []
+    for part in text.split("\n\n") {
+        if value_of(part, "processor", ":") == "" { continue }
+        c.threads += 1
+        if c.name == "" { c.name = value_of(part, "model name", ":"); let f = value_of(part, "flags", ":"); c.virtual = " $f ".contains(" hypervisor "); c.flags = f }
+        let core = value_of(part, "core id", ":")
+        if core != "" { let key = "${value_of(part, "physical id", ":")}:$core"; if !seen.contains(key) { seen.push(key) } }
+        let mhz = value_of(part, "cpu MHz", ":")
+        if mhz != "" { c.mhz.push(std.num.parse_f64(mhz) catch { _ => 0.0 }) }
+    }
+    c.cores = seen.len()
+    while c.name.contains("  ") { c.name = c.name.replace("  ", " ") }
+    c
+}
+
+fn Machine.cpu(m: Machine) -> Cpu needs { std.sys.Fs } {
+    let c = read_cpu(std.sys.Fs.read_text("${m.root}/proc/cpuinfo") catch { _ => "" })
+    // Small boards say what they are only in their device tree.
+    if c.name == "" { c.name = read("${m.root}/proc/device-tree/model").replace("\u{0}", "") }
+    c
+}
+
+fn Machine.os(m: Machine) -> str needs { std.sys.Fs } { value_of(std.sys.Fs.read_text("${m.root}/etc/os-release") catch { _ => "" }, "PRETTY_NAME", "=") }
+
+fn Machine.computer(mut m: Machine, tr: i18n.Catalog) -> Vec<Group> needs { std.sys.Fs } {
+    let dmi = "${m.root}/sys/class/dmi/id"
+    let g = Group { title: "" }
+    let model = joined(real(read("$dmi/sys_vendor")), real(read("$dmi/product_name")))
+    if model == "" { model = read("${m.root}/proc/device-tree/model").replace("\u{0}", "") }
+    g.add(tr.t("hw.model"), model)
+    g.add(tr.t("hw.board"), joined(real(read("$dmi/board_vendor")), real(read("$dmi/board_name"))))
+    let bios = read("$dmi/bios_date")
+    let version = joined(real(read("$dmi/bios_vendor")), real(read("$dmi/bios_version")))
+    g.add(tr.t("hw.firmware"), if version != "" && bios != "" { "$version ($bios)" } else { version })
+    g.add_own(tr.t("about.name"), read("${m.root}/proc/sys/kernel/hostname"))
+    let c = m.cpu()
+    g.add(tr.t("about.processor"), c.name)
+    let kb = number(value_of(std.sys.Fs.read_text("${m.root}/proc/meminfo") catch { _ => "" }, "MemTotal", ":").replace(" kB", "")) ?? 0
+    if kb > 0 { g.add(tr.t("about.memory"), tr.size(kb * 1024)) }
+    for x in m.cards() { g.add(tr.t("hw.graphics"), x.name) }
+    g.add(tr.t("about.system"), m.os())
+    if c.virtual { g.add(tr.t("hw.virtual"), yes_no(tr, true)) }
+    [g]
+}
+
+fn Machine.processor(m: Machine, tr: i18n.Catalog, live: Live) -> Vec<Group> needs { std.sys.Fs } {
+    let c = m.cpu()
+    let all = "${m.root}/sys/devices/system/cpu"
+    let g = Group { title: c.name.clone() }
+    if c.cores > 0 { g.add(tr.t("hw.cores"), tr.number(c.cores)) }
+    g.add(tr.t("hw.threads"), tr.number(c.threads))
+    g.add(tr.t("hw.arch"), read("${m.root}/proc/sys/kernel/arch"))
+    let now: u64 = 0
+    for i in 0..c.threads { now = std.num.max<u64>(now, read_num("$all/cpu$i/cpufreq/scaling_cur_freq") ?? 0) }
+    if now == 0 { for f in c.mhz { now = std.num.max<u64>(now, (f * 1000.0).to_u64()) } }
+    if now > 0 { g.add(tr.t("hw.speed"), hertz(tr, now)) }
+    if read_num("$all/cpu0/cpufreq/cpuinfo_max_freq") is .Some(top) { g.add(tr.t("hw.top_speed"), hertz(tr, top)) }
+    // A cache that several threads share is listed once for each of them.
+    let seen: Vec<str> = []
+    let sum: [u64; 5] = [0, 0, 0, 0, 0]
+    for i in 0..c.threads {
+        for k in 0..5u64 {
+            let dir = "$all/cpu$i/cache/index$k"
+            let level = read_num("$dir/level") ?? 0
+            if level == 0 || level > 4 { continue }
+            let key = "$level ${read("$dir/type")} ${read("$dir/shared_cpu_list")}"
+            if seen.contains(key) { continue }
+            seen.push(key)
+            sum[level] += number(read("$dir/size").replace("K", "")) ?? 0
+        }
+    }
+    for level in 1..5u64 { if sum[level] > 0 { g.add(tr.f("hw.cache", [("n", "$level")]), halves(tr, sum[level])) } }
+    if c.virtual { g.add(tr.t("hw.virtual"), yes_no(tr, true)) } else if c.flags != "" { g.add(tr.t("hw.can_virtual"), yes_no(tr, " ${c.flags} ".contains(" vmx ") || " ${c.flags} ".contains(" svm "))) }
+    let _ = live
+    [g]
+}
+
+fn Machine.memory(_m: Machine, tr: i18n.Catalog, live: Live) -> Vec<Group> {
+    let e = live.memory
+    let g = Group { title: "" }
+    g.add(tr.t("hw.total"), tr.size(e.total))
+    g.add(tr.t("hw.in_use"), tr.size(e.total - std.num.min<u64>(e.free, e.total)))
+    g.add(tr.t("hw.available"), tr.size(e.free))
+    g.add(tr.t("hw.cached"), tr.size(e.cached))
+    if e.swap == 0 { g.add(tr.t("hw.swap"), tr.t("hw.none")) } else { g.add(tr.t("hw.swap"), tr.f("hw.of", [("n", tr.size(e.swap - std.num.min<u64>(e.swap_free, e.swap))), ("total", tr.size(e.swap))])) }
+    [g]
+}
+
+/// A graphics card, and its folder below /sys/class/drm if it has one.
+struct Card { name: str, driver: str, dir: str }
+
+fn Machine.cards(mut m: Machine) -> Vec<Card> needs { std.sys.Fs } {
+    let out: Vec<Card> = []
+    let seen: Vec<str> = []
+    let drm = "${m.root}/sys/class/drm"
+    for c in names(drm) {
+        if !c.starts_with("card") || c.contains("-") { continue }
+        let dir = "$drm/$c/device"
+        seen.push(value_of(std.sys.Fs.read_text("$dir/uevent") catch { _ => "" }, "PCI_SLOT_NAME", "="))
+        let driver = driver_of(dir)
+        let name = m.pci_name(dir)
+        out.push(Card { name: if name == "" { driver.clone() } else { name }, driver, dir: "$drm/$c" })
+    }
+    let pci = "${m.root}/sys/bus/pci/devices"
+    for d in names(pci) { if !seen.contains(d) && read("$pci/$d/class").starts_with("0x03") { let name = m.pci_name("$pci/$d"); out.push(Card { name, driver: driver_of("$pci/$d"), dir: "" }) } }
+    out
+}
+
+fn Machine.graphics(mut m: Machine, tr: i18n.Catalog) -> Vec<Group> needs { std.sys.Fs } {
+    let out: Vec<Group> = []
+    for c in m.cards() {
+        let g = Group { title: c.name.clone() }
+        g.add(tr.t("hw.driver"), if c.driver == "" { tr.t("hw.no_driver") } else { c.driver.clone() })
+        if c.dir != "" {
+            if read_num("${c.dir}/device/mem_info_vram_total") is .Some(n) { g.add(tr.t("hw.own_memory"), tr.f("hw.of", [("n", tr.size(read_num("${c.dir}/device/mem_info_vram_used") ?? 0)), ("total", tr.size(n))])) }
+            if read_num("${c.dir}/device/gpu_busy_percent") is .Some(n) { g.add(tr.t("hw.load"), tr.percent(n.to_f64() / 100.0)) }
+        }
+        out.push(g)
+        if c.dir == "" { continue }
+        let drm = xdg.parent(c.dir)
+        for p in names(drm) {
+            if !p.starts_with("${xdg.base(c.dir)}-") || read("$drm/$p/status") != "connected" { continue }
+            let plug = p[xdg.base(c.dir).len() + 1..p.len()].clone()
+            let e = read_edid(std.sys.Fs.read("$drm/$p/edid") catch { _ => Vec.new<u8>() }) ?? Edid {}
+            let d = Group { title: tr.f("hw.screen", [("name", if e.name == "" { plug.clone() } else { e.name.clone() })]) }
+            d.add(tr.t("hw.plug"), plug)
+            if e.w > 0 { d.add(tr.t("hw.resolution"), "${e.w} × ${e.h}") } else { d.add(tr.t("hw.resolution"), lines_of("$drm/$p/modes")[0].replace("x", " × ")) }
+            if e.cm_w > 0 && e.cm_h > 0 { d.add(tr.t("files.size"), "${tr.number(e.cm_w)} × ${tr.number(e.cm_h)} cm") }
+            if e.year > 1990 { d.add(tr.t("hw.year"), "${e.year}") }
+            out.push(d)
+        }
+    }
+    out
+}
+
+/// The number a serial is kept under for drives that speak SCSI, after four bytes of head.
+fn page_text(b: [u8]) -> str { if b.len() <= 4 { "" } else { std.text.from_utf8_lossy(b[4..b.len()].to_vec()).replace("\u{0}", "").trim().clone() } }
+
+/// Every mount of a partition, or of what is opened on top of it, such as an encrypted drive.
+fn mounts_of(dir: str, name: str, all: [Mounted], depth: u64) -> Vec<Mounted> needs { std.sys.Fs } {
+    let out: Vec<Mounted> = []
+    let number = read("$dir/dev")
+    let mapper = read("$dir/dm/name")
+    for m in all { if (number != "" && m.number == number) || m.source == "/dev/$name" || (mapper != "" && m.source == "/dev/mapper/$mapper") { out.push(m.clone()) } }
+    if depth < 4 { for h in names("$dir/holders") { for m in mounts_of("$dir/holders/$h", h, all, depth + 1) { out.push(m.clone()) } } }
+    out
+}
+
+fn part_fact(tr: i18n.Catalog, name: str, bytes: u64, mounts: [Mounted]) -> Fact needs { Space } {
+    let value = tr.size(bytes)
+    // The shortest place is the drive itself; the others show parts of it again.
+    let best: Option<Mounted> = .None
+    for m in mounts { if best is .Some(b) && b.place.len() <= m.place.len() { continue }; best = .Some(m.clone()) }
+    let Some(b) = best else { return Fact { label: name.clone(), value } }
+    value = "$value, ${b.kind}"
+    let free = Space.free(std.bytes.of_str(b.place))
+    if free >= 0 { value = "$value, ${tr.f("hw.free", [("n", tr.size(free.to_u64()))])}" }
+    // Places such as /media/ana tell a name.
+    Fact { label: name.clone(), value: tr.f("hw.at", [("what", value.clone()), ("place", "\u{2068}${b.place}\u{2069}")]), told: value }
+}
+
+fn Machine.drives(m: Machine, tr: i18n.Catalog, live: Live) -> Vec<Group> needs { std.sys.Fs, Space } {
+    let out: Vec<Group> = []
+    let mounts = read_mounts(std.sys.Fs.read_text("${m.root}/proc/self/mountinfo") catch { _ => "" })
+    let blocks = "${m.root}/sys/block"
+    for d in names(blocks) {
+        let skip = false
+        for x in ["loop", "ram", "zram", "dm-", "fd"] { if d.starts_with(x) { skip = true } }
+        let dir = "$blocks/$d"
+        let bytes = (read_num("$dir/size") ?? 0) * 512
+        let disc = d.starts_with("sr")
+        if skip || (bytes == 0 && !disc) { continue }
+        let maker = read("$dir/device/vendor")
+        let model = joined(if maker == "ATA" || maker.starts_with("0x") { "" } else { maker }, read("$dir/device/model"))
+        if model == "" { model = read("$dir/device/name") }
+        let g = Group { title: if model == "" { d.clone() } else { "$model ($d)" } }
+        let path = std.sys.Fs.read_link(dir) catch { _ => "" }
+        let kind = if disc { "hw.disc" } else if d.starts_with("mmcblk") { "hw.card" } else if path.contains("/usb") { "hw.usb_drive" } else if d.starts_with("vd") || path.contains("/virtio") { "hw.virtual_drive" } else if read("$dir/queue/rotational") == "1" { "hw.disk" } else { "hw.ssd" }
+        g.add(tr.t("files.kind"), tr.t(kind))
+        if bytes > 0 { g.add(tr.t("hw.capacity"), tr.size(bytes)) }
+        let serial = read("$dir/device/serial")
+        if serial == "" { serial = page_text(std.sys.Fs.read("$dir/device/vpd_pg80") catch { _ => Vec.new<u8>() }) }
+        g.add_own(tr.t("hw.serial"), serial)
+        let parts = false
+        for p in names(dir) {
+            if !p.starts_with(d) || !has("$dir/$p", "partition") { continue }
+            parts = true
+            g.facts.push(part_fact(tr, p, (read_num("$dir/$p/size") ?? 0) * 512, mounts_of("$dir/$p", p, mounts, 0)))
+        }
+        if !parts { let on = mounts_of(dir, d, mounts, 0); if on.len() > 0 { g.facts.push(part_fact(tr, d, bytes, on)) } }
+        if live.disks.lookup(d) is .Some(f) { g.add(tr.t("hw.traffic"), tr.f("hw.read_write", [("read", tr.size(f.a)), ("write", tr.size(f.b))])) }
+        out.push(g)
+    }
+    out
+}
+
+fn Machine.network(mut m: Machine, tr: i18n.Catalog, live: Live) -> Vec<Group> needs { std.sys.Fs, Space } {
+    let (real_ones, others): (Vec<Group>, Vec<Group>) = ([], [])
+    let buf = Vec.filled(16384, 0u8)
+    let n = Space.addresses(mut buf.items.slice_mut(0, buf.len()))
+    let addresses = std.text.from_utf8_lossy(buf.slice(0, std.num.min<u64>(n, buf.len()))).split("\n")
+    let net = "${m.root}/sys/class/net"
+    for x in names(net) {
+        if x == "lo" { continue }
+        let dir = "$net/$x"
+        if !has(dir, "address") { continue }
+        let hard = has(dir, "device")
+        let wifi = has(dir, "wireless") || has(dir, "phy80211")
+        let name = if hard && has("$dir/device", "vendor") { m.pci_name("$dir/device") } else { "" }
+        let g = Group { title: if name == "" { x.clone() } else { "$name ($x)" } }
+        g.add(tr.t("files.kind"), tr.t(if wifi { "net.wifi" } else if hard { "net.wired" } else { "hw.virtual_net" }))
+        let on = read("$dir/operstate")
+        g.add(tr.t("hw.state"), tr.t(if on == "up" || (on == "unknown" && read("$dir/carrier") == "1") { "net.connected" } else { "net.disconnected" }))
+        if hard && on == "up" && read_num("$dir/speed") is .Some(mbit) { g.add(tr.t("hw.link_speed"), "${tr.number(mbit)} Mbit/s") }
+        if hard { g.add(tr.t("hw.driver"), driver_of("$dir/device")) }
+        for a in addresses { if a.starts_with("$x ") { g.add_own(tr.t("net.address"), a[x.len() + 1..a.len()].clone()) } }
+        g.add_own(tr.t("hw.mac"), read("$dir/address"))
+        g.add(tr.t("hw.moved"), tr.f("hw.down_up", [("down", tr.size(read_num("$dir/statistics/rx_bytes") ?? 0)), ("up", tr.size(read_num("$dir/statistics/tx_bytes") ?? 0))]))
+        if live.nets.lookup(x) is .Some(f) { g.add(tr.t("hw.traffic"), tr.f("hw.down_up", [("down", tr.f("hw.each_second", [("n", tr.size(f.a))])), ("up", tr.f("hw.each_second", [("n", tr.size(f.b))]))])) }
+        if hard { real_ones.push(g) } else { others.push(g) }
+    }
+    for g in others { real_ones.push(g.clone()) }
+    real_ones
+}
+
+fn Machine.usb_page(mut m: Machine, tr: i18n.Catalog) -> Vec<Group> needs { std.sys.Fs } {
+    let out: Vec<Group> = []
+    m.usb_ids()
+    let bus = "${m.root}/sys/bus/usb/devices"
+    for d in names(bus) {
+        // `usb1` is the socket's own side.
+        if d.contains(":") || d.starts_with("usb") { continue }
+        let dir = "$bus/$d"
+        let (v, p) = (read("$dir/idVendor"), read("$dir/idProduct"))
+        if v == "" { continue }
+        let (who, what) = look_up(m.usb ?? "", v, p)
+        let (own_who, own_what) = (read("$dir/manufacturer"), read("$dir/product"))
+        let name = joined(if own_who == "" { short_maker(who) } else { own_who }, if own_what == "" { what } else { own_what })
+        let g = Group { title: if name == "" { tr.t("hw.unknown") } else { name } }
+        g.add(tr.t("hw.id"), "$v:$p")
+        let fast = read("$dir/speed")
+        if fast != "" && fast != "unknown" { g.add(tr.t("hw.link_speed"), "${tr.decimal(fast)} Mbit/s") }
+        let drivers: Vec<str> = []
+        for i in names(dir) { if i.contains(":") { let x = driver_of("$dir/$i"); if x != "" && !drivers.contains(x) { drivers.push(x) } } }
+        g.add(tr.t("hw.driver"), std.text.join(drivers, ", "))
+        g.add_own(tr.t("hw.serial"), read("$dir/serial"))
+        out.push(g)
+    }
+    out
+}
+
+fn Machine.pci_page(mut m: Machine, tr: i18n.Catalog) -> Vec<Group> needs { std.sys.Fs } {
+    let g = Group { title: "" }
+    m.pci_ids()
+    let bus = "${m.root}/sys/bus/pci/devices"
+    for d in names(bus) {
+        let dir = "$bus/$d"
+        let kind = look_up_class(m.pci ?? "", read("$dir/class").replace("0x", ""))
+        let driver = driver_of(dir)
+        let name = m.pci_name(dir)
+        g.add(if kind == "" { tr.t("hw.unknown") } else { kind }, if driver == "" { name } else { "$name ($driver)" })
+    }
+    if g.facts.len() == 0 { [] } else { [g] }
+}
+
+fn Machine.battery(m: Machine, tr: i18n.Catalog) -> Vec<Group> needs { std.sys.Fs } {
+    let out: Vec<Group> = []
+    let all = "${m.root}/sys/class/power_supply"
+    for d in names(all) {
+        let dir = "$all/$d"
+        let kind = read("$dir/type")
+        if kind == "Mains" { let g = Group { title: tr.t("hw.mains") }; g.add(tr.t("hw.state"), tr.t(if read("$dir/online") == "1" { "net.connected" } else { "net.disconnected" })); out.push(g); continue }
+        if kind != "Battery" { continue }
+        let name = joined(real(read("$dir/manufacturer")), real(read("$dir/model_name")))
+        let g = Group { title: if name == "" { tr.t("hw.battery") } else { name } }
+        if read_num("$dir/capacity") is .Some(n) { g.add(tr.t("hw.charge"), tr.percent(n.to_f64() / 100.0)) }
+        let state = match read("$dir/status") { "Charging" => "hw.charging", "Discharging" => "hw.discharging", "Full" => "hw.full", "Not charging" => "hw.not_charging", _ => "" }
+        if state != "" { g.add(tr.t("hw.state"), tr.t(state)) }
+        for (full, design) in [("energy_full", "energy_full_design"), ("charge_full", "charge_full_design")] {
+            if read_num("$dir/$full") is .Some(a) && read_num("$dir/$design") is .Some(b) && b > 0 { g.add(tr.t("hw.health"), tr.percent(std.num.min<f64>(a.to_f64() / b.to_f64(), 1.0))); break }
+        }
+        if read_num("$dir/cycle_count") is .Some(n) && n > 0 { g.add(tr.t("hw.cycles"), tr.number(n)) }
+        if read_num("$dir/energy_full") is .Some(n) { g.add(tr.t("hw.capacity"), "${tenths(tr, n / 100000)} Wh") }
+        if read_num("$dir/power_now") is .Some(n) && n > 0 { g.add(tr.t("hw.power"), "${tenths(tr, n / 100000)} W") }
+        if read_num("$dir/voltage_now") is .Some(n) { g.add(tr.t("hw.voltage"), "${tenths(tr, n / 100000)} V") }
+        g.add(tr.t("hw.technology"), real(read("$dir/technology")))
+        g.add_own(tr.t("hw.serial"), real(read("$dir/serial_number")))
+        out.push(g)
+    }
+    out
+}
+
+fn tenths(tr: i18n.Catalog, n: u64) -> str { tr.decimal("${n / 10}.${n % 10}") }
+
+/// Thousandths of a degree as people read them.
+fn degrees(tr: i18n.Catalog, n: i64) -> str { let up = if n < 0 { (0 - n).to_u64() } else { n.to_u64() }; "${if n < 0 { "−" } else { "" }}${tenths(tr, (up + 50) / 100)} °C" }
+
+fn Machine.sensors(m: Machine, tr: i18n.Catalog) -> Vec<Group> needs { std.sys.Fs } {
+    let out: Vec<Group> = []
+    let all = "${m.root}/sys/class/hwmon"
+    for h in names(all) {
+        let dir = "$all/$h"
+        let chip = read("$dir/name")
+        let title = match chip { "coretemp" | "k10temp" | "zenpower" | "cpu_thermal" => tr.t("about.processor"), "amdgpu" | "nouveau" | "radeon" => tr.t("hw.graphics"), "nvme" | "drivetemp" => tr.t("hw.drives"), "iwlwifi_1" => tr.t("net.wifi"), _ => chip.clone() }
+        let g = Group { title: if title == chip { title } else { "$title ($chip)" } }
+        for f in names(dir) {
+            if !f.ends_with("_input") && !f.ends_with("_average") { continue }
+            let stem = f[0..f.find("_") catch { _ => f.len() }].clone()
+            let Some(n) = read_signed("$dir/$f") else { continue }
+            let label = read("$dir/${stem}_label")
+            if stem.starts_with("temp") { g.add(if label == "" { tr.f("hw.temperature", [("n", stem[4..stem.len()].clone())]) } else { label }, degrees(tr, n)) }
+            if stem.starts_with("fan") && n >= 0 { g.add(if label == "" { tr.f("hw.fan", [("n", stem[3..stem.len()].clone())]) } else { label }, tr.f("hw.rpm", [("n", tr.number(n.to_u64()))])) }
+            if stem.starts_with("power") && n >= 0 { g.add(if label == "" { tr.t("hw.power") } else { label }, "${tenths(tr, n.to_u64() / 100000)} W") }
+        }
+        if g.facts.len() > 0 { out.push(g) }
+    }
+    if out.len() > 0 { return out }
+    let zones = "${m.root}/sys/class/thermal"
+    let g = Group { title: "" }
+    for z in names(zones) { if z.starts_with("thermal_zone") && read_signed("$zones/$z/temp") is .Some(n) { g.add(read("$zones/$z/type"), degrees(tr, n)) } }
+    if g.facts.len() == 0 { [] } else { [g] }
+}
+
+fn Machine.system(m: Machine, tr: i18n.Catalog) -> Vec<Group> needs { std.sys.Env, std.sys.Fs } {
+    let g = Group { title: "" }
+    g.add(tr.t("about.system"), m.os())
+    g.add(tr.t("about.kernel"), read("${m.root}/proc/sys/kernel/osrelease"))
+    g.add(tr.t("hw.arch"), read("${m.root}/proc/sys/kernel/arch"))
+    g.add(tr.t("about.version"), read("${xdg.app_dir()}/version"))
+    let efi = has("${m.root}/sys/firmware", "efi")
+    g.add(tr.t("hw.start_mode"), if efi { "UEFI" } else { "BIOS" })
+    if efi {
+        let b = std.sys.Fs.read("${m.root}/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c") catch { _ => [] }
+        if b.len() == 5 { g.add(tr.t("hw.secure"), yes_no(tr, b[4] == 1)) }
+    }
+    let up = read("${m.root}/proc/uptime")
+    let dot = up.find(".") catch { _ => 0 }
+    if number(up[0..dot]) is .Some(n) { g.add(tr.t("hw.uptime"), span(tr, n)) }
+    [g]
+}
+
+fn Machine.groups(mut m: Machine, p: Page, tr: i18n.Catalog, live: Live) -> Vec<Group> needs { std.sys.Env, std.sys.Fs, Space } {
+    match p {
+        .Computer => m.computer(tr), .Processor => m.processor(tr, live), .Memory => m.memory(tr, live), .Graphics => m.graphics(tr), .Drives => m.drives(tr, live), .Network => m.network(tr, live)
+        .Usb => m.usb_page(tr), .Pci => m.pci_page(tr), .Battery => m.battery(tr), .Sensors => m.sensors(tr), .System => m.system(tr)
+    }
+}
+
+/// Everything as text, without what tells whose computer it is.
+fn Machine.report(mut m: Machine, tr: i18n.Catalog, live: Live) -> str needs { std.sys.Env, std.sys.Fs, Space } {
+    let out = ""
+    for (p, name, _) in PAGES {
+        let all = m.groups(p, tr, live)
+        if all.len() == 0 { continue }
+        out.push("${if out == "" { "" } else { "\n" }}== ${tr.t(name)} ==\n")
+        for g in all {
+            if g.title != "" { out.push("${g.title}\n") }
+            for f in g.facts { if !f.own { out.push("${if g.title == "" { "" } else { "  " }}${f.label}: ${if f.told == "" { f.value.clone() } else { f.told.clone() }}\n") } }
+        }
+    }
+    for mark in ["\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}"] { out = out.replace(mark, "") }
+    out
+}

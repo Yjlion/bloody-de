@@ -1,0 +1,574 @@
+/// The window of the browser.
+namespace web
+
+fn plain(ink: ui.Color, size: f32 = 13.0) -> ui.Style { ui.Style { color: .Some(ink), font: ui.Font.sized(size, ui.FACE_REGULAR) } }
+fn middle(ink: ui.Color, size: f32 = 15.0, face: u8 = ui.FACE_REGULAR) -> ui.Style { ui.Style { color: .Some(ink), font: ui.Font.aligned(size, face, .Center) } }
+fn own(t: str) -> str { "\u{2068}$t\u{2069}" }
+fn left(t: str) -> str { "\u{2066}$t\u{2069}" }
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let t = s.tab()
+    let on = s.web_page()
+    m.menu(c.t("menu.file"))
+    m.item(c.t("web.new_tab"), "Ctrl+T", .New)
+    m.item(c.t("web.new_private"), "Ctrl+Shift+N", .NewPrivate)
+    m.item(c.t("web.open_file"), "Ctrl+O", .OpenFile)
+    m.item(c.t("web.close_tab"), "Ctrl+W", .ShutNow)
+    m.item(c.t("web.reopen"), "Ctrl+Shift+T", .Reopen, s.shut.len() > 0)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("files.cut"), "Ctrl+X", .Edit("Cut"), on)
+    m.item(c.t("files.copy"), "Ctrl+C", .Edit("Copy"), on)
+    m.item(c.t("files.paste"), "Ctrl+V", .Edit("Paste"), on)
+    m.item(c.t("web.select_all"), "Ctrl+A", .Edit("SelectAll"), on)
+    m.line()
+    m.item(c.t("web.find"), "Ctrl+F", .Find, on)
+    m.item(c.t("web.preferences"), "Ctrl+,", .Prefs)
+    m.menu(c.t("menu.view"))
+    m.item(c.t("web.reload"), "F5", .Reload(false), t.place == .Page)
+    m.line()
+    m.item(c.t("view.zoom_in"), "Ctrl+Plus", .Zoom(1.0), on)
+    m.item(c.t("view.zoom_out"), "Ctrl+-", .Zoom(-1.0), on)
+    m.item(c.t("menu.normal"), "Ctrl+0", .Zoom(0.0), on)
+    m.line()
+    m.tick(c.t("web.mute"), "", t.mute, .Mute)
+    m.tick(c.t("view.fullscreen"), "F11", s.full, .Full)
+    m.menu(c.t("menu.go"))
+    m.item(c.t("web.back"), "Alt+Left", .Back, t.back)
+    m.item(c.t("web.forward"), "Alt+Right", .Forward, t.forward)
+    m.line()
+    m.item(c.t("web.history"), "Ctrl+H", .Place(.History), !s.private)
+    m.item(c.t("web.bookmarks"), "Ctrl+Shift+O", .Place(.Marks))
+    m.item(c.t("web.downloads"), "Ctrl+J", .Place(.Loads))
+    m.tick(c.t("web.bookmark"), "Ctrl+D", t.place == .Page && s.store.marked(t.uri), .Star)
+    m
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    let question = s.question(false)
+    let free = s.ask == .None && s.picker is .None && question is .None
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), free, { move a => Msg.Bar(move a) }, { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            if s.picker is .Some(p) { p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) }); return }
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                if !s.full {
+                    tabs(mut v, s)
+                    tools(mut v, s)
+                    if s.question(true) is .Some(q) { strip(mut v, s, q) }
+                    if s.finding { finder(mut v, s) }
+                }
+                stage(mut v, s)
+            }
+            if s.typing && s.hints.len() > 0 { hints(mut v, s) }
+            if s.menu is .Some(m) { menu(mut v, s, m) }
+            if s.note != "" { note(mut v, s, s.note, false) } else if s.over != "" && s.web_page() { note(mut v, s, left(if s.over.len() > 120 { "${s.over[0..s.over.floor_char_boundary(118)]}…" } else { s.over.clone() }), true) }
+            if question is .Some(q) { if q.kind == "option" { options(mut v, s, q) } else if q.kind != "file" && q.kind != "files" { ask(mut v, s, q) } }
+            match s.ask { .None => {}, .Prefs => prefs(mut v, s), .Forget => forget(mut v, s), .Outside => outside(mut v, s) }
+        }
+        let (none, ctrl, both, alt) = (ui.Mods {}, ui.Mods { cmd: true }, ui.Mods { cmd: true, shift: true }, ui.Mods { opt: true })
+        v.key(.Char { ch: 'q' }, ctrl, .Quit)
+        v.key(.Escape, none, .Escape)
+        if !free { return }
+        v.key(.Char { ch: 't' }, ctrl, .New)
+        v.key(.Char { ch: 't' }, both, .Reopen)
+        v.key(.Char { ch: 'n' }, ctrl, .New)
+        v.key(.Char { ch: 'n' }, both, .NewPrivate)
+        v.key(.Char { ch: 'w' }, ctrl, .ShutNow)
+        v.key(.Char { ch: 'o' }, ctrl, .OpenFile)
+        v.key(.Char { ch: 'o' }, both, .Place(.Marks))
+        v.key(.Char { ch: 'l' }, ctrl, .Address)
+        v.key(.F { n: 6 }, none, .Address)
+        v.key(.Char { ch: 'r' }, ctrl, .Reload(false))
+        v.key(.Char { ch: 'r' }, both, .Reload(true))
+        v.key(.F { n: 5 }, none, .Reload(false))
+        v.key(.Char { ch: 'f' }, ctrl, .Find)
+        v.key(.Char { ch: 'g' }, ctrl, .FindStep(true))
+        v.key(.Char { ch: 'g' }, both, .FindStep(false))
+        v.key(.F { n: 3 }, none, .FindStep(true))
+        v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindStep(false))
+        v.key(.Char { ch: 'h' }, ctrl, .Place(.History))
+        v.key(.Char { ch: 'j' }, ctrl, .Place(.Loads))
+        v.key(.Char { ch: 'd' }, ctrl, .Star)
+        v.key(.Char { ch: ',' }, ctrl, .Prefs)
+        v.key(.Char { ch: '+' }, ctrl, .Zoom(1.0))
+        v.key(.Char { ch: '+' }, both, .Zoom(1.0))
+        v.key(.Char { ch: '=' }, ctrl, .Zoom(1.0))
+        v.key(.Char { ch: '-' }, ctrl, .Zoom(-1.0))
+        v.key(.Char { ch: '0' }, ctrl, .Zoom(0.0))
+        for i in 0..std.num.min<u64>(s.tabs.len(), 8) { v.key(.Char { ch: '1' + i.to_u32() }, ctrl, .Show(i)) }
+        v.key(.Char { ch: '9' }, ctrl, .Show(s.tabs.len() - 1))
+        v.key(.Tab, ctrl, .Turn(1))
+        v.key(.Tab, both, .Turn(-1))
+        v.key(.PageDown, ctrl, .Turn(1))
+        v.key(.PageUp, ctrl, .Turn(-1))
+        v.key(.Left, alt, .Back)
+        v.key(.Right, alt, .Forward)
+        v.key(.F { n: 11 }, none, .Full)
+    })
+}
+
+fn tool(mut v: ui.View<Msg>, s: State, key: str, label: str, symbol: str, move msg: Msg, on: bool = false) { kit.icon_button(mut v, key, s.t(label), symbol, .Md, if on { .Secondary } else { .Ghost }, s.ctx.look, move msg, on) }
+
+fn tabs(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.08)
+    let n = s.tabs.len()
+    let free = s.w - 52.0
+    let wide = std.num.clamp<f32>(free / n.to_f32() - 4.0, 64.0, 230.0)
+    // As many as there is room for, with the one in front among them.
+    let most = std.num.max<u64>((free / (wide + 4.0)).to_u64(), 1)
+    let first = if n <= most || s.now < most { 0 } else { std.num.min<u64>(s.now + 1 - most, n - most) }
+    v.row("tabs", ui.Box { style: v.style(ui.Style { bg: .Some(ground), pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 0.0 } }), h: .Fixed { pt: TABS }, gap: 4.0 }) { mut v =>
+        for i in first..std.num.min<u64>(first + most, n) {
+            let x = s.tabs[i]
+            let front = i == s.now
+            let title = title_of(s, x)
+            v.stack("box${x.id}", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 34.0 } }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(if front { t.bg } else { ground }), hover_bg: .Some(if front { t.bg } else { ui.Color.over_srgb(ground, t.text, 0.07) }), radii: .Some(ui.CornerRadii { tl: 9.0, tr: 9.0, br: 0.0, bl: 0.0 }) })
+                v.row("under", ui.Box.fill()) { mut v =>
+                    v.button_box("go", "", .Fill, .Fill, face, .Show(i))
+                    v.describe_label(title)
+                    v.describe(if front { ui.SELECTED } else { 0u8 }, "")
+                }
+                v.row("over", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 4.0, top: 0.0, bottom: 0.0 } }), h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    let icon = if x.wrong != "" { "warning" } else if x.mute { "volume-mute" } else if x.sound { "volume-2" } else { match x.place { .Start => "home", .History => "clock", .Marks => "star", .Loads => "download", .Page => "" } }
+                    if icon != "" { v.col("sign", ui.Box { w: .Hug, h: .Hug }) { mut v => v.decorative(); kit.icon(mut v, "icon", icon, 14.0, if front { look.accent_text() } else { t.muted }) } }
+                    v.text_box("name", own(title), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if front { t.text } else { t.muted }), font: ui.Font.sized(13.0, if front { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) }))
+                    v.decorative()
+                    if front || wide > 110.0 { kit.icon_button(mut v, "close", s.ctx.tr.f("web.close_named", [("name", own(title))]), "close", .Sm, .Ghost, look, .Shut(i)) }
+                }
+                if front && x.busy { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 32.0, (wide - 16.0) * std.num.max<u64>(x.done, 8).to_f32() / 100.0, 2.0), fill: look.accent, radius: 1.0 }) }
+            }
+            v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { button, .. } => if button is .Middle { .Send(.Shut(i)) } else { .Pass }, _ => .Pass } }
+        }
+        tool(mut v, s, "new", "web.new_tab", "plus", .New)
+    }
+    v.describe_label(s.t("web.tabs"))
+}
+
+fn tools(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let x = s.tab()
+    let page = x.place == .Page
+    v.row("tools", ui.Box { style: v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.xy(8.0, 8.0) }), h: .Fixed { pt: TOOLS }, gap: 2.0, align: .Center }) { mut v =>
+        tool(mut v, s, "back", "web.back", "back", .Back)
+        if x.forward { tool(mut v, s, "forward", "web.forward", "forward", .Forward) }
+        if x.busy { tool(mut v, s, "stop", "web.stop", "close", .Stop) } else { tool(mut v, s, "reload", "web.reload", "refresh", .Reload(false)) }
+        v.spacer("a", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        if s.private { kit.badge(mut v, "private", s.t("web.private"), .Accent, look) }
+        if page && !s.typing && x.wrong == "" && host_of(x.uri) != "" {
+            let (icon, label, ink) = match x.safe { 1 => ("lock", "web.safe", t.muted), 2 => ("warning", "web.trusted", look.danger()), _ => ("warning", "web.open_line", look.danger()) }
+            if !x.busy && !(x.safe == 0 && is_here(x.uri)) { v.col("safe", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 18.0 } }) { mut v => kit.icon(mut v, "icon", icon, 18.0, ink) }; v.describe_image(s.t(label)) }
+        }
+        kit.edit_input(mut v, "address", s.t("web.address"), s.field, look, { move c => Msg.Typed(move c) })
+        v.on_key(.Enter, ui.Mods {}, .Go)
+        v.on_key(.Down, ui.Mods {}, .Pick(1))
+        v.on_key(.Up, ui.Mods {}, .Pick(-1))
+        v.spacer("b", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        if x.zoom != 1.0 && page { v.button_box("zoom", s.ctx.tr.percent(x.zoom), .Fixed { pt: 52.0 }, .Fixed { pt: 32.0 }, v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), radius: 6.0, bg: .Some(t.bg), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.07)) }), .Zoom(0.0)); v.describe_label("${s.t("menu.normal")}, ${s.ctx.tr.percent(x.zoom)}") }
+        if page { tool(mut v, s, "star", "web.bookmark", "star", .Star, s.store.marked(x.uri)) }
+        let busy = false
+        for l in s.loads { if l.stage == .Running { busy = true } }
+        if s.loads.len() > 0 { tool(mut v, s, "loads", "web.downloads", "download", .Place(.Loads), busy) }
+        tool(mut v, s, "menu", "web.menu", "menu", .Bar(.Wake))
+    }
+}
+
+/// A page's wish, which does not keep one from reading it.
+fn strip(mut v: ui.View<Msg>, s: State, q: Question) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.row("strip", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, look.accent, 0.16)), pad: ui.Insets.xy(14.0, 7.0) }), h: .Fixed { pt: STRIP }, gap: 8.0, align: .Center }) { mut v =>
+        kit.icon(mut v, "icon", match q.kind { "camera" | "both" => "video", "microphone" => "mic", "screen" => "desktop", "place" => "globe", _ => "info" }, 18.0, t.text)
+        v.text_box("text", s.ctx.tr.f("web.wants_${q.kind}", [("site", left(host_of(q.text))), ("other", left(q.more))]), .Fill, .Fixed { pt: 18.0 }, v.style(plain(t.text)))
+        v.describe_live_polite()
+        kit.button(mut v, "no", s.t("web.deny"), .{ kind: .Secondary }, look, .Answer("no"))
+        kit.button(mut v, "yes", s.t("web.allow"), .{ kind: .Secondary }, look, .Answer("yes"))
+    }
+}
+
+fn finder(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.row("finder", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(8.0, 6.0) }), h: .Fixed { pt: STRIP }, gap: 4.0, align: .Center }) { mut v =>
+        kit.input(mut v, "what", s.t("edit.find_what"), s.find, look, { move x => Msg.FindText(x) })
+        v.on_key(.Enter, ui.Mods {}, .FindStep(true))
+        v.on_key(.Enter, ui.Mods { shift: true }, .FindStep(false))
+        let sum = if s.find == "" || s.found < 0 { "" } else if s.found == 0 { s.t("documents.not_found") } else { s.ctx.tr.f("web.found", [("n", s.ctx.tr.number(s.found.to_u64()))]) }
+        v.text_box("sum", sum, .Fixed { pt: 130.0 }, .Fixed { pt: 18.0 }, v.style(middle(t.muted, 13.0)))
+        v.describe_live_polite()
+        tool(mut v, s, "previous", "edit.previous", "up", .FindStep(false))
+        tool(mut v, s, "next", "edit.next", "down", .FindStep(true))
+        tool(mut v, s, "close", "common.close", "close", .Escape)
+    }
+}
+
+fn stage(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let (w, h) = (s.w, s.stage().1)
+    let x = s.tab()
+    if s.broken != "" { trouble(mut v, s, h, "warning", s.t("web.no_engine"), s.broken, [], .None); return }
+    match x.place {
+        .Start => { start(mut v, s, h); return }
+        .History | .Marks => { list(mut v, s, h, x.place == .Marks); return }
+        .Loads => { loads(mut v, s, h); return }
+        .Page => {}
+    }
+    match x.wrong {
+        "failed" => { let more: Vec<(str, str, Msg)> = [("again", s.t("web.again"), .Reload(false))]; if x.at.starts_with("https://") { more.push(("plain", s.t("web.plain"), .Plain)) }; trouble(mut v, s, h, "offline", s.ctx.tr.f("web.not_reached", [("site", left(host_of(x.at)))]), x.why, more, .None); return }
+        "cert" => { trouble(mut v, s, h, "shield", s.ctx.tr.f("web.bad_cert", [("site", left(host_of(x.at)))]), "${s.t(match x.why { "name" => "web.cert_name", "old" => "web.cert_old", "early" => "web.cert_early", "revoked" => "web.cert_revoked", "unknown" => "web.cert_unknown", _ => "web.cert_other" })} ${s.t("web.cert_what")}", if x.back { [("away", s.t("web.back"), .Back)] } else { [("away", s.t("web.close_tab"), .ShutNow)] }, .Some((s.t("web.trust"), Msg.Trust))); return }
+        "gone" => { trouble(mut v, s, h, "warning", s.t("web.crashed"), if x.why == "memory" { s.t("web.crashed_memory") } else { "" }, [("again", s.t("web.again"), .Reload(false))], .None); return }
+        _ => {}
+    }
+    let ground = v.style(ui.Style { bg: .Some(if s.seen { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { t.bg }), clip_children: true, direction: .LeftToRight })
+    v.stack("stage", ui.Box { style: ground, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if s.seen && !s.pic.is_none() { v.image("page", ui.Size { w: s.frame.w.to_f32() / s.dense, h: s.frame.h.to_f32() / s.dense }, s.pic); v.decorative() }
+    }
+    let (cx, cy, cw, ch) = s.caret
+    v.edit_surface(s.ctx.tr.f("web.page", [("name", own(title_of(s, x)))]), x.text, 0, 0, ui.Rect.new(cx, cy, std.num.max<f32>(cw, 1.0), std.num.max<f32>(ch, 12.0)))
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key).with(.KeyUp).with(.Text).with(.Composing).with(.Focus).with(.Blur)) { move e =>
+        match e.kind {
+            .Down { button, clicks } => .Send(.Page(.Down { x: e.x, y: e.y, button, clicks, mods: e.mods }))
+            .Move => .Send(.Page(.Move { x: e.x, y: e.y, mods: e.mods }))
+            .Up { button } => .Send(.Page(.Up { x: e.x, y: e.y, button, mods: e.mods }))
+            .Cancel => .Send(.Page(.Up { x: e.x, y: e.y, button: .Left, mods: e.mods }))
+            .Wheel { dx, dy, precise } => .Send(.Page(.Wheel { x: e.x, y: e.y, dx, dy, precise, mods: e.mods }))
+            .Key { key, .. } => if yours(key, e.mods) || (key is .Escape && (s.finding || s.full || s.typing || s.menu is .Some(_))) { .Pass } else { .Send(.Page(.Key { key, up: false, mods: e.mods })) }
+            .KeyUp { key } => if yours(key, e.mods) { .Pass } else { .Send(.Page(.Key { key, up: true, mods: e.mods })) }
+            .Text { text } => .Send(.Page(.Text(text)))
+            .Composing { text, caret } => .Send(.Page(.Composing { text, caret }))
+            .Focus => .Send(.Page(.Focus(true)))
+            .Blur => .Send(.Page(.Focus(false)))
+            _ => .Pass
+        }
+    }
+}
+
+/// Why there is no page, and what can be done.
+fn trouble(mut v: ui.View<Msg>, s: State, h: f32, icon: str, head: str, more: str, move does: Vec<(str, str, Msg)>, move risky: Option<(str, Msg)>) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let wide = std.num.min<f32>(s.w - 32.0, 560.0)
+    let pad = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets { left: (s.w - wide) * 0.5, right: (s.w - wide) * 0.5, top: std.num.max<f32>(h * 0.5 - 150.0, 16.0), bottom: 0.0 } })
+    v.col("stage", ui.Box { style: pad, h: .Fixed { pt: h }, gap: 14.0 }) { mut v =>
+        kit.icon(mut v, "icon", icon, 48.0, if icon == "offline" { t.muted } else { look.danger() })
+        v.text("head", head, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) }))
+        v.describe_heading()
+        v.describe_live_polite()
+        if more != "" { v.text("more", more, v.style(plain(t.muted, 14.0))) }
+        v.row("does", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            let first = true
+            while does.len() > 0 { let (key, label, msg) = does.remove(0) catch { _ => break }; kit.button(mut v, key, label, .{ kind: if first { .Primary } else { .Secondary } }, look, move msg); first = false }
+            if risky is .Some((label, msg)) { kit.button(mut v, "risk", label, .{ kind: .Danger }, look, msg) }
+        }
+    }
+}
+
+fn head(mut v: ui.View<Msg>, s: State, key: str, text: str) {
+    v.text(key, text, v.style(ui.Style { color: .Some(s.ctx.look.colors().text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }))
+    v.describe_heading()
+}
+
+/// Bookmarks, pages that are opened often, and what there is in the local network.
+fn start(mut v: ui.View<Msg>, s: State, h: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let wide = std.num.min<f32>(s.w - 40.0, 860.0)
+    let many = std.num.max<u64>((wide / 210.0).to_u64(), 1)
+    let side = (s.w - wide) * 0.5
+    v.scroll("stage", ui.Box { style: v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets { left: side, right: side, top: 36.0, bottom: 24.0 } }), h: .Fixed { pt: h }, gap: 12.0 }) { mut v =>
+        v.text("title", s.t(if s.private { "web.private" } else { "web.title" }), v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD) }))
+        v.describe_heading()
+        if s.private { v.text("about", s.t("web.private_what"), v.style(plain(t.muted, 14.0))) }
+        let marks: Vec<Mark> = []
+        for m in s.store.marks { if marks.len() < many * 3 { marks.push(Mark { uri: m.uri.clone(), title: m.title.clone() }) } }
+        let often: Vec<Mark> = []
+        for k in s.store.often(many * 2) { often.push(Mark { uri: s.store.visits[k].uri.clone(), title: s.store.visits[k].title.clone() }) }
+        if marks.len() == 0 && often.len() == 0 && !s.private { v.text("about", s.t("web.start_what"), v.style(plain(t.muted, 14.0))) }
+        if marks.len() > 0 { head(mut v, s, "marks", s.t("web.bookmarks")); tiles(mut v, s, "mark", marks, wide, many) }
+        if often.len() > 0 { head(mut v, s, "often", s.t("web.often")); tiles(mut v, s, "seen", often, wide, many) }
+        let near: Vec<Mark> = []
+        for n in s.near.list { if near.len() < 24 { let port = if n.port == 80 || n.port == 443 { "" } else { ":${n.port}" }; near.push(Mark { uri: "${if n.kind == "_https._tcp" { "https" } else { "http" }}://${n.at(false)}$port${near_path(n.fact("path"))}", title: n.name.clone() }) } }
+        if near.len() > 0 { head(mut v, s, "near", s.t("web.near")); tiles(mut v, s, "box", near, wide, many) }
+    }
+}
+
+/// The page that a device names. It comes from the network and may be anything.
+fn near_path(t: str) -> str { if !t.starts_with("/") || t.starts_with("//") || t.len() > 200 { return "/" }; for b in std.bytes.of_str(t) { if b <= 32 || b >= 127 || b == 92 { return "/" } }; t.clone() }
+
+fn tiles(mut v: ui.View<Msg>, s: State, key: str, all: [Mark], wide: f32, many: u64) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let each = (wide - (many - 1).to_f32() * 10.0) / many.to_f32()
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.05)
+    for r in 0..(all.len() + many - 1) / many {
+        v.row("$key$r", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+            for i in r * many..std.num.min<u64>((r + 1) * many, all.len()) {
+                let m = all[i]
+                v.stack_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: 58.0 } }) { mut v =>
+                    v.button_box("go", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ground), hover_bg: .Some(ui.Color.over_srgb(ground, t.text, 0.07)), radius: 10.0 }), .Open(m.uri.clone()))
+                    v.describe_label(m.title)
+                    v.col("over", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0) }), h: .Fill, gap: 2.0 }) { mut v =>
+                        v.decorative()
+                        v.text_box("name", own(if m.title == "" { short(m.uri) } else { m.title.clone() }), .Fill, .Fixed { pt: 19.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }))
+                        v.text_box("host", left(host_of(m.uri)), .Fill, .Fixed { pt: 16.0 }, v.style(plain(t.muted, 12.0)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn row_uri(s: State, marks: bool, i: u64) -> str { let k = s.list[i]; if marks { s.store.marks[k].uri.clone() } else { s.store.visits[k].uri.clone() } }
+fn row_name(s: State, marks: bool, i: u64) -> str { let k = s.list[i]; let t = if marks { s.store.marks[k].title.clone() } else { s.store.visits[k].title.clone() }; if t == "" { short(row_uri(s, marks, i)) } else { t } }
+
+/// History or bookmarks.
+fn list(mut v: ui.View<Msg>, s: State, h: f32, marks: bool) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.col("stage", ui.Box { style: v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 0.0 } }), h: .Fixed { pt: h }, gap: 8.0 }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center }) { mut v =>
+            kit.input(mut v, "filter", s.t(if marks { "web.find_bookmark" } else { "web.find_history" }), s.filter, look, { move x => Msg.Filter(x) })
+            kit.button(mut v, "remove", s.t(if s.removing { "web.removed" } else { "web.remove" }), .{ kind: if s.removing { .Primary } else { .Secondary } }, look, .Removing)
+            if !marks { kit.button(mut v, "forget", s.t("web.forget"), .{ kind: .Secondary }, look, .Forget) }
+        }
+        if s.list.len() == 0 { v.text_box("none", s.t(if s.filter != "" { "documents.not_found" } else if marks { "web.no_bookmarks" } else { "web.no_history" }), .Fill, .Hug, v.style(middle(t.muted))); return }
+        s.rows.draw(mut v, "list", s.t(if marks { "web.bookmarks" } else { "web.history" }), look
+            { i => if s.removing { s.ctx.tr.f("web.remove_named", [("name", row_name(s, marks, i))]) } else { row_name(s, marks, i) } }
+            { mut v, i =>
+                if s.removing { kit.icon(mut v, "bin", "trash", 16.0, look.danger()) }
+                v.col("what", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text_box("name", own(row_name(s, marks, i)), .Fill, .Fixed { pt: 19.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+                    v.text_box("uri", left(short(row_uri(s, marks, i))), .Fill, .Fixed { pt: 16.0 }, v.style(plain(t.muted, 12.0)))
+                }
+            }
+            { move a => Msg.Rows(move a) })
+    }
+}
+
+fn loads(mut v: ui.View<Msg>, s: State, h: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.scroll("stage", ui.Box { style: v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0) }), h: .Fixed { pt: h }, gap: 8.0 }) { mut v =>
+        if s.loads.len() == 0 { v.text_box("none", s.t("web.no_downloads"), .Fill, .Hug, v.style(middle(t.muted))); return }
+        for i in 0..s.loads.len() {
+            let l = s.loads[i]
+            let what = match l.stage {
+                .Running => if l.all > 0 { s.ctx.tr.f("web.got", [("got", s.ctx.tr.size(l.got)), ("all", s.ctx.tr.size(l.all))]) } else { s.ctx.tr.size(l.got) }
+                .Done => s.ctx.tr.size(l.got), .Failed => "${s.t("web.load_failed")} ${own(l.why)}", .Stopped => s.t("web.load_stopped")
+            }
+            v.row("load${l.n}", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.04)), radius: 10.0, pad: ui.Insets.xy(14.0, 10.0) }), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.col("what", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text_box("name", own(xdg.base(l.path)), .Fill, .Fixed { pt: 19.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }))
+                    v.text_box("how", "$what · ${left(host_of(l.uri))}", .Fill, .Fixed { pt: 16.0 }, v.style(plain(if l.stage == .Failed { look.danger() } else { t.muted }, 12.0)))
+                    if l.stage == .Running && l.all > 0 { kit.progress_bar(mut v, "bar", l.got.to_f32() / l.all.to_f32(), std.num.max<f32>(s.w - 260.0, 60.0), look) }
+                }
+                match l.stage {
+                    .Running => kit.button(mut v, "stop", s.t("common.cancel"), .{ kind: .Secondary }, look, .LoadStop(i))
+                    .Done => { kit.button(mut v, "open", s.t("documents.open_it"), .{ kind: .Secondary }, look, .LoadOpen(i)); kit.button(mut v, "show", s.t("web.show_in_folder"), .{ kind: .Secondary }, look, .LoadShow(i)) }
+                    _ => {}
+                }
+            }
+        }
+        v.row("end", ui.Box { h: .Hug }) { mut v => kit.button(mut v, "clear", s.t("web.clear_list"), .{ kind: .Secondary }, look, .LoadClear) }
+    }
+}
+
+fn hints(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let wide = std.num.max<f32>(s.w - 220.0, 300.0)
+    v.col("hints", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: std.num.min<f32>(84.0, (s.w - wide) * 0.5), right: 0.0, top: TABS + TOOLS - 4.0, bottom: 0.0 } }), w: .Hug, h: .Hug }) { mut v =>
+        let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface), color: .Some(t.text), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(6.0) })
+        v.col("card", ui.Box { style: card, w: .Fixed { pt: wide }, h: .Hug, gap: 2.0 }) { mut v =>
+            for i in 0..s.hints.len() {
+                let m = s.hints[i]
+                let on = s.hint == i.to_i64()
+                let back = if on { ui.Color.over_srgb(t.surface, look.accent, 0.22) } else { t.surface }
+                v.stack_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+                    v.button_box("go", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(back), hover_bg: .Some(ui.Color.over_srgb(back, t.text, 0.07)), radius: 7.0 }), .Choose(i))
+                    v.describe_label("${m.title}, ${short(m.uri)}")
+                    v.describe(if on { ui.SELECTED } else { 0u8 }, "")
+                    v.row("over", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) }), h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                        v.decorative()
+                        v.text_box("name", own(m.title), .Fill, .Fixed { pt: 18.0 }, v.style(plain(t.text)))
+                        v.text_box("uri", left(short(m.uri)), .Fixed { pt: wide * 0.42 }, .Fixed { pt: 16.0 }, v.style(plain(t.muted, 12.0)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A small window at a place, which closes when one clicks beside it.
+fn floating(mut v: ui.View<Msg>, s: State, key: str, x: f32, y: f32, mw: f32, mh: f32, move shut: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.ctx.look.colors()
+    let at = std.num.clamp<f32>(if v.rtl() && key == "menu" { x - mw } else { x }, 4.0, std.num.max<f32>(s.w - mw - 4.0, 4.0))
+    let place = v.style(ui.Style { pad: ui.Insets { left: if v.rtl() { s.w - at - mw } else { at }, right: 0.0, top: std.num.clamp<f32>(y, 4.0, std.num.max<f32>(s.h - mh - 4.0, 4.0)), bottom: 0.0 } })
+    v.col(key, ui.Box { style: place, h: .Fill, w: .Fill }) { mut v =>
+        let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface), color: .Some(t.text), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(6.0) })
+        v.col("menu", ui.Box { style: card, w: .Fixed { pt: mw }, h: .Hug, gap: 2.0 }) { mut v => body(mut v) }
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Send(move shut), _ => .Pass } }
+}
+
+/// What can be done with what is under the pointer.
+fn choices(s: State, m: Hit) -> Vec<(str, str, Msg)> {
+    let items: Vec<(str, str, Msg)> = []
+    let x = s.tab()
+    if m.link != "" {
+        items.push(("web.open_behind", "plus", .Tab { uri: m.link.clone(), front: false }))
+        items.push(("web.copy_link", "copy", .Copy(m.link.clone())))
+        items.push(("web.save_link", "download", .Fetch(m.link.clone())))
+    }
+    let thing = if m.image != "" { m.image.clone() } else { m.media.clone() }
+    if thing != "" && !thing.starts_with("data:") {
+        items.push(("web.open_image", "picture", .Tab { uri: thing.clone(), front: true }))
+        items.push(("web.save_image", "save", .Fetch(thing.clone())))
+        items.push(("web.copy_image_address", "copy", .Copy(thing.clone())))
+    }
+    if m.edit { items.push(("files.cut", "cut", .Edit("Cut"))) }
+    if m.some || m.edit { items.push(("files.copy", "copy", .Edit("Copy"))) }
+    if m.edit { items.push(("files.paste", "paste", .Edit("Paste"))); items.push(("web.select_all", "check", .Edit("SelectAll"))) }
+    if items.len() == 0 {
+        if x.back { items.push(("web.back", "back", .Back)) }
+        if x.forward { items.push(("web.forward", "forward", .Forward)) }
+        items.push(("web.reload", "refresh", .Reload(false)))
+        items.push(("web.bookmark", "star", .Star))
+        items.push(("web.select_all", "check", .Edit("SelectAll")))
+    }
+    items
+}
+
+fn menu(mut v: ui.View<Msg>, s: State, m: Hit) {
+    let items = choices(s, m)
+    let look = s.ctx.look
+    let tall = items.len().to_f32() * 36.0 + 14.0
+    floating(mut v, s, "menu", m.x, m.y, 270.0, tall, .Escape, { mut v =>
+        while items.len() > 0 { let (key, icon, msg) = items.remove(0) catch { _ => break }; kit.labelled_icon_button(mut v, key, icon, s.t(key), kit.ButtonStyle { kind: .Ghost, fill: true }, look, move msg) }
+    })
+}
+
+/// The list of a choice on the page.
+fn options(mut v: ui.View<Msg>, s: State, q: Question) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let all = q.text.split("\n")
+    let at: Vec<f32> = []
+    for n in q.more.split(" ") { at.push((std.num.parse_f64(n) catch { _ => 0.0 }).to_f32()) }
+    if at.len() < 4 { return }
+    let tall = std.num.min<f32>(all.len().to_f32() * 32.0 + 14.0, std.num.max<f32>(s.h * 0.6, 120.0))
+    let top = s.stage().0 + at[1] + at[3] + 2.0
+    floating(mut v, s, "options", at[0], if top + tall > s.h { std.num.max<f32>(s.stage().0 + at[1] - tall - 2.0, 4.0) } else { top }, std.num.clamp<f32>(at[2], 160.0, 480.0), tall, .Escape, { mut v =>
+        v.scroll("list", ui.Box { h: .Fixed { pt: tall - 14.0 }, gap: 0.0 }) { mut v =>
+            for i in 0..all.len() {
+                let o = all[i]
+                if o == "" { continue }
+                let (kind, label) = (o[0..1].clone(), o[1..o.len()].clone())
+                v.stack_ix(i, ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+                    if kind == "-" || kind == "*" {
+                        v.button_box("go", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(if kind == "*" { ui.Color.over_srgb(t.surface, look.accent, 0.22) } else { t.surface }), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.1)), radius: 6.0 }), .Option(i))
+                        v.describe_label(label)
+                        v.describe(if kind == "*" { ui.SELECTED } else { 0u8 }, "")
+                        for (k, by) in [(ui.KeyIn.Down, 1i64), (ui.KeyIn.Up, -1i64)] {
+                            let n = i.to_i64() + by
+                            while n >= 0 && n < all.len().to_i64() && !(all[n.to_u64()].starts_with("-") || all[n.to_u64()].starts_with("*")) { n += by }
+                            if n >= 0 && n < all.len().to_i64() { v.on_key(k, ui.Mods {}, .Reach(n.to_u64())) }
+                        }
+                    }
+                    v.row("over", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(if kind == "h" { 6.0 } else { 12.0 }, 0.0) }), h: .Fill, align: .Center }) { mut v =>
+                        if kind == "-" || kind == "*" { v.decorative() }
+                        v.text_box("name", own(label), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if kind == "-" || kind == "*" { t.text } else { t.muted }), font: ui.Font.sized(13.0, if kind == "h" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn note(mut v: ui.View<Msg>, s: State, text: str, low: bool) {
+    let t = s.ctx.look.colors()
+    let font = ui.Font.aligned(if low { 12.0 } else { 13.0 }, ui.FACE_REGULAR, .Center)
+    let tw = std.num.min<f32>(v.measure_text(text, font) + 28.0, s.w - 24.0)
+    let tall: f32 = if low { 26.0 } else { 34.0 }
+    let pad = v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets { left: if low { 0.0 } else { (s.w - tw) * 0.5 }, top: s.h - (if low { tall } else { 52.0 }), right: 0.0, bottom: 0.0 } })
+    v.col("note", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(if low { t.surface } else { t.text }), radius: if low { 0.0 } else { 10.0 }, pad: ui.Insets.xy(14.0, (tall - 18.0) * 0.5) })
+        v.col("card", ui.Box { style: card, w: .Fixed { pt: tw }, h: .Fixed { pt: tall } }) { mut v => v.text_box("text", text, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if low { t.text } else { t.bg }), font })); if !low { v.describe_live_polite() } }
+    }
+}
+
+// ---- Dialogs
+
+fn ends(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v => v.spacer("lead", .Fill, .Fixed { pt: 1.0 }); body(mut v) } }
+
+/// What the page says or wants to know. The title names the page, so that it cannot pass for the desktop.
+fn ask(mut v: ui.View<Msg>, s: State, q: Question) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let site = left(host_of(s.tabs[s.now].uri))
+    let sign = q.kind == "name" || q.kind == "again"
+    let title = if sign { s.ctx.tr.f("web.sign_in", [("site", left(q.text))]) } else if q.kind == "leave" { s.t("web.leave") } else { s.ctx.tr.f("web.says", [("site", site)]) }
+    let cut = if q.text.len() > 1500 { "${q.text[0..q.text.floor_char_boundary(1500)]}…" } else { q.text.clone() }
+    kit.dialog(mut v, "ask", true, title, look, Msg.No, { mut v =>
+        if sign {
+            if q.more != "" { v.text("what", s.ctx.tr.f("web.realm", [("name", own(q.more))]), v.style(plain(t.muted))) }
+            kit.input(mut v, "word", s.t("web.user"), s.word, look, { move x => Msg.Word(x) })
+            kit.secret_input(mut v, "secret", s.t("archive.password"), s.secret, look, { move c => Msg.Secret(move c) })
+            v.on_key(.Enter, ui.Mods {}, .Yes)
+            if q.kind == "again" { v.text("wrong", s.t("web.sign_in_wrong"), v.style(plain(look.danger()))); v.describe_live_polite() }
+        } else {
+            v.text("what", if q.kind == "leave" { s.t("web.leave_what") } else { own(cut) }, v.style(plain(t.text, 14.0)))
+            if q.kind == "prompt" { kit.input(mut v, "word", s.t("web.answer"), s.word, look, { move x => Msg.Word(x) }); v.on_key(.Enter, ui.Mods {}, .Yes) }
+        }
+        ends(mut v) { mut v =>
+            if q.kind != "alert" { kit.button(mut v, "no", s.t(if q.kind == "leave" { "web.stay" } else { "common.cancel" }), .{ kind: .Secondary }, look, .No) }
+            kit.button(mut v, "yes", s.t(if q.kind == "leave" { "web.leave_yes" } else if sign { "web.sign_in_do" } else { "web.ok" }), .{ kind: .Primary }, look, .Yes)
+        }
+    })
+}
+
+fn prefs(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.t("web.preferences"), look, Msg.Escape, { mut v =>
+        head(mut v, s, "search", s.t("web.search_with"))
+        let names: Vec<str> = []
+        for (n, _) in ENGINES { names.push(n.clone()) }
+        kit.radio_group(mut v, "engines", names, s.ctx.settings.web_search, look, { i => Msg.Engines(i) })
+        if !s.private {
+            kit.switch(mut v, "restore", s.t("web.restore"), s.ctx.settings.web_restore, .Restore, look)
+            v.row("data", ui.Box { h: .Hug }) { mut v => kit.button(mut v, "forget", s.t("web.forget"), .{ kind: .Secondary }, look, .Forget) }
+        }
+        ends(mut v) { mut v => kit.button(mut v, "yes", s.t("common.close"), .{ kind: .Primary }, look, .Escape) }
+    })
+}
+
+fn forget(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.t("web.forget_title"), look, Msg.Escape, { mut v =>
+        v.text("what", s.t("web.forget_what"), v.style(plain(look.colors().text, 14.0)))
+        ends(mut v) { mut v =>
+            kit.button(mut v, "no", s.t("common.cancel"), .{ kind: .Secondary }, look, .Escape)
+            kit.button(mut v, "yes", s.t("web.forget_yes"), .{ kind: .Danger }, look, .Forget)
+        }
+    })
+}
+
+fn outside(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.t("web.outside"), look, Msg.Escape, { mut v =>
+        v.text("what", s.ctx.tr.f("web.outside_what", [("site", left(host_of(s.tabs[s.now].uri)))]), v.style(plain(look.colors().text, 14.0)))
+        v.text("uri", left(if s.outside.len() > 300 { "${s.outside[0..s.outside.floor_char_boundary(300)]}…" } else { s.outside.clone() }), v.style(plain(look.colors().muted)))
+        ends(mut v) { mut v =>
+            kit.button(mut v, "no", s.t("common.cancel"), .{ kind: .Secondary }, look, .Escape)
+            kit.button(mut v, "yes", s.t("documents.open_it"), .{ kind: .Primary }, look, .Shutter)
+        }
+    })
+}

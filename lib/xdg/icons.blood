@@ -60,3 +60,30 @@ pub fn IconThemes.find(t: IconThemes, name: str, size: u64) -> Option<str> needs
     }
     .None
 }
+
+/// The installed themes as folder name and shown name: those with icons, or those with mouse pointers.
+pub fn list_themes(pointers: bool) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for r in data_dirs() {
+        for d in std.sys.Fs.list("$r/icons") catch { _ => [] } {
+            if d.name.starts_with(".") || d.name == "hicolor" || d.name == "default" { continue }
+            let index = std.sys.Fs.read_text("$r/icons/${d.name}/index.theme") catch { _ => "" }
+            let name = d.name.clone()
+            let icons = false
+            let hidden = false
+            for line in index.lines() {
+                if line.starts_with("Name=") { name = line[5..line.len()].trim() }
+                if line.starts_with("Directories=") && line.len() > 12 { icons = true }
+                if line.trim() == "Hidden=true" { hidden = true }
+            }
+            let fits = if pointers { exists("$r/icons/${d.name}/cursors") } else { icons }
+            // Adwaita calls itself hidden, but it is the other theme that most computers have.
+            if !fits || (hidden && d.name != "Adwaita") { continue }
+            let known = false
+            for (id, _) in out { if id == d.name { known = true } }
+            if !known { out.push((d.name.clone(), name)) }
+        }
+    }
+    out.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering { a.1.lower().cmp(b.1.lower()) })
+    out
+}

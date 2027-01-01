@@ -28,6 +28,8 @@ jobs:
       - uses: ./.github/actions/builder
         with:
           distro: ${{ matrix.distro }}
+      # Ubuntu lets only programs it knows make user namespaces. The browser's sandbox in the test needs one.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: tests/run.sh ${{ matrix.distro }}
       - name: Unit tests
         if: matrix.distro == 'debian'

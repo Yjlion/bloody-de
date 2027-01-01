@@ -1,0 +1,121 @@
+/// How busy the computer is: the last minute, one look each second.
+namespace hardware
+
+const KEPT: u64 = 60
+
+/// Two numbers that grow, or how fast they grew.
+@derive(Copy, Eq)
+struct Pair { a: u64 = 0, b: u64 = 0 }
+
+@derive(Copy)
+struct Memory { total: u64 = 0, free: u64 = 0, cached: u64 = 0, swap: u64 = 0, swap_free: u64 = 0 }
+
+struct Live {
+    at_ns: i64 = 0
+    /// Busy and all time of the whole processor and then of each thread.
+    ticks: Vec<Pair> = []
+    /// Shares from 0 to 1, in the same order.
+    loads: Vec<f32> = []
+    memory: Memory = Memory {}
+    net_sums: Map<str, Pair> = Map.new()
+    disk_sums: Map<str, Pair> = Map.new()
+    /// Bytes in each second: received and sent, read and written.
+    nets: Map<str, Pair> = Map.new()
+    disks: Map<str, Pair> = Map.new()
+    load_line: Vec<f32> = []
+    memory_line: Vec<f32> = []
+    net_lines: (Vec<f32>, Vec<f32>)
+    disk_lines: (Vec<f32>, Vec<f32>)
+}
+
+fn keep(mut line: Vec<f32>, x: f32) { line.push(x); while line.len() > KEPT { let _ = line.remove(0) catch { _ => return } } }
+
+fn words(line: str) -> Vec<str> { let out: Vec<str> = []; for w in line.split(" ") { if w != "" { out.push(w.clone()) } }; out }
+
+fn nth(w: [str], i: u64) -> u64 { if i < w.len() { number(w[i]) ?? 0 } else { 0 } }
+
+fn read_ticks(stat: str) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for line in stat.split("\n") {
+        if !line.starts_with("cpu") { break }
+        let w = words(line)
+        let all: u64 = 0
+        // The time of guests is in that of the users already.
+        for i in 1..9 { all += nth(w, i) }
+        let idle = nth(w, 4) + nth(w, 5)
+        out.push(Pair { a: all - std.num.min<u64>(idle, all), b: all })
+    }
+    out
+}
+
+fn amount(text: str, k: str) -> u64 { (number(value_of(text, k, ":").replace(" kB", "")) ?? 0) * 1024 }
+
+fn read_memory(text: str) -> Memory {
+    Memory { total: amount(text, "MemTotal"), free: amount(text, "MemAvailable"), cached: amount(text, "Cached") + amount(text, "Buffers"), swap: amount(text, "SwapTotal"), swap_free: amount(text, "SwapFree") }
+}
+
+/// How fast both numbers grew over `ms`. A number that went back counts from zero.
+fn speed(before: Option<Pair>, now: Pair, ms: u64) -> Pair {
+    let Some(p) = before else { return Pair {} }
+    if ms == 0 { return Pair {} }
+    Pair { a: (now.a - std.num.min<u64>(p.a, now.a)) * 1000 / ms, b: (now.b - std.num.min<u64>(p.b, now.b)) * 1000 / ms }
+}
+
+fn Live.look(mut l: Live, root: str) needs { std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.wall().ns
+    let ms = if l.at_ns == 0 || now <= l.at_ns { 0 } else { ((now - l.at_ns) / 1000000).to_u64() }
+    l.at_ns = now
+    let ticks = read_ticks(std.sys.Fs.read_text("$root/proc/stat") catch { _ => "" })
+    let loads: Vec<f32> = []
+    for i in 0..ticks.len() {
+        let before = if i < l.ticks.len() { l.ticks[i] } else { ticks[i] }
+        let (busy, all) = (ticks[i].a - std.num.min<u64>(before.a, ticks[i].a), ticks[i].b - std.num.min<u64>(before.b, ticks[i].b))
+        loads.push(if all > 0 { std.num.min<f32>(busy.to_f32() / all.to_f32(), 1.0) } else { 0.0 })
+    }
+    let first = l.ticks.len() == 0
+    l.ticks = ticks
+    l.loads = loads
+    if !first && l.loads.len() > 0 { let x = l.loads[0]; keep(mut l.load_line, x) }
+    l.memory = read_memory(std.sys.Fs.read_text("$root/proc/meminfo") catch { _ => "" })
+    if l.memory.total > 0 { let x = 1.0 - l.memory.free.to_f32() / l.memory.total.to_f32(); keep(mut l.memory_line, x) }
+
+    let sums: Map<str, Pair> = Map.new()
+    let fast: Map<str, Pair> = Map.new()
+    let (down, up): (f32, f32) = (0.0, 0.0)
+    for line in (std.sys.Fs.read_text("$root/proc/net/dev") catch { _ => "" }).split("\n") {
+        let colon = line.find(":") catch { _ => continue }
+        let name = line[0..colon].trim().clone()
+        let w = words(line[colon + 1..line.len()].clone())
+        if name == "lo" || w.len() < 9 { continue }
+        let sum = Pair { a: nth(w, 0), b: nth(w, 8) }
+        let f = speed(l.net_sums.lookup(name), sum, ms)
+        // What a virtual network moves goes through a real one as well.
+        if xdg.exists("$root/sys/class/net/$name/device") { down += f.a.to_f32(); up += f.b.to_f32() }
+        let _ = sums.put(name.clone(), sum); let _ = fast.put(name, f)
+    }
+    l.net_sums = sums; l.nets = fast
+    if !first { keep(mut l.net_lines.0, down); keep(mut l.net_lines.1, up) }
+
+    let sums: Map<str, Pair> = Map.new()
+    let fast: Map<str, Pair> = Map.new()
+    let (came, went): (f32, f32) = (0.0, 0.0)
+    for line in (std.sys.Fs.read_text("$root/proc/diskstats") catch { _ => "" }).split("\n") {
+        let w = words(line)
+        // Whole drives only: partitions are not in /sys/block. Sectors here are always 512 bytes.
+        if w.len() < 10 || w[2].starts_with("loop") || w[2].starts_with("dm-") || !xdg.exists("$root/sys/block/${w[2]}") { continue }
+        let sum = Pair { a: nth(w, 5) * 512, b: nth(w, 9) * 512 }
+        let f = speed(l.disk_sums.lookup(w[2]), sum, ms)
+        came += f.a.to_f32(); went += f.b.to_f32()
+        let _ = sums.put(w[2].clone(), sum); let _ = fast.put(w[2].clone(), f)
+    }
+    l.disk_sums = sums; l.disks = fast
+    if !first { keep(mut l.disk_lines.0, came); keep(mut l.disk_lines.1, went) }
+}
+
+test "how busy" {
+    let t = read_ticks("cpu  100 0 50 800 50 0 0 0 30 0\ncpu0 50 0 25 400 25 0 0 0 0 0\nintr 1 2\n")
+    assert t.len() == 2 && t[0] == Pair { a: 150, b: 1000 } && t[1] == Pair { a: 75, b: 500 }
+    let m = read_memory("MemTotal:       1000 kB\nMemAvailable:    400 kB\nBuffers: 10 kB\nCached:  90 kB\nSwapCached: 5 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+    assert m.total == 1024000 && m.free == 409600 && m.cached == 102400 && m.swap == 0
+    assert speed(.Some(Pair { a: 1000, b: 50 }), Pair { a: 3000, b: 10 }, 2000) == Pair { a: 1000, b: 0 } && speed(.None, Pair { a: 5, b: 5 }, 1000) == Pair {}
+}

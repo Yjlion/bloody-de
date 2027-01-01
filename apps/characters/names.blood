@@ -1,0 +1,182 @@
+/// The names of characters, read from the table that session/characters.py writes.
+namespace characters
+
+struct Block { from: u32, to: u32, name: str }
+
+/// Where a character's line is in the table.
+@derive(Copy)
+struct Line { code: u32, kind: u8, from: u32, to: u32 }
+
+struct Names {
+    text: str = ""
+    lines: Vec<Line> = []
+    blocks: Vec<Block> = []
+    groups: Vec<(str, Vec<u32>)> = []
+    /// Characters named after their code.
+    spans: Vec<Block> = []
+}
+
+fn hex(t: str) -> Option<u32> {
+    if t == "" || t.len() > 6 { return .None }
+    let n: u32 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i).to_u32()
+        n = n * 16 + (if b >= '0' && b <= '9' { b - '0' } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None })
+    }
+    .Some(n)
+}
+
+/// At least four digits, as people write them.
+fn code_text(c: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    let at: u32 = 24
+    while at > 0 {
+        at -= 4
+        let d = (c >> at & 15).to_u64()
+        if d != 0 || out != "" || at < 16 { out.push(digits[d..d + 1]) }
+    }
+    out
+}
+
+fn text_of(c: u32) -> str { let out = ""; std.text.push_scalar(mut out, c); out }
+
+fn read_names(move text: str) -> Names {
+    let n = Names { lines: Vec.with_capacity(41000) }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_from("\n", at) catch { _ => text.len() }
+        let first = text.byte(at)
+        let gap = text.find_from(" ", at) catch { _ => break }
+        // A letter and a space begin the lines that are not about one character. `B` is a code too, but no character here.
+        if gap == at + 1 && first >= 'B' && first <= 'R' {
+            let words = text[gap + 1..end].clone().split(" ")
+            if first == 'G' {
+                let codes: Vec<u32> = []
+                for i in 1..words.len() {
+                    let ends = words[i].split("-")
+                    if hex(ends[0]) is .Some(a) && hex(ends[ends.len() - 1]) is .Some(b) { for c in a..=b { codes.push(c) } }
+                }
+                n.groups.push((words[0].clone(), codes))
+            } else if words.len() >= 2 && hex(words[0]) is .Some(a) && hex(words[1]) is .Some(b) {
+                let skip = gap + 1 + words[0].len() + 1 + words[1].len()
+                let name = if skip + 1 <= end { text[skip + 1..end].clone() } else { "" }
+                if first == 'B' { n.blocks.push(Block { from: a, to: b, name }) } else { n.spans.push(Block { from: a, to: b, name }) }
+            }
+        } else if gap + 3 < end && hex(text[at..gap]) is .Some(code) {
+            n.lines.push(Line { code, kind: text.byte(gap + 1), from: (gap + 3).to_u32(), to: end.to_u32() })
+        }
+        at = end + 1
+    }
+    n.text = text
+    n
+}
+
+/// The first line whose code is not before this one.
+fn Names.seek(n: Names, code: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = n.lines.len()
+    while lo < hi { let mid = (lo + hi) / 2; if n.lines[mid].code < code { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+fn Names.line(n: Names, code: u32) -> Option<Line> { let i = n.seek(code); if i < n.lines.len() && n.lines[i].code == code { .Some(n.lines[i]) } else { .None } }
+
+const LEAD: [str; 19] = ["G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "", "J", "JJ", "C", "K", "T", "P", "H"]
+const VOWEL: [str; 21] = ["A", "AE", "YA", "YAE", "EO", "E", "YEO", "YE", "O", "WA", "WAE", "OE", "YO", "U", "WEO", "WE", "WI", "YU", "EU", "YI", "I"]
+const TAIL: [str; 28] = ["", "G", "GG", "GS", "N", "NJ", "NH", "D", "L", "LG", "LM", "LB", "LS", "LT", "LP", "LH", "M", "B", "BS", "S", "SS", "NG", "J", "C", "K", "T", "P", "H"]
+
+/// The official name, and the other names people know.
+fn Names.all_names(n: Names, code: u32) -> Vec<str> {
+    if n.line(code) is .Some(l) { return n.text[l.from.to_u64()..l.to.to_u64()].clone().split("|") }
+    for s in n.spans {
+        if code < s.from || code > s.to { continue }
+        if s.name != "" { return ["${s.name}${code_text(code)}"] }
+        let i = (code - s.from).to_u64()
+        return ["HANGUL SYLLABLE ${LEAD[i / 588]}${VOWEL[i % 588 / 28]}${TAIL[i % 28]}"]
+    }
+    []
+}
+
+fn Names.exists(n: Names, code: u32) -> bool {
+    if n.line(code) is .Some(_) { return true }
+    for s in n.spans { if code >= s.from && code <= s.to { return true } }
+    false
+}
+
+/// `~` for a mark over another character, `_` for one that shows nothing.
+fn Names.kind(n: Names, code: u32) -> u8 { if n.line(code) is .Some(l) { l.kind } else { '.' } }
+
+fn Names.between(n: Names, from: u32, to: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for s in n.spans { if s.from <= to && s.to >= from { for c in std.num.max<u32>(s.from, from)..=std.num.min<u32>(s.to, to) { out.push(c) } } }
+    let i = n.seek(from)
+    while i < n.lines.len() && n.lines[i].code <= to { out.push(n.lines[i].code); i += 1 }
+    out.sort()
+    out
+}
+
+const MOST: u64 = 3000
+
+fn letter(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+/// Whether `word` stands in `t` by itself.
+fn whole(t: str, word: str) -> bool {
+    let at: u64 = 0
+    loop {
+        let i = t.find_from(word, at) catch { _ => return false }
+        let end = i + word.len()
+        if (i == 0 || !letter(t.byte(i - 1))) && (end == t.len() || !letter(t.byte(end))) { return true }
+        at = i + 1
+    }
+}
+
+/// Characters by name, by code such as `20ac` or `U+20AC`, or those that were typed or pasted.
+fn Names.find(n: Names, what: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let t = what.trim().clone()
+    if t == "" { return out }
+    let add = t.upper()
+    let bare = if add.starts_with("U+") || add.starts_with("0X") { add[2..add.len()].clone() } else { add.clone() }
+    if hex(bare) is .Some(c) && (bare != add || bare.len() >= 4) && n.exists(c) { out.push(c) }
+    // Something that is no name was pasted to find out what it is.
+    let few: u64 = 0
+    let plain = true
+    for c in t.chars() { let u: u32 = c; few += 1; if u > 126 { plain = false } }
+    if !plain || few == 1 { for c in t.chars() { let u: u32 = c; if n.exists(u) && !out.contains(u) { out.push(u) } } }
+    if !plain || few == 1 { return out }
+    let words: Vec<str> = []
+    for w in add.split(" ") { if w != "" { words.push(w.clone()) } }
+    let phrase = std.text.join(words, " ")
+    // First those called just that, then those with the same words in the same order, then with all the words, then with parts.
+    let ranks: [Vec<u32>; 4] = [[], [], [], []]
+    for l in n.lines {
+        let name = n.text[l.from.to_u64()..l.to.to_u64()]
+        let (has, exact) = (true, true)
+        for w in words { if !name.contains(w) { has = false; break }; if exact && !whole(name, w) { exact = false } }
+        if !has || out.contains(l.code) { continue }
+        let rank: u64 = if !exact { 3 } else if !whole(name, phrase) { 2 } else { 1 }
+        if rank == 1 { for x in name.clone().split("|") { if x == phrase { rank = 0 } } }
+        if ranks[rank].len() < MOST { ranks[rank].push(l.code) }
+    }
+    for r in ranks { for c in r { if out.len() < MOST { out.push(c) } } }
+    out
+}
+
+const SAMPLE: str = "B 0 7F Basic Latin\nB 20A0 20CF Currency Symbols\nG currency 24 20AC-20AD\nR 4E00 9FFF CJK UNIFIED IDEOGRAPH-\nH AC00 D7A3\n24 . DOLLAR SIGN|MILREIS\n2F . SOLIDUS|SLASH\nA0 _ NO-BREAK SPACE\n301 ~ COMBINING ACUTE ACCENT\n20AC . EURO SIGN\n20AD . KIP SIGN\n1F600 . GRINNING FACE\n"
+
+test "the table of names" {
+    let n = read_names(SAMPLE.clone())
+    assert n.blocks.len() == 2 && n.blocks[1].name == "Currency Symbols" && n.groups[0].1 == [0x24u32, 0x20AC, 0x20AD].to_vec()
+    assert n.all_names(0x2F) == ["SOLIDUS", "SLASH"].to_vec() && n.all_names(0x4E2D)[0] == "CJK UNIFIED IDEOGRAPH-4E2D" && n.all_names(0xD55C)[0] == "HANGUL SYLLABLE HAN" && n.all_names(0x2FF).len() == 0
+    assert n.kind(0x301) == '~' && n.kind(0xA0) == '_' && n.exists(0x1F600) && !n.exists(1)
+    assert n.between(0x20, 0xFF) == [0x24u32, 0x2F, 0xA0].to_vec() && n.between(0x9FFE, 0xABFF).len() == 2
+    assert code_text(0x24) == "0024" && code_text(0x1F600) == "1F600"
+}
+
+test "finding characters" {
+    let n = read_names(SAMPLE.clone())
+    assert n.find("euro") == [0x20ACu32].to_vec() && n.find("sign euro") == [0x20ACu32].to_vec() && n.find("sign") == [0x24u32, 0x20AC, 0x20AD].to_vec() && n.find("slash") == [0x2Fu32].to_vec() && n.find("sign kip")[0] == 0x20AD
+    assert n.find("U+20ac") == [0x20ACu32].to_vec() && n.find("1f600") == [0x1F600u32].to_vec() && n.find("€") == [0x20ACu32].to_vec() && n.find("/") == [0x2Fu32].to_vec()
+    assert n.find("grin").len() == 1 && n.find("  ").len() == 0 && n.find("中") == [0x4E2Du32].to_vec()
+}

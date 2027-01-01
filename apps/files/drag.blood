@@ -1,0 +1,105 @@
+/// Dragging files: out of this window, and into its folders, its places and the trash.
+namespace files
+
+/// Where dragged files would go.
+struct Drag {
+    fd: i32 = -1
+    now: ui.FileDrag = ui.FileDrag {}
+    /// The files, once the other side has named them.
+    files: Vec<str> = []
+    /// The folder they would go to, or `TRASH`, or nothing.
+    to: str = ""
+    want: ui.FileAction = .Nothing
+    /// The place at the side they are held over.
+    place: str = ""
+    /// Where the listing and the places are in the window.
+    list: Option<ui.Rect> = .None
+    spots: Vec<Option<ui.Rect>> = []
+}
+
+fn State.sidebar(s: State) -> Vec<folder.Place> {
+    let all: Vec<folder.Place> = []
+    for p in s.places { all.push(p.clone()) }
+    all.push(folder.Place { name: s.ctx.t("files.trash"), icon: "trash", path: TRASH })
+    if s.gv.there() && s.near.net.on { all.push(folder.Place { name: s.ctx.t("files.near"), icon: "wired", path: NEAR }) }
+    if s.gv.there() { all.push(folder.Place { name: s.ctx.t("files.connect"), icon: "globe", path: JOIN }) }
+    all
+}
+
+/// Starts dragging what is picked. Ctrl copies and Shift moves, whatever the other side would do.
+fn State.drag_out(mut s: State, mods: ui.Mods) needs { std.sys.Fs, ui.WaylandHost } {
+    if s.in_trash() { return }
+    let paths: Vec<str> = []
+    let kinds: Vec<str> = []
+    for e in s.list.items { if e.picked { paths.push(e.path.clone()); kinds.push(e.kind.clone()) } }
+    let _ = folder.drag_out(s.host, paths, s.kinds, kinds, s.dense, mods)
+}
+
+/// Finds out where the files under the pointer would go.
+fn State.aim(mut s: State) needs { std.sys.Fs } {
+    s.drag.to = ""
+    s.drag.place = ""
+    s.list.aim = .None
+    let (x, y) = (s.drag.now.x, s.drag.now.y)
+    if s.gv.riddle is .Some(_) || s.work.asking is .Some(_) || !(s.dialog is .None) { return }
+    for i in 0..std.num.min<u64>(s.side.len(), s.drag.spots.len()) {
+        if s.drag.spots[i] is .Some(r) && folder.holds(r, x, y) {
+            let path = s.side[i].path.clone()
+            if path == JOIN || path == NEAR || path.starts_with(OPENS) { return }
+            s.drag.to = path.clone()
+            s.drag.place = path
+            return
+        }
+    }
+    let .Some(r) = s.drag.list else { return }
+    if !folder.holds(r, x, y) { return }
+    if s.in_trash() { s.drag.to = TRASH; return }
+    if s.nearby() { return }
+    if s.list.entry_at(if s.ctx.tr.rtl { r.w - (x - r.x) } else { x - r.x }, y - r.y) is .Some(i) && s.list.items[i].dir && !s.drag.files.contains(s.list.items[i].path) {
+        s.drag.to = s.list.items[i].path.clone()
+        s.list.aim = .Some(i)
+        return
+    }
+    // Results of a search come from many folders.
+    if s.find is .None { s.drag.to = s.list.dir.clone() }
+}
+
+fn State.dragged(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WaylandHost } {
+    let was = s.drag.now.over
+    s.drag.now = ui.drag_state(s.host)
+    let now = s.drag.now
+    if !now.over && !now.dropped { s.drag.files.clear(); s.drag.to = ""; s.drag.place = ""; s.list.aim = .None; return }
+    if !was && now.over { s.menu = .None; s.drag.files.clear() }
+    if s.drag.files.len() == 0 && now.ready { s.drag.files = folder.files_in(ui.dragged_files(s.host) ?? "") }
+    if now.over {
+        let before = s.drag.to.clone()
+        s.aim()
+        if s.drag.to != before || !was || now.ready { s.drag.want = folder.wish(s.drag.files, s.drag.to) }
+        if s.drag.want is .Nothing { s.list.aim = .None; s.drag.place = "" }
+        ui.drag_reply(s.host, s.drag.want)
+        return
+    }
+    if !now.ready { return }
+    let files = std.mem.replace(mut s.drag.files, [])
+    let to = s.drag.to.clone()
+    let good = files.len() > 0 && to != "" && !(now.action is .Nothing)
+    ui.drag_end(s.host, good)
+    s.drag.now = ui.FileDrag {}
+    s.drag.to = ""
+    s.drag.place = ""
+    s.list.aim = .None
+    if !good { return }
+    if to == TRASH { s.trash(files, mut cmds) } else { s.start(if now.action is .Move { .Move } else { .Copy }, files, to, mut cmds) }
+}
+
+/// Files held near the top or bottom of the listing scroll it.
+fn State.edge(mut s: State) needs { std.sys.Fs } {
+    let .Some(r) = s.drag.list else { return }
+    let (x, y) = (s.drag.now.x, s.drag.now.y)
+    if !s.drag.now.over || !folder.holds(r, x, y) { return }
+    let by: f32 = if y < r.y + 40.0 { -16.0 } else if y > r.y + r.h - 40.0 { 16.0 } else { return }
+    let _ = s.list.act(.Wheel { dy: by, precise: true }, s.ctx.tr.rtl, 0)
+    s.aim()
+    s.drag.want = folder.wish(s.drag.files, s.drag.to)
+    if s.drag.want is .Nothing { s.list.aim = .None; s.drag.place = "" }
+}

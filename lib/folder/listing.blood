@@ -24,6 +24,17 @@ pub struct Listing {
     pub down: bool = false
     pub hidden: bool = false
     pub grid: bool = false
+    /// How large icons are, in the grid and in rows.
+    pub size: f32 = 96.0
+    pub row_size: f32 = 20.0
+    priv pull: f32 = 0.0
+    /// Where the button went down on an entry, for noticing when it is dragged.
+    priv grip: Option<(f32, f32)> = .None
+    /// A picked entry that was pressed: whether the press picks it alone shows when the button is let go.
+    priv held: Option<(u64, bool)> = .None
+    priv last: Option<(u64, i64)> = .None
+    /// The folder that dragged files would go into.
+    pub aim: Option<u64> = .None
     /// Only folders and files whose name matches one of these, unless empty.
     pub globs: Vec<str> = []
     pub kinds: Vec<str> = []
@@ -130,6 +141,10 @@ pub fn Listing.read(mut l: Listing, dir: str, types: xdg.Types) needs { std.sys.
 /// Shows what is in `dir`; `.None` if it could not be read. What was picked stays picked.
 pub fn Listing.fill(mut l: Listing, dir: str, move found: Option<Vec<Entry>>) {
     let same = dir == l.dir
+    l.aim = .None
+    l.held = .None
+    l.grip = .None
+    l.last = .None
     let held: Vec<str> = []
     let at = ""
     if same {
@@ -155,6 +170,10 @@ pub fn Listing.fill(mut l: Listing, dir: str, move found: Option<Vec<Entry>>) {
 pub fn Listing.show(mut l: Listing, move items: Vec<Entry>) {
     l.items = items
     l.failed = false
+    l.aim = .None
+    l.held = .None
+    l.grip = .None
+    l.last = .None
     l.cursor = 0; l.base = 0; l.scroll = 0.0
     l.arrange()
 }
@@ -219,6 +238,9 @@ pub fn Listing.next_picture(mut l: Listing) -> Option<str> {
     }
     .None
 }
+
+/// Offers every picture again, after they were dropped or when they are needed larger.
+pub fn Listing.forget_pictures(mut l: Listing) { l.tried.clear() }
 
 /// Whether `next_picture` has one to offer.
 pub fn Listing.awaits_pictures(l: Listing) -> bool {

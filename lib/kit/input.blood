@@ -21,6 +21,12 @@ pub fn input_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, s
     v.field(key, label, value, ui.FieldSpec { style, font: .Some(ui.Font.sized(size, ui.FACE_REGULAR)), h: .Fixed { pt: size * 1.4 + 14.0 } }, { move x => send(move x) })
 }
 
+/// An input whose text and selection the program holds, so that it can select the text for the user.
+pub fn edit_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: Palette, send: |move ui.FieldChange| -> Msg) {
+    let style = input_style(mut v, key, theme, f.value == "")
+    v.text_field(key, label, f, ui.FieldSpec { style }, { move c => send(move c) })
+}
+
 const BULLET: str = "•"
 
 /// A password being typed. The toolkit only ever holds bullets, so the text cannot be drawn,
@@ -78,7 +84,7 @@ pub fn Secret.edit(mut s: Secret, move change: ui.FieldChange) {
 
 /// A password input. Feed the changes it sends to `Secret.edit`.
 pub fn secret_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: Secret, theme: Palette, send: |move ui.FieldChange| -> Msg) {
-    let style = input_style(mut v, key, theme)
+    let style = input_style(mut v, key, theme, s.is_empty())
     v.text_field(key, label, s.mask, ui.FieldSpec { style }, { move c => send(move c) })
     v.describe(ui.SECRET, "")
 }

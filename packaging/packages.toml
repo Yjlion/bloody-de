@@ -5,10 +5,10 @@
 [bloody-de]
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
-needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-portal"]
-debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "bloody-de-packages", "bloody-de-flatpak"]
-arch_opt = ["bloody-de-packages: package manager", "bloody-de-flatpak: Flatpak programs", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
-debian_suggest = ["bloody-de-greeter", "bluez"]
+needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-characters", "=bloody-de-hardware", "=bloody-de-archive", "=bloody-de-portal"]
+debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "gnome-keyring", "libpam-gnome-keyring", "bloody-de-passwords", "bloody-de-player", "bloody-de-documents", "bloody-de-web", "bloody-de-packages", "bloody-de-flatpak"]
+arch_opt = ["bloody-de-packages: package manager", "bloody-de-passwords: password viewer", "bloody-de-player: media player", "bloody-de-documents: document viewer", "bloody-de-web: web browser", "gnome-keyring: password store", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
+debian_suggest = ["bloody-de-greeter", "bloody-de-plymouth", "bluez"]
 
 [bloody-de-wgpu]
 about = "GPU library used by the bloody-de programs"
@@ -26,10 +26,19 @@ arch = ["noto-fonts", "xkeyboard-config", "hicolor-icon-theme"]
 debian_opt = ["fonts-noto-cjk", "fonts-noto-color-emoji", "adwaita-icon-theme"]
 arch_opt = ["noto-fonts-cjk: Chinese and Japanese text", "noto-fonts-emoji: emoji", "adwaita-icon-theme: icons"]
 
+[bloody-de-theme]
+about = "Icons and mouse pointers of the bloody-de desktop"
+any = true
+files = ["usr/share/icons/Bloody", "usr/share/bloody-de/cursors"]
+debian = ["hicolor-icon-theme"]
+arch = ["hicolor-icon-theme"]
+debian_opt = ["adwaita-icon-theme", "librsvg2-common"]
+arch_opt = ["adwaita-icon-theme: icons that ours do not have", "librsvg: these icons in GTK programs"]
+
 [bloody-de-session]
 about = "Session manager of the bloody-de desktop"
-files = ["usr/bin/bloody-session", "usr/share/wayland-sessions/bloody.desktop", "usr/lib/systemd/user/bloody-session.target"]
-needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+files = ["usr/bin/bloody-session", "usr/share/wayland-sessions/bloody.desktop", "usr/lib/systemd/user/bloody-session.target", "usr/lib/systemd/user/bloody-keyring.service", "usr/lib/systemd/user/bloody-session.target.wants/bloody-keyring.service"]
+needs = ["=bloody-de-data", "=bloody-de-theme", "=bloody-de-wgpu"]
 debian = ["labwc", "xdg-user-dirs", "dbus-user-session", "libpam-systemd", "libglib2.0-bin", "gsettings-desktop-schemas", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "grim", "wlr-randr"]
 arch = ["labwc", "xorg-xwayland", "xdg-user-dirs", "dbus", "glib2", "gsettings-desktop-schemas", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "grim", "wlr-randr"]
 
@@ -69,6 +78,41 @@ about = "Calculator with exact arithmetic for bloody-de"
 files = ["usr/bin/bloody-calc", "usr/share/applications/bloody-calc.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-calc.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 
+[bloody-de-characters]
+about = "Character map for bloody-de"
+license = "MIT AND Unicode-3.0"
+files = ["usr/bin/bloody-characters", "usr/share/applications/bloody-characters.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-characters.svg", "usr/share/bloody-de/characters.txt", "usr/share/doc/bloody-de-characters/UNICODE-LICENSE"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+
+[bloody-de-hardware]
+about = "Hardware and system viewer for bloody-de"
+files = ["usr/bin/bloody-hardware", "usr/share/applications/bloody-hardware.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-hardware.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian_opt = ["pci.ids", "usb.ids"]
+arch_opt = ["hwdata: names of PCI and USB devices"]
+
+[bloody-de-archive]
+about = "Archiver for bloody-de"
+files = ["usr/bin/bloody-archive", "usr/share/applications/bloody-archive.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-archive.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+arch = ["libarchive"]
+
+[bloody-de-passwords]
+about = "Password viewer for bloody-de, for gnome-keyring and other secret services"
+files = ["usr/bin/bloody-passwords", "usr/share/applications/bloody-passwords.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-passwords.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian_opt = ["gnome-keyring", "libpam-gnome-keyring"]
+arch_opt = ["gnome-keyring: stores the passwords"]
+
+[bloody-de-player]
+about = "Media player and video downloader for bloody-de"
+files = ["usr/bin/bloody-player", "usr/share/applications/bloody-player.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-player.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-x", "curl", "python3 (>= 3.10)"]
+debian_opt = ["gstreamer1.0-libav", "gstreamer1.0-plugins-bad", "gstreamer1.0-plugins-ugly", "gstreamer1.0-pipewire | gstreamer1.0-pulseaudio | gstreamer1.0-alsa", "ffmpeg"]
+arch = ["gst-plugins-base", "gst-plugins-good", "curl", "python"]
+arch_opt = ["gst-libav: most video formats", "gst-plugins-bad: more formats", "gst-plugins-ugly: more formats", "gst-plugin-pipewire: sound through PipeWire", "ffmpeg: joins picture and sound of downloads"]
+
 [bloody-de-view]
 about = "Image viewer for bloody-de"
 files = ["usr/bin/bloody-view", "usr/share/applications/bloody-view.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-view.svg"]
@@ -94,8 +138,8 @@ arch = ["ncurses"]
 about = "File manager for bloody-de"
 files = ["usr/bin/bloody-files", "usr/share/applications/bloody-files.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-files.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
-debian_opt = ["gvfs", "gvfs-fuse", "gvfs-backends"]
-arch_opt = ["gvfs: drives and servers", "gvfs-smb: Windows shares", "gvfs-mtp: phones", "gvfs-gphoto2: cameras", "gvfs-nfs: NFS servers"]
+debian_opt = ["gvfs", "gvfs-fuse", "gvfs-backends", "avahi-daemon", "libnss-mdns"]
+arch_opt = ["gvfs: drives and servers", "gvfs-smb: Windows shares", "gvfs-mtp: phones", "gvfs-gphoto2: cameras", "gvfs-nfs: NFS servers", "avahi: servers and printers in the local network", "nss-mdns: names such as nas.local"]
 
 [bloody-de-settings]
 about = "Settings of the bloody-de desktop, with network, Bluetooth and printers"
@@ -128,11 +172,38 @@ needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 debian = ["xdg-desktop-portal", "xdg-desktop-portal-gtk", "xdg-desktop-portal-wlr"]
 arch = ["xdg-desktop-portal", "xdg-desktop-portal-gtk", "xdg-desktop-portal-wlr"]
 
+[bloody-de-plymouth]
+about = "Boot screen of the bloody-de desktop, for Plymouth"
+any = true
+files = ["usr/bin/bloody-plymouth-setup", "usr/share/plymouth/themes/bloody"]
+debian = ["plymouth", "plymouth-themes", "plymouth-label"]
+arch = ["plymouth"]
+note = "To use this boot screen run: sudo bloody-plymouth-setup"
+
 [bloody-de-greeter]
 about = "Login screen of the bloody-de desktop, for greetd"
 files = ["usr/bin/bloody-greeter", "usr/bin/bloody-greeter-setup", "usr/share/bloody-de/greetd.toml", "usr/lib/tmpfiles.d/bloody-greeter.conf"]
-needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+needs = ["=bloody-de-data", "=bloody-de-theme", "=bloody-de-wgpu"]
 debian = ["greetd", "labwc", "libpam-systemd"]
 arch = ["greetd", "labwc"]
 after_install = "systemd-tmpfiles --create bloody-greeter.conf || true"
 note = "To use this login screen run: sudo bloody-greeter-setup"
+
+[bloody-de-web]
+about = "Web browser for bloody-de, based on WPE WebKit"
+files = ["usr/bin/bloody-web", "usr/share/applications/bloody-web.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-web.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian = ["bubblewrap", "xdg-dbus-proxy", "libwpebackend-fdo-1.0-1", "glib-networking", "ca-certificates"]
+debian_opt = ["gstreamer1.0-plugins-good", "gstreamer1.0-libav", "gstreamer1.0-pipewire"]
+arch = ["wpewebkit", "bubblewrap", "xdg-dbus-proxy", "glib-networking", "ca-certificates"]
+arch_opt = ["gst-plugins-good: video and sound on pages", "gst-libav: more kinds of video", "gst-plugin-pipewire: sound through PipeWire"]
+
+# Poppler is under the GPL, so the program built with it can only be passed on under the GPL. Its source stays under the MIT licence.
+[bloody-de-documents]
+about = "PDF, EPUB and comic book viewer for bloody-de"
+license = "GPL-2.0-or-later"
+files = ["usr/bin/bloody-documents", "usr/share/applications/bloody-documents.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-documents.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+debian_opt = ["poppler-data", "cups-client"]
+arch = ["poppler-glib", "pango", "cairo", "libxml2", "libarchive"]
+arch_opt = ["poppler-data: Chinese, Japanese and Korean text in some PDF files", "cups: printing"]

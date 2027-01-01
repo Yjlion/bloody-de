@@ -1,0 +1,16 @@
+/// Which files are archives.
+namespace folder
+
+/// How the names of archives end.
+pub const ARCHIVES: [str; 29] = ["zip", "7z", "rar", "tar", "tgz", "tbz2", "txz", "tzst", "gz", "bz2", "xz", "zst", "lz4", "lzma", "lz", "cab", "iso", "cpio", "ar", "xar", "lha", "lzh", "deb", "rpm", "jar", "apk", "cbz", "cbr", "cb7"]
+
+/// Whether a file is an archive by its name.
+pub fn is_archive(name: str) -> bool {
+    let n = name.lower()
+    for tail in ARCHIVES { if n.ends_with(".$tail") && n.len() > tail.len() + 1 { return true } }
+    false
+}
+
+test "archives by name" {
+    assert is_archive("a.TAR.GZ") && is_archive("b.zip") && !is_archive("zip") && !is_archive("note.txt")
+}

@@ -1,0 +1,283 @@
+/// Devices on the local network that say by themselves what they offer, found by Avahi. Nothing of ours is announced,
+/// and Avahi is never started for this: whoever turned it off wants it off.
+namespace system
+
+const AVAHI: str = "org.freedesktop.Avahi"
+const AVAHI_SERVER: str = "org.freedesktop.Avahi.Server"
+const AVAHI_BROWSER: str = "org.freedesktop.Avahi.ServiceBrowser"
+const AVAHI_UNITS: [str; 2] = ["avahi-daemon.socket", "avahi-daemon.service"]
+/// More than any home has. Anybody on the network can announce things.
+const MOST_NEAR: u64 = 400
+
+/// Servers the file manager can open.
+pub const NEAR_SERVERS: [str; 6] = ["_sftp-ssh._tcp", "_smb._tcp", "_webdav._tcp", "_webdavs._tcp", "_ftp._tcp", "_nfs._tcp"]
+pub const NEAR_PRINTERS: [str; 2] = ["_ipps._tcp", "_ipp._tcp"]
+
+/// Something a device offers.
+@derive(Eq, Show)
+pub struct Nearby {
+    pub name: str
+    /// Such as `_ipp._tcp`.
+    pub kind: str
+    /// Its name in the network, if that is usable, and its number.
+    pub host: str = ""
+    pub address: str = ""
+    pub port: u64 = 0
+    pub facts: Vec<(str, str)> = []
+}
+
+/// One announcement. The same thing arrives once for each network and protocol.
+@derive(Eq, Show)
+struct Heard { face: i64, protocol: i64, name: str, kind: str, domain: str }
+
+enum NearWant { Running, Host, Browser(u64), Found { what: Heard, any: bool }, Turned, Nothing }
+
+pub struct Avahi {
+    priv talk: Talk<NearWant>
+    priv kinds: Vec<str> = []
+    /// Counts the searches, to tell answers to an older one.
+    priv round: u64 = 0
+    priv browsers: Vec<str> = []
+    priv heard: Vec<Heard> = []
+    priv busy: u64 = 0
+    /// Whether it is known if Avahi runs.
+    pub asked: bool = false
+    pub on: bool = false
+    /// The name of this computer in the network.
+    pub host: str = ""
+    /// What was found, by name.
+    pub list: Vec<Nearby> = []
+    /// Take these.
+    pub wrong: str = ""
+    pub refused: bool = false
+}
+
+pub fn Avahi.new() -> Avahi { Avahi { talk: Talk.new() } }
+
+pub fn has_avahi() -> bool needs { std.sys.Fs } { xdg.exists("/usr/lib/systemd/system/avahi-daemon.service") || xdg.exists("/lib/systemd/system/avahi-daemon.service") }
+
+/// Whether programs can use names such as `nas.local`.
+pub fn finds_local_names() -> bool needs { std.sys.Fs } { names_in(std.sys.Fs.read_text("/etc/nsswitch.conf") catch { _ => "" }) }
+
+fn names_in(text: str) -> bool { for l in text.split("\n") { if l.trim().starts_with("hosts:") && l.contains("mdns") { return true } }; false }
+
+pub fn Avahi.open(mut a: Avahi) needs { ipc.Sock, std.sys.Env } {
+    if !a.talk.open(true) { return }
+    a.talk.watch("type='signal',sender='$AVAHI'")
+    a.talk.watch("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$AVAHI'")
+    a.talk.send("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", [dbus.s(AVAHI)], .Running)
+}
+
+pub fn Avahi.close(mut a: Avahi) needs { ipc.Sock } { a.talk.close(); a.forget(); a.kinds.clear(); a.asked = false; a.on = false }
+pub fn Avahi.fd(a: Avahi) -> i32 { a.talk.fd() }
+
+/// Looks for these kinds of things until told otherwise.
+pub fn Avahi.look(mut a: Avahi, kinds: [str]) needs { ipc.Sock } {
+    a.rest()
+    a.kinds = kinds.to_vec()
+    if a.on { a.start() }
+}
+
+pub fn Avahi.rest(mut a: Avahi) needs { ipc.Sock } {
+    for p in std.mem.replace(mut a.browsers, []) { a.talk.send(AVAHI, p, AVAHI_BROWSER, "Free", [], .Nothing) }
+    a.kinds.clear()
+    a.forget()
+}
+
+/// Whether more may turn up at any moment.
+pub fn Avahi.looking(a: Avahi) -> bool { a.busy > 0 }
+
+fn Avahi.forget(mut a: Avahi) { a.round += 1; a.browsers.clear(); a.heard.clear(); a.list.clear(); a.busy = 0 }
+
+fn Avahi.start(mut a: Avahi) needs { ipc.Sock } {
+    a.forget()
+    let round = a.round
+    for k in a.kinds.clone() {
+        a.busy += 1
+        a.talk.send(AVAHI, "/", AVAHI_SERVER, "ServiceBrowserNew", [dbus.Value.I32(-1), dbus.Value.I32(-1), dbus.s(k), dbus.s(""), dbus.Value.U32(0)], .Browser(round))
+    }
+}
+
+/// Turns Avahi on or off, now and at every start.
+pub fn Avahi.turn(mut a: Avahi, on: bool) needs { ipc.Sock } {
+    for u in AVAHI_UNITS { a.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, if on { "StartUnit" } else { "StopUnit" }, [dbus.s(u), dbus.s("replace")], .Turned) }
+    let units: Vec<str> = []
+    for u in AVAHI_UNITS { units.push(u.clone()) }
+    let all = dbus.strings(units)
+    if on { a.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, "EnableUnitFiles", [all, dbus.Value.Bool(false), dbus.Value.Bool(false)], .Turned) }
+    else { a.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, "DisableUnitFiles", [all, dbus.Value.Bool(false)], .Turned) }
+    // Until systemd reads its files again, the bus would still start what was turned off.
+    a.talk.send(SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, "Reload", [], .Turned)
+}
+
+fn Avahi.resolve(mut a: Avahi, move h: Heard, any: bool) needs { ipc.Sock } {
+    // First its IPv4 address, which needs no network card in it.
+    let body: Vec<dbus.Value> = [dbus.Value.I32(h.face.to_i32()), dbus.Value.I32(h.protocol.to_i32()), dbus.s(h.name), dbus.s(h.kind), dbus.s(h.domain), dbus.Value.I32(if any { -1 } else { 0 }), dbus.Value.U32(0)]
+    a.talk.send(AVAHI, "/", AVAHI_SERVER, "ResolveService", move body, .Found { what: h, any })
+}
+
+/// Takes in what arrived. Returns whether anything may have changed.
+pub fn Avahi.news(mut a: Avahi) -> bool needs { ipc.Sock } {
+    let changed = false
+    loop {
+        let Some((m, why)) = a.talk.next() else { break }
+        let bad = m.kind == dbus.Kind.Failure
+        let Some(w) = why else { if a.signal(m) { changed = true }; continue }
+        match w {
+            .Running => { a.asked = true; changed = true; if !bad && m.arg(0).truthy() { a.came() } }
+            .Host => if !bad { a.host = tidy(m.arg(0).text()); changed = true }
+            .Browser(round) => if bad { if round == a.round && a.busy > 0 { a.busy -= 1 } }
+                else if round == a.round { a.browsers.push(m.arg(0).text()) }
+                else { a.talk.send(AVAHI, m.arg(0).text(), AVAHI_BROWSER, "Free", [], .Nothing) }
+            .Found { what, any } => if a.heard.contains(what) {
+                if bad { if !any { a.resolve(what.clone(), true) } } else if read_nearby(m) is .Some(n) { a.add(n.clone()); changed = true }
+            }
+            .Turned => if bad { changed = true; if not_allowed(m) { a.refused = true } else { a.wrong = m.arg(0).text() } }
+            .Nothing => {}
+        }
+    }
+    changed
+}
+
+fn Avahi.came(mut a: Avahi) needs { ipc.Sock } {
+    a.on = true
+    a.talk.send(AVAHI, "/", AVAHI_SERVER, "GetHostNameFqdn", [], .Host)
+    a.start()
+}
+
+fn Avahi.signal(mut a: Avahi, m: dbus.Message) -> bool needs { ipc.Sock } {
+    match m.member {
+        "NameOwnerChanged" => { a.forget(); if m.arg(2).text() != "" { a.came() } else { a.on = false; a.host = "" }; return true }
+        "AllForNow" | "Failure" => if a.browsers.contains(m.path) || a.busy > 0 { if a.busy > 0 { a.busy -= 1 }; return true }
+        "ItemNew" | "ItemRemove" => {
+            let h = Heard { face: m.arg(0).int(), protocol: m.arg(1).int(), name: m.arg(2).text(), kind: m.arg(3).text(), domain: m.arg(4).text() }
+            if !a.kinds.contains(h.kind) { return false }
+            if m.member == "ItemNew" {
+                // 8 is what this computer offers itself.
+                if m.arg(5).int() & 8 == 0 && a.heard.len() < MOST_NEAR && !a.heard.contains(h) { a.heard.push(h.clone()); a.resolve(h, false) }
+                return false
+            }
+            a.heard.retain(|x: Heard| -> bool { x != h })
+            for x in a.heard { if x.name == h.name && x.kind == h.kind { return false } }
+            let shown = tidy(h.name)
+            a.list.retain(|n: Nearby| -> bool { n.name != shown || n.kind != h.kind })
+            return true
+        }
+        _ => {}
+    }
+    false
+}
+
+fn Avahi.add(mut a: Avahi, move n: Nearby) {
+    for i in 0..a.list.len() { if a.list[i].name == n.name && a.list[i].kind == n.kind { a.list[i] = n; return } }
+    a.list.push(n)
+    a.list.sort_by(|x: Nearby, y: Nearby| -> std.Ordering { "${x.name.lower()}\n${x.kind}".cmp("${y.name.lower()}\n${y.kind}") })
+}
+
+/// A name from the network without characters that would disturb the text around it.
+fn tidy(x: str) -> str {
+    let out = ""
+    for c in x.chars() {
+        let u: u32 = c
+        let odd = u < 0x20 || (u >= 0x7f && u < 0xa0) || (u >= 0x200e && u <= 0x200f) || (u >= 0x2028 && u <= 0x202e) || (u >= 0x2066 && u <= 0x2069)
+        if odd { out.push(" ") } else { out.push_char(c) }
+    }
+    out.trim().clone()
+}
+
+fn plain_host(x: str) -> bool {
+    let b = std.bytes.of_str(x)
+    for c in b { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') { return false } }
+    b.len() > 0 && b[0] != '-'
+}
+
+/// The answer of `ResolveService`.
+fn read_nearby(m: dbus.Message) -> Option<Nearby> {
+    let host = m.arg(5).text()
+    if host.ends_with(".") { host = host[0..host.len() - 1].clone() }
+    let n = Nearby { name: tidy(m.arg(2).text()), kind: m.arg(3).text(), host: if plain_host(host) { host } else { "" }, address: m.arg(7).text(), port: m.arg(8).int().to_u64() }
+    for t in m.arg(9).items() {
+        let line = std.text.from_utf8_lossy(t.raw())
+        let eq = line.find("=") catch { _ => continue }
+        n.facts.push((line[0..eq].lower(), line[eq + 1..line.len()].clone()))
+    }
+    if n.name == "" || n.port == 0 || (n.host == "" && n.address == "") { .None } else { .Some(n) }
+}
+
+pub fn Nearby.fact(n: Nearby, key: str) -> str { for (k, v) in n.facts { if k == key { return v.clone() } }; "" }
+
+/// What to call it by: its name if `names` work here, or else its number.
+fn Nearby.at(n: Nearby, names: bool) -> str {
+    if (names || n.address == "" || n.address.starts_with("fe80")) && n.host != "" { return n.host.clone() }
+    if n.address.contains(":") { "[${n.address}]" } else { n.address.clone() }
+}
+
+/// The server as GVfs names it. For a Windows computer, which has several folders, `.None`: see `windows`.
+pub fn Nearby.spec(n: Nearby, names: bool) -> Option<Spec> {
+    let (kind, usual) = match n.kind { "_sftp-ssh._tcp" => ("sftp", 22u64), "_webdav._tcp" => ("dav", 80u64), "_webdavs._tcp" => ("dav", 443u64), "_ftp._tcp" => ("ftp", 21u64), "_nfs._tcp" => ("nfs", 2049u64), _ => return .None }
+    let s = Spec { kind: kind.clone(), path: "/${unslash(tidy(n.fact("path")))}" }
+    if kind == "dav" { s.items.push(("ssl", if usual == 443 { "true" } else { "false" })) }
+    s.items.push(("host", n.at(names).lower()))
+    let user = tidy(n.fact("u"))
+    if user != "" { s.items.push(("user", user)) }
+    if n.port != usual { s.items.push(("port", "${n.port}")) }
+    .Some(s)
+}
+
+/// The start of an address, to which the name of a shared folder has to be added.
+pub fn Nearby.windows(n: Nearby, names: bool) -> str { "smb://${n.at(names)}${if n.port == 445 { "" } else { ":${n.port}" }}/" }
+
+/// `SFTP`, or the like.
+pub fn Nearby.label(n: Nearby) -> str { match n.kind { "_sftp-ssh._tcp" => "SFTP", "_smb._tcp" => "SMB", "_webdav._tcp" | "_webdavs._tcp" => "WebDAV", "_ftp._tcp" => "FTP", "_nfs._tcp" => "NFS", _ => n.kind.clone() } }
+
+fn lasting_name(n: Nearby) -> str { "dnssd://${xdg.encode_path(n.name).replace("/", "%2F")}." }
+
+fn Nearby.is_printer(n: Nearby, f: Found, uuid: str) -> bool {
+    let u = f.uri.lower()
+    let at = "//${n.host.lower()}"
+    if (uuid != "" && u.contains(uuid)) || u.starts_with(lasting_name(n).lower()) { return true }
+    n.host != "" && (u.contains("$at/") || u.contains("$at:")) && u.ends_with("/${n.fact("rp").lower()}")
+}
+
+/// The printers that work without a driver and are not among `known`, which CUPS found.
+pub fn near_printers(all: [Nearby], known: [Found]) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for k in NEAR_PRINTERS {
+        for n in all {
+            if n.kind != k { continue }
+            let speaks = n.fact("pdl").lower()
+            if !speaks.contains("image/urf") && !speaks.contains("image/pwg-raster") && !speaks.contains("application/pdf") { continue }
+            let uuid = n.fact("uuid").lower()
+            let there = false
+            for f in known { if n.is_printer(f, uuid) { there = true } }
+            for f in out { if n.is_printer(f, uuid) { there = true } }
+            // CUPS asks Avahi for the address each time, so a new one does no harm.
+            if !there { out.push(Found { uri: "${lasting_name(n)}${n.kind}.local/${if uuid != "" { "?uuid=${xdg.encode_path(uuid)}" } else { "" }}", name: n.name.clone() }) }
+        }
+    }
+    out
+}
+
+test "what devices say about themselves" {
+    assert tidy("a\u{202e}b\n") == "a b" && plain_host("nas.local") && !plain_host("a/b") && !plain_host("") && !plain_host("-x")
+    assert names_in("passwd: files\nhosts: files mdns4_minimal [NOTFOUND=return] dns\n") && !names_in("hosts: files dns\n")
+    let n = Nearby { name: "Box", kind: "_sftp-ssh._tcp", host: "box.local", address: "10.0.0.2", port: 2222, facts: [("path", "/srv/a b"), ("u", "ana")] }
+    let at: fn(Option<Spec>) -> str = { x => if x is .Some(y) { y.address() } else { "" } }
+    assert at(n.spec(true)) == "sftp://ana@box.local:2222/srv/a%20b" && at(n.spec(false)) == "sftp://ana@10.0.0.2:2222/srv/a%20b"
+    let w = Nearby { name: "Box", kind: "_webdavs._tcp", host: "", address: "fd00::1", port: 443 }
+    assert at(w.spec(true)) == "davs://[fd00::1]" && parse_address("davs://[fd00::1]") == w.spec(true)
+    let s = Nearby { name: "Box", kind: "_smb._tcp", host: "box.local", port: 445 }
+    assert s.spec(true) is .None && s.windows(true) == "smb://box.local/"
+}
+
+test "printers are listed once" {
+    let p = Nearby { name: "Hall / 2", kind: "_ipp._tcp", host: "hall.local", port: 631, facts: [("pdl", "application/pdf,image/urf"), ("uuid", "AB-1"), ("rp", "ipp/print")] }
+    let q = p.clone(); q.kind = "_ipps._tcp"
+    let old = Nearby { name: "Old", kind: "_ipp._tcp", host: "old.local", port: 631, facts: [("pdl", "application/postscript")] }
+    let all: Vec<Nearby> = [p, q, old]
+    let found = near_printers(all, [])
+    assert found.len() == 1 && found[0].uri == "dnssd://Hall%20%2F%202._ipps._tcp.local/?uuid=ab-1" && found[0].name == "Hall / 2"
+    assert near_printers(all, [Found { uri: "ipp://hall.local/ipp/print", name: "x" }]).len() == 0
+    assert near_printers(all, [Found { uri: "ipp://hall.local/other", name: "x" }]).len() == 1
+    assert near_printers(all, [Found { uri: "dnssd://Hall%20%2F%202._ipp._tcp.local/", name: "x" }]).len() == 0
+}

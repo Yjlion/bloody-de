@@ -1,0 +1,16 @@
+/// `webkit`: web pages drawn by WPE WebKit on a thread of its own, without a window of their own.
+Package {
+    name: "webkit"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloody_web_*"]
+        linux: Link {
+            c_sources: ["web.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+            // web.c names the ones it needs: the two distributions have different versions.
+            libs: ["optional=WPEWebKit-2.0", "optional=WPEBackend-fdo-1.0", "optional=wpe-1.0", "optional=wayland-server", "optional=gio-2.0", "optional=gobject-2.0", "optional=glib-2.0", "optional=soup-3.0"]
+        }
+    }
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

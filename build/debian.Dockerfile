@@ -31,3 +31,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends pipewire pipewi
 RUN apt-get update && apt-get install -y --no-install-recommends xdg-desktop-portal xdg-desktop-portal-wlr && rm -rf /var/lib/apt/lists/*
 # Network folders, and a server to reach.
 RUN apt-get update && apt-get install -y --no-install-recommends gvfs gvfs-fuse gvfs-backends openssh-server && rm -rf /var/lib/apt/lists/*
+# The browser, the player, documents, archives, secrets and finding devices, with what their tests need.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev bubblewrap xdg-dbus-proxy \
+        libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-x gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-tools \
+        libpoppler-glib-dev libpango1.0-dev libxml2-dev libarchive-dev unicode-data pci.ids usb.ids \
+        gnome-keyring libsecret-tools avahi-daemon avahi-utils openssl gir1.2-gtk-3.0 && rm -rf /var/lib/apt/lists/*
+# GTK reads SVG icons only with this, and yt-dlp joins video and sound with ffmpeg.
+RUN apt-get update && apt-get install -y --no-install-recommends librsvg2-common ffmpeg && rm -rf /var/lib/apt/lists/*

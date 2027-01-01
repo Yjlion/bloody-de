@@ -4,6 +4,7 @@ namespace calc
 enum Msg {
     Quit
     Settings
+    Bar(shell.BarAct)
     Shown(bool)
     Text(str)
     /// Adds text at the end.
@@ -78,6 +79,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
     match m {
         .Quit => cmds.quit()
         .Settings => { let _ = s.ctx.refresh() }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) }; return }
         .Shown(focused) => { if focused && s.fresh { s.fresh = false; cmds.focus(field_id()) }; return }
         .Text(t) => {
             // A digit typed after a result replaces it.
@@ -127,7 +129,7 @@ fn opens(t: str) -> bool {
 
 fn starts_number(t: str) -> bool { for c in t.chars() { let u: u32 = c; return digit(u) || u == '.' || u == ',' }; false }
 
-fn field_id() -> ui.Id { ui.Id.root().child("root").child("work").child("text") }
+fn field_id() -> ui.Id { ui.Id.root().child("root").child("calc").child("work").child("text") }
 
 const PLAIN: [[str; 4]; 5] = [["C", "( )", "%", "÷"], ["7", "8", "9", "×"], ["4", "5", "6", "−"], ["1", "2", "3", "+"], ["0", ".", "⌫", "="]]
 const SCIENCE: [[str; 3]; 5] = [["sin(", "cos(", "tan("], ["asin(", "acos(", "atan("], ["ln(", "log(", "exp("], ["√(", "²", "^"], ["π", "e", "!"]]
@@ -149,50 +151,71 @@ fn key(mut v: ui.View<Msg>, s: State, k: str, at: u64, h: f32) {
     }
 }
 
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    m.menu(c.t("menu.file"))
+    m.item(c.t("calc.clear_history"), "", .ClearHistory, s.history.len() > 0)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.view"))
+    m.tick(c.t("calc.basic"), "", !s.science, .Mode(0))
+    m.tick(c.t("calc.scientific"), "", s.science, .Mode(1))
+    if s.science {
+        m.line()
+        m.tick(c.t("calc.degrees"), "", s.degrees, .Degrees(0))
+        m.tick(c.t("calc.radians"), "", !s.degrees, .Degrees(1))
+    }
+    m
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
     let t = look.colors()
-    s.ctx.root(mut v, 12.0) { mut v =>
-        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            kit.segments(mut v, "mode", [s.ctx.t("calc.basic"), s.ctx.t("calc.scientific")], if s.science { 1 } else { 0 }, 210.0, look, { i => Msg.Mode(i) })
-            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-            if s.science { kit.segments(mut v, "angle", [s.ctx.t("calc.degrees"), s.ctx.t("calc.radians")], if s.degrees { 0 } else { 1 }, 170.0, look, { i => Msg.Degrees(i) }) }
-            if s.history.len() > 0 { kit.icon_button(mut v, "forget", s.ctx.t("calc.clear_history"), "trash", .Md, .Ghost, look, .ClearHistory) }
-        }
-        // Calculations run from left to right in every language.
-        let ltr = v.style(ui.Style { direction: .LeftToRight })
-        v.col("work", ui.Box { style: ltr, h: .Fill, gap: 8.0 }) { mut v =>
-            // The newest comes first, where it stays in view.
-            v.scroll("history", ui.Box { h: .Fill }) { mut v =>
-                for n in 0..s.history.len() {
-                    let i = s.history.len() - 1 - n
-                    let e = s.history[i]
-                    let line = v.style(ui.Style { color: .Some(t.muted), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.07)), bg: .Some(t.bg), radius: 6.0, font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Right), pad: ui.Insets.xy(8.0, 5.0), focus_for: v.scope_id().index(i).child("again") })
-                    v.row_ix(i, ui.Box {}) { mut v => v.button_box("again", "${e.text} = ${e.result}", .Fill, .Fixed { pt: 30.0 }, line, .Again(i)) }
-                }
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), true, { move a => Msg.Bar(move a) }, { mut v =>
+        let inner = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+        v.col("calc", ui.Box { style: inner, h: .Fill }) { mut v =>
+            v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                kit.segments(mut v, "mode", [s.ctx.t("calc.basic"), s.ctx.t("calc.scientific")], if s.science { 1 } else { 0 }, 210.0, look, { i => Msg.Mode(i) })
+                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                if s.science { kit.segments(mut v, "angle", [s.ctx.t("calc.degrees"), s.ctx.t("calc.radians")], if s.degrees { 0 } else { 1 }, 170.0, look, { i => Msg.Degrees(i) }) }
+                if s.history.len() > 0 { kit.icon_button(mut v, "forget", s.ctx.t("calc.clear_history"), "trash", .Md, .Ghost, look, .ClearHistory) }
             }
-            kit.input_sized(mut v, "text", s.ctx.t("calc.expression"), s.text, 24.0, look, { move x => Msg.Text(move x) })
-            v.on_key(.Enter, ui.Mods {}, .Equals)
-            v.key(.Escape, ui.Mods {}, .Clear)
-            v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
-            v.key(.Up, ui.Mods {}, .Older(1))
-            v.key(.Down, ui.Mods {}, .Older(-1))
-            let note = v.style(ui.Style { color: .Some(if s.wrong != "" { look.danger() } else { t.muted }), font: ui.Font.aligned(18.0, ui.FACE_REGULAR, .Right), pad: ui.Insets.xy(8.0, 2.0) })
-            v.text_box("note", s.note(), .Fill, .Fixed { pt: 28.0 }, note)
-            v.describe_live_polite()
-            let h: f32 = std.num.clamp<f32>(v.height() * 0.1, 36.0, 70.0)
-            v.row("pad", ui.Box { gap: 6.0, h: .Hug }) { mut v =>
-                if s.science {
-                    v.col("science", ui.Box { gap: 6.0 }) { mut v =>
-                        for r in 0..SCIENCE.len() { v.row_ix(r, ui.Box { gap: 6.0 }) { mut v => for i in 0..SCIENCE[r].len() { key(mut v, s, SCIENCE[r][i], i, h) } } }
+            // Calculations run from left to right in every language.
+            let ltr = v.style(ui.Style { direction: .LeftToRight })
+            v.col("work", ui.Box { style: ltr, h: .Fill, gap: 8.0 }) { mut v =>
+                // The newest comes first, where it stays in view.
+                v.scroll("history", ui.Box { h: .Fill }) { mut v =>
+                    for n in 0..s.history.len() {
+                        let i = s.history.len() - 1 - n
+                        let e = s.history[i]
+                        let line = v.style(ui.Style { color: .Some(t.muted), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.07)), bg: .Some(t.bg), radius: 6.0, font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Right), pad: ui.Insets.xy(8.0, 5.0), focus_for: v.scope_id().index(i).child("again") })
+                        v.row_ix(i, ui.Box {}) { mut v => v.button_box("again", "${e.text} = ${e.result}", .Fill, .Fixed { pt: 30.0 }, line, .Again(i)) }
                     }
                 }
-                v.col("plain", ui.Box { gap: 6.0 }) { mut v =>
-                    for r in 0..PLAIN.len() { v.row_ix(r, ui.Box { gap: 6.0 }) { mut v => for i in 0..PLAIN[r].len() { key(mut v, s, PLAIN[r][i], i, h) } } }
+                kit.input_sized(mut v, "text", s.ctx.t("calc.expression"), s.text, 24.0, look, { move x => Msg.Text(move x) })
+                v.on_key(.Enter, ui.Mods {}, .Equals)
+                v.key(.Escape, ui.Mods {}, .Clear)
+                v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+                v.key(.Up, ui.Mods {}, .Older(1))
+                v.key(.Down, ui.Mods {}, .Older(-1))
+                let note = v.style(ui.Style { color: .Some(if s.wrong != "" { look.danger() } else { t.muted }), font: ui.Font.aligned(18.0, ui.FACE_REGULAR, .Right), pad: ui.Insets.xy(8.0, 2.0) })
+                v.text_box("note", s.note(), .Fill, .Fixed { pt: 28.0 }, note)
+                v.describe_live_polite()
+                let h: f32 = std.num.clamp<f32>(v.height() * 0.1, 36.0, 70.0)
+                v.row("pad", ui.Box { gap: 6.0, h: .Hug }) { mut v =>
+                    if s.science {
+                        v.col("science", ui.Box { gap: 6.0 }) { mut v =>
+                            for r in 0..SCIENCE.len() { v.row_ix(r, ui.Box { gap: 6.0 }) { mut v => for i in 0..SCIENCE[r].len() { key(mut v, s, SCIENCE[r][i], i, h) } } }
+                        }
+                    }
+                    v.col("plain", ui.Box { gap: 6.0 }) { mut v =>
+                        for r in 0..PLAIN.len() { v.row_ix(r, ui.Box { gap: 6.0 }) { mut v => for i in 0..PLAIN[r].len() { key(mut v, s, PLAIN[r][i], i, h) } } }
+                    }
                 }
             }
         }
-    }
+    })
 }
 
 fn run() needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
@@ -208,6 +231,7 @@ fn run() needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
         let title = s.ctx.t("calc.title")
         let _ = r.with_window(ui.app.MAIN, { mut w => s.ctx.dress(mut w, title) })
     }

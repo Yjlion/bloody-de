@@ -1,0 +1,15 @@
+/// `bloody-archive`: looks into archives, extracts them and makes new ones.
+Package {
+    name: "archive"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "shell" }
+        Dep { name: "folder" }
+        Dep { name: "packer", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}

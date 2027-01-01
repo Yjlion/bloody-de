@@ -770,6 +770,18 @@ pub fn Runner.invalidate_others<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, sk
     }
 }
 
+/// Where the node `node` of window `id` is shown, in points, or `.None` if it is not.
+pub fn Runner.rect_of<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId, node: ui.Id) -> Option<ui.Rect> {
+    let .Some(ix) = find_live(r, id) else { return .None }
+    r.live[ix].session.scene.rect_of(node)
+}
+
+/// What has the keyboard in window `id`, or `Id.none()`.
+pub fn Runner.focus_of<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> ui.Id {
+    let .Some(ix) = find_live(r, id) else { return ui.Id.none() }
+    r.live[ix].session.scene.focused()
+}
+
 /// Internal to `@inline` `Runner` helpers: returns the live slot index for `id`.
 @budget(max_heap_allocs: 0)
 pub fn Runner.find_slot<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> Option<u64> {

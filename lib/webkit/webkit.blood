@@ -1,0 +1,46 @@
+/// The thread that web pages live on. Messages to and from it are fields separated by 0x1f.
+namespace webkit
+
+pub extern service Engine {
+    priv fn start() -> i32 = "bloody_web_start"
+    priv fn send(text: [u8]) = "bloody_web_send"
+    priv fn next(mut out: [u8]) -> i64 = "bloody_web_next"
+    priv fn frame(page: i32, mut out: [u8], mut w: i32, mut h: i32) -> i64 = "bloody_web_frame"
+}
+
+/// Starts the engine, once. The descriptor is readable when `next` or `frame` has something; -1 if it cannot start.
+pub fn start() -> i32 needs { Engine } { Engine.start() }
+
+pub fn send(fields: [str]) needs { Engine } {
+    let line = ""
+    for f in fields { if line != "" { line.push("\u{1f}") }; line.push(f.replace("\u{1f}", " ").replace("\u{0}", "")) }
+    Engine.send(std.bytes.of_str(line))
+}
+
+/// The next message, as its fields.
+pub fn next() -> Option<Vec<str>> needs { Engine } {
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = Engine.next(mut buf)
+    if n < 0 { buf = Vec.filled((0 - n).to_u64(), 0u8); n = Engine.next(mut buf) }
+    if n <= 0 { return .None }
+    buf.truncate(n.to_u64())
+    let out: Vec<str> = []
+    for f in std.text.from_utf8_lossy(buf).split("\u{1f}") { out.push(f.clone()) }
+    .Some(out)
+}
+
+/// A picture of a page, RGBA. `px` is used again for the next one.
+pub struct Frame { pub px: Vec<u8> = [], pub w: u64 = 0, pub h: u64 = 0 }
+
+/// Fetches the newest picture of a page. Returns false if there is no newer one.
+pub fn Frame.fetch(mut f: Frame, page: u64) -> bool needs { Engine } {
+    let w: i32 = 0
+    let h: i32 = 0
+    loop {
+        let need = Engine.frame(page.to_i32(), mut f.px, mut w, mut h)
+        if need <= 0 { return false }
+        if need.to_u64() == f.px.len() { f.w = w.to_u64(); f.h = h.to_u64(); return true }
+        if need.to_u64() < f.px.len() { f.px.truncate(need.to_u64()); f.w = w.to_u64(); f.h = h.to_u64(); return true }
+        f.px = Vec.filled(need.to_u64(), 0u8)
+    }
+}

@@ -1,0 +1,88 @@
+/// What is typed into the address field: an address, or words to search for.
+namespace web
+
+/// Where to search, and what it is called. `%s` is the words.
+const ENGINES: [(str, str); 6] = [
+    ("DuckDuckGo", "https://duckduckgo.com/?q=%s"), ("Startpage", "https://www.startpage.com/sp/search?query=%s"), ("Ecosia", "https://www.ecosia.org/search?q=%s"),
+    ("Google", "https://www.google.com/search?q=%s"), ("Bing", "https://www.bing.com/search?q=%s"), ("Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
+]
+
+/// Text as a part of an address.
+fn escaped(t: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(t) {
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126
+        if plain { out.push_char(std.text.Char(b.to_u32())) } else { out.push("%"); out.push(std.enc.hex_str([b]).upper()) }
+    }
+    out
+}
+
+fn search(words: str, engine: u64) -> str { ENGINES[std.num.min<u64>(engine, ENGINES.len() - 1)].1.replace("%s", escaped(words)) }
+
+fn digits(t: str) -> bool { if t == "" { return false }; for b in std.bytes.of_str(t) { if b < 48 || b > 57 { return false } }; true }
+
+/// Whether it can be the name or number of a computer, as `example.org`, `nas.local`, `10.0.0.1` or `localhost`.
+fn is_host(t: str) -> bool {
+    if t == "localhost" || (t.starts_with("[") && t.ends_with("]") && t.contains(":")) { return true }
+    let parts = t.split(".")
+    if parts.len() < 2 { return false }
+    for p in parts { if p == "" || p.starts_with("-") || p.ends_with("-") { return false } }
+    for b in std.bytes.of_str(t) { if b <= 44 || b == 47 || (b >= 58 && b <= 64) || (b >= 91 && b <= 96 && b != 95) || (b >= 123 && b <= 127) { return false } }
+    let last = parts[parts.len() - 1].clone()
+    // `3.14` is a number and not a computer.
+    if digits(last) { if parts.len() != 4 { return false }; for p in parts { if !digits(p) || p.len() > 3 { return false } } }
+    last.len() > 1 || digits(last)
+}
+
+/// A computer nearby, which seldom has a certificate.
+fn is_near(host: str) -> bool { host == "localhost" || host.ends_with(".local") || host.ends_with(".lan") || host.ends_with(".home.arpa") || host.starts_with("[") || digits(host.replace(".", "")) }
+
+/// This computer itself, where nobody can listen on the way.
+fn is_here(uri: str) -> bool { let h = host_of(uri); h == "localhost" || h.starts_with("localhost:") || (h.starts_with("127.") && digits(h.replace(".", "").replace(":", ""))) || h.starts_with("[::1]") }
+
+/// The address for what was typed.
+fn target(typed: str, engine: u64, home: str) -> str {
+    let t = typed.trim().clone()
+    let low = t.lower()
+    for s in ["http://", "https://", "file://", "about:"] { if low.starts_with(s) { return t.replace(" ", "%20") } }
+    if t.starts_with("/") { return xdg.to_uri(t) }
+    if t.starts_with("~/") { return xdg.to_uri("$home${t[1..t.len()]}") }
+    if t.contains(" ") { return search(t, engine) }
+    let end = t.find("/") catch { _ => t.len() }
+    let host = t[0..end].clone()
+    let port = ""
+    if !host.ends_with("]") && host.contains(":") {
+        let parts = host.split(":")
+        if parts.len() == 2 && digits(parts[1]) { port = parts[1].clone(); host = parts[0].clone() } else { return search(t, engine) }
+    }
+    if is_host(host) || port != "" && host != "" { return "${if is_near(host) { "http" } else { "https" }}://$t" }
+    search(t, engine)
+}
+
+/// The computer in an address.
+fn host_of(uri: str) -> str {
+    let from = uri.find("://") catch { _ => return "" }
+    let rest = uri[from + 3..uri.len()].clone()
+    for stop in ["/", "?", "#"] { let end = rest.find(stop) catch { _ => rest.len() }; rest = rest[0..end].clone() }
+    // What stands before an @ is a name and no computer, whatever it looks like.
+    let parts = rest.split("@")
+    parts[parts.len() - 1].clone()
+}
+
+/// An address without what goes without saying.
+fn short(uri: str) -> str {
+    let t = if uri.starts_with("https://") { uri[8..uri.len()].clone() } else if uri.starts_with("http://") { uri[7..uri.len()].clone() } else { uri.clone() }
+    if t.ends_with("/") && !t[0..t.len() - 1].contains("/") { t[0..t.len() - 1].clone() } else { t }
+}
+
+test "what is typed becomes an address or a search" {
+    let go: fn(str) -> str = { t => target(t, 0, "/home/ana") }
+    assert go("example.org") == "https://example.org" && go(" http://a.b/c d ") == "http://a.b/c%20d" && go("nas.local:8080/x") == "http://nas.local:8080/x"
+    assert go("localhost:3000") == "http://localhost:3000" && go("box:81") == "https://box:81" && go("192.168.1.1") == "http://192.168.1.1" && go("[::1]/a") == "http://[::1]/a"
+    assert go("~/a b.html") == "file:///home/ana/a%20b.html" && go("/etc/hosts") == "file:///etc/hosts"
+    assert go("trees & birds") == "https://duckduckgo.com/?q=trees%20%26%20birds" && go("3.14") == "https://duckduckgo.com/?q=3.14" && go("tree") == "https://duckduckgo.com/?q=tree"
+    assert go("javascript:alert(1)") == "https://duckduckgo.com/?q=javascript%3Aalert%281%29" && go("what?") == "https://duckduckgo.com/?q=what%3F" && go("bücher.example") == "https://bücher.example"
+    assert host_of("https://bank.example@evil.example:444/x") == "evil.example:444" && host_of("about:blank") == "" && host_of("http://a.b?q=://c") == "a.b"
+    assert is_here("http://localhost:3000/") && is_here("http://127.0.0.1") && !is_here("http://localhost.example") && !is_here("http://localhost@b.example")
+    assert short("https://example.org/") == "example.org" && short("http://a.b/c/") == "a.b/c/" && short("file:///x") == "file:///x"
+}

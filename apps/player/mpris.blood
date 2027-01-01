@@ -1,0 +1,122 @@
+/// Lets the media keys, the panel and other programs control the player, as described by MPRIS 2.
+namespace player
+
+const MPRIS_PATH: str = "/org/mpris/MediaPlayer2"
+const MPRIS: str = "org.mpris.MediaPlayer2"
+const MPRIS_PLAYER: str = "org.mpris.MediaPlayer2.Player"
+const PROPS: str = "org.freedesktop.DBus.Properties"
+const MPRIS_XML: str = "<node><interface name=\"org.mpris.MediaPlayer2\"><method name=\"Raise\"/><method name=\"Quit\"/></interface><interface name=\"org.mpris.MediaPlayer2.Player\"><method name=\"Next\"/><method name=\"Previous\"/><method name=\"Pause\"/><method name=\"PlayPause\"/><method name=\"Stop\"/><method name=\"Play\"/><method name=\"Seek\"><arg type=\"x\" direction=\"in\"/></method><method name=\"SetPosition\"><arg type=\"o\" direction=\"in\"/><arg type=\"x\" direction=\"in\"/></method><method name=\"OpenUri\"><arg type=\"s\" direction=\"in\"/></method></interface><interface name=\"org.freedesktop.DBus.Properties\"><method name=\"Get\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"out\"/></method><method name=\"GetAll\"><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"Set\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"in\"/></method></interface></node>"
+
+/// What others ask for.
+enum Wish { Quit, Next, Previous, Run(bool), Toggle, Stop, By(i64), To(i64), Open(str), Volume(f32), Speed(f64) }
+
+/// What others may know, in the units of MPRIS.
+@derive(Eq, Show)
+struct Facts { playing: bool = false, open: bool = false, can_seek: bool = false, more: bool = false, title: str = "", artist: str = "", album: str = "", uri: str = "", length: i64 = 0, volume: f64 = 1.0, rate: f64 = 1.0, track: u64 = 0 }
+
+struct Mpris { bus: Option<dbus.Bus> = .None, said: Facts = Facts {} }
+
+fn Mpris.open(mut m: Mpris) needs { ipc.Sock, std.sys.Clock, std.sys.Env } {
+    let b: Option<dbus.Bus> = try {
+        let c = dbus.Bus.session()?
+        // A second window gets a name of its own.
+        if !c.own("$MPRIS.bloody")? { let _ = c.own("$MPRIS.bloody.instance${std.sys.Clock.wall().ns}")? }
+        .Some(move c)
+    } catch { _ => .None }
+    m.bus = move b
+}
+
+fn Mpris.fd(m: Mpris) -> i32 { if m.bus is .Some(b) { b.conn.fd } else { -1 } }
+
+fn Facts.track_path(f: Facts) -> dbus.Value { dbus.Value.Path(if f.open { "/org/bloody/track/${f.track}" } else { "/org/mpris/MediaPlayer2/TrackList/NoTrack" }) }
+
+fn Facts.about(f: Facts) -> dbus.Value {
+    let all: Vec<(str, dbus.Value)> = [("mpris:trackid", f.track_path())]
+    if f.open {
+        all.push(("xesam:title", dbus.s(f.title))); all.push(("xesam:url", dbus.s(f.uri)))
+        if f.length > 0 { all.push(("mpris:length", dbus.Value.I64(f.length))) }
+        if f.artist != "" { all.push(("xesam:artist", dbus.strings([f.artist.clone()]))) }
+        if f.album != "" { all.push(("xesam:album", dbus.s(f.album))) }
+    }
+    dbus.dict(move all)
+}
+
+fn Facts.player(f: Facts) -> Vec<(str, dbus.Value)> {
+    [("PlaybackStatus", dbus.s(if f.playing { "Playing" } else if f.open { "Paused" } else { "Stopped" })), ("Metadata", f.about()), ("Volume", dbus.Value.F64(f.volume)), ("Rate", dbus.Value.F64(f.rate)), ("MinimumRate", dbus.Value.F64(0.25)), ("MaximumRate", dbus.Value.F64(4.0)), ("CanGoNext", dbus.Value.Bool(f.more)), ("CanGoPrevious", dbus.Value.Bool(f.more)), ("CanPlay", dbus.Value.Bool(f.open)), ("CanPause", dbus.Value.Bool(f.open)), ("CanSeek", dbus.Value.Bool(f.can_seek)), ("CanControl", dbus.Value.Bool(true))]
+}
+
+fn program() -> Vec<(str, dbus.Value)> { [("Identity", dbus.s("Bloody Player")), ("DesktopEntry", dbus.s("bloody-player")), ("CanQuit", dbus.Value.Bool(true)), ("CanRaise", dbus.Value.Bool(false)), ("HasTrackList", dbus.Value.Bool(false)), ("SupportedUriSchemes", dbus.strings(["file", "http", "https"])), ("SupportedMimeTypes", dbus.strings([]))] }
+
+/// Says what has changed since the last time.
+fn Mpris.tell(mut m: Mpris, now: Facts) needs { ipc.Sock } {
+    if now == m.said { return }
+    m.said = now.clone()
+    let Some(b) = std.mem.replace(mut m.bus, .None) else { return }
+    b.emit(MPRIS_PATH, PROPS, "PropertiesChanged", [dbus.s(MPRIS_PLAYER), dbus.dict(now.player()), dbus.strings([])]) catch { _ => { b.close(); return } }
+    m.bus = .Some(move b)
+}
+
+/// Tells others that it jumped.
+fn Mpris.jumped(mut m: Mpris, at: i64) needs { ipc.Sock } {
+    let Some(b) = std.mem.replace(mut m.bus, .None) else { return }
+    b.emit(MPRIS_PATH, MPRIS_PLAYER, "Seeked", [dbus.Value.I64(at / 1000)]) catch { _ => { b.close(); return } }
+    m.bus = .Some(move b)
+}
+
+/// Answers what was asked, and returns what there is to do. `at` is where it plays, in nanoseconds.
+fn Mpris.wishes(mut m: Mpris, at: i64) -> Vec<Wish> needs { ipc.Sock } {
+    let out: Vec<Wish> = []
+    loop {
+        let Some(b) = std.mem.replace(mut m.bus, .None) else { return out }
+        let got = b.next(0) catch { _ => { b.close(); return out } }
+        let Some(c) = got else { m.bus = .Some(move b); return out }
+        if c.kind == dbus.Kind.Call { m.answer(mut b, c, at, mut out) catch { _ => { b.close(); return out } } }
+        m.bus = .Some(move b)
+    }
+}
+
+fn Mpris.answer(m: Mpris, mut b: dbus.Bus, c: dbus.Message, at: i64, mut out: Vec<Wish>) needs { ipc.Sock } fails { dbus.Error } {
+    if c.names("org.freedesktop.DBus.Introspectable", "Introspect") { b.reply(c, [dbus.s(MPRIS_XML)])?; return }
+    if c.iface == PROPS {
+        let (iface, name) = (c.arg(0).text(), c.arg(1).text())
+        let all = if iface == MPRIS { program() } else { m.said.player() }
+        if iface == MPRIS_PLAYER { all.push(("Position", dbus.Value.I64(at / 1000))) }
+        match c.member {
+            "GetAll" => { b.reply(c, [dbus.dict(move all)])?; return }
+            "Get" => for (k, v) in all { if k == name { b.reply(c, [dbus.variant(v.clone())])?; return } }
+            "Set" => {
+                if name == "Volume" { out.push(.Volume(std.num.clamp<f64>(c.arg(2).float(), 0.0, 1.0).to_f32())) }
+                if name == "Rate" { out.push(.Speed(std.num.clamp<f64>(c.arg(2).float(), 0.25, 4.0))) }
+                b.reply(c, [])?
+                return
+            }
+            _ => {}
+        }
+        b.refuse(c, "org.freedesktop.DBus.Error.UnknownProperty", "no such property")?
+        return
+    }
+    let w: Option<Wish> = match c.member {
+        "Raise" => .None
+        "Quit" => .Some(.Quit)
+        "Next" => .Some(.Next)
+        "Previous" => .Some(.Previous)
+        "Play" => .Some(.Run(true))
+        "Pause" => .Some(.Run(false))
+        "PlayPause" => .Some(.Toggle)
+        "Stop" => .Some(.Stop)
+        "Seek" => .Some(.By(c.arg(0).int() * 1000))
+        // For a track that is over it does not count.
+        "SetPosition" => if c.arg(0).text() == m.said.track_path().text() { .Some(.To(c.arg(1).int() * 1000)) } else { .None }
+        "OpenUri" => .Some(.Open(c.arg(0).text()))
+        _ => { b.refuse(c, "org.freedesktop.DBus.Error.UnknownMethod", "no such method")?; return }
+    }
+    if move w is .Some(x) { out.push(move x) }
+    b.reply(c, [])?
+}
+
+test "what others are told" {
+    let said: fn(dbus.Value, str) -> str = { d, key => if d.at(key) is .Some(v) { if v.int(-1) >= 0 { "${v.int()}" } else { v.text() } } else { "-" } }
+    let f = Facts { open: true, title: "T", artist: "A", length: 5000000, track: 3 }
+    assert said(f.about(), "mpris:length") == "5000000" && said(f.about(), "xesam:title") == "T" && f.track_path().text() == "/org/bloody/track/3"
+    assert Facts {}.about().at("xesam:title") is .None && said(dbus.dict(Facts {}.player()), "PlaybackStatus") == "Stopped"
+}

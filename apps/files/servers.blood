@@ -72,6 +72,10 @@ fn State.join(mut s: State, address: str, mut cmds: ui.Cmds<Msg>) needs { ipc.So
         cmds.focus(field_id())
         return
     }
+    s.join_to(spec, mut cmds)
+}
+
+fn State.join_to(mut s: State, spec: system.Spec, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
     s.dialog = .None
     s.path = .None
     s.wrong = ""
@@ -86,7 +90,7 @@ fn State.heard(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.E
     if s.gv.news() {
         s.places = s.all_places()
         // The folder went away with its drive or server.
-        if !s.in_trash() && !s.loading && s.list.dir != "" && s.lost() { let note = s.note.clone(); s.past.clear(); s.go(xdg.home(), mut cmds); s.note = note }
+        if s.in_folder() && !s.loading && s.list.dir != "" && s.lost() { let note = s.note.clone(); s.past.clear(); s.go(xdg.home(), mut cmds); s.note = note }
     }
     if s.gv.riddle is .Some(r) && !had {
         s.user = r.user.clone()

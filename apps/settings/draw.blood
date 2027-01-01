@@ -1,9 +1,21 @@
 /// How the settings look: the list of pages, the parts pages are made of, and the dialogs.
 namespace settings
 
+fn menus(s: State) -> shell.Menus<Msg> {
+    let m = shell.Menus.new<Msg>()
+    m.menu(s.t("menu.file"))
+    m.item(s.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(s.t("settings.pages"))
+    for (p, name, _) in PAGES { if s.has_page(p) { m.tick(s.t("settings.$name"), "", p == s.page, .Page(p)) } }
+    m
+}
+
+/// Bluetooth and the firewall only show where there is one.
+fn State.has_page(s: State, p: Page) -> bool { !(p is .Bluetooth && s.air is .None) && !(p is .Firewall && !s.fire.there) }
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    s.ctx.root(mut v, 0.0) { mut v =>
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), s.picker is .None && s.ask is .None, { move a => Msg.Bar(move a) }, { mut v =>
         v.stack("all", ui.Box { h: .Fill }) { mut v =>
             if s.picker is .Some(p) { p.draw(mut v, "paper", s.ctx.tr, look, s.pics, { move a => Msg.PaperPick(move a) }) } else {
                 v.row("main", ui.Box { h: .Fill }) { mut v =>
@@ -25,7 +37,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
             v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
         }
-    }
+    })
 }
 
 fn pages(mut v: ui.View<Msg>, s: State) {
@@ -35,9 +47,7 @@ fn pages(mut v: ui.View<Msg>, s: State) {
     let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets.all(8.0) })
     v.scroll("nav", ui.Box { style: st, w: .Fixed { pt: NAV }, h: .Fill, gap: 2.0 }) { mut v =>
         for (p, name, symbol) in PAGES {
-            // Bluetooth only shows where there is some.
-            if p is .Bluetooth && s.air is .None { continue }
-            if p is .Firewall && !s.fire.there { continue }
+            if !s.has_page(p) { continue }
             let on = p == s.page
             let bg = if on { ui.Color.over_srgb(ground, look.accent, 0.28) } else { ground }
             v.stack(name, ui.Box { h: .Fixed { pt: 36.0 } }) { mut v =>

@@ -6,5 +6,6 @@ Package {
         Dep { name: "dbus" }
         Dep { name: "wl" }
         Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
     ]
 }

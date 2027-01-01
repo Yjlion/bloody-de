@@ -1,0 +1,11 @@
+/// `media`: plays video and sound with GStreamer on a thread of its own.
+Package {
+    name: "media"
+    ffi: Ffi {
+        symbols: ["bloody_media_*"]
+        linux: Link {
+            c_sources: ["media.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+            libs: ["gstreamer-1.0", "gstapp-1.0", "gstvideo-1.0", "gstaudio-1.0", "gstpbutils-1.0", "gsttag-1.0", "gstbase-1.0", "gobject-2.0", "glib-2.0"]
+        }
+    }
+}

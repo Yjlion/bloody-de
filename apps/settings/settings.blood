@@ -15,7 +15,7 @@ const PAGES: [(Page, str, str); 18] = [
 ]
 
 /// What a list of choices is for.
-enum What { Language, Layout, Zone, Mode(u64), Turn(u64), Fit, Lock, Dark, Program(u64), Startup, Proxy, Printer(system.Choice), LogUnit, LogLevel, LogPeriod, FireDefault, FireShown, FireFace(str), FireAllow }
+enum What { Language, Layout, Zone, Mode(u64), Turn(u64), Fit, Lock, Dark, Program(u64), Startup, Proxy, Printer(system.Choice), LogUnit, LogLevel, LogPeriod, FireDefault, FireShown, FireFace(str), FireAllow, Icons, Pointer }
 
 struct Chooser { what: What, title: str, all: Vec<(str, str)>, now: str, find: str = "", at: u64 = 0 }
 
@@ -42,7 +42,8 @@ enum Ask {
 
 struct Wire { title: str, profile: str, device: str, point: str, active: str, wifi: bool, address: system.Address, wrong: str = "" }
 
-struct Adding { found: Vec<system.Found> = [], looking: bool = true, uri: str = "", name: str = "" }
+/// `found` has those of CUPS and others.
+struct Adding { found: Vec<system.Found> = [], cups: Vec<system.Found> = [], looking: bool = true, uri: str = "", name: str = "" }
 
 /// What an answer from the system bus is about.
 enum Wait { Pair(str), Connect(str), Address { profile: str, device: str }, Found, Printer, Other }
@@ -57,6 +58,7 @@ enum Net { Wifi, Air, Hidden, HiddenGo, Join, Use, Leave, Forget, Save, Manual, 
 enum Print { Add, Again, Go, Main, Test, Pause, Drop, DropSure }
 
 enum Msg {
+    Bar(shell.BarAct)
     Settings
     Window(ui.WindowInfo)
     Page(Page)
@@ -138,6 +140,7 @@ enum Msg {
     Svc(SvcMsg)
     Log(LogMsg)
     Fire(FireMsg)
+    Near(NearMsg)
 }
 
 struct State {
@@ -196,6 +199,7 @@ struct State {
     svc: SvcPage
     logs: LogPage
     fire: FirePage
+    near: NearPage
 }
 
 /// Kinds of files and addresses with the message for each. The first kind stands for the others.
@@ -224,7 +228,7 @@ fn State.saved(mut s: State, ok: bool, mut cmds: ui.Cmds<Msg>) { if !ok { s.fail
 
 // ---- Lists of choices
 
-fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
     let all: Vec<(str, str)> = []
     let now = ""
     let title = ""
@@ -276,6 +280,13 @@ fn State.choose(mut s: State, move what: What, mut cmds: ui.Cmds<Msg>) needs { s
             now = if what is .FireDefault { s.fire.list.zone.clone() } else { s.fire.list.shown.clone() }
             if what is .FireFace(face) { for (i, z) in s.fire.list.active { if i == face { now = z.clone() } } }
         }
+        .Icons | .Pointer => {
+            let pointers = what is .Pointer
+            title = if pointers { "looks.cursors" } else { "looks.icons" }
+            all.push(("", s.t("looks.own_theme")))
+            for p in xdg.list_themes(pointers) { if p.0 != "Bloody" { all.push((p.0.clone(), p.1.clone())) } }
+            now = if pointers { s.ctx.settings.cursor_theme.clone() } else { s.ctx.settings.icon_theme.clone() }
+        }
         .FireAllow => { title = "firewall.allow"; for k in s.fire.list.known { if !s.fire.list.services.contains(k) { all.push((k.clone(), k.clone())) } } }
     }
     if all.len() == 0 { return }
@@ -316,6 +327,8 @@ fn State.pick(mut s: State, move what: What, id: str, mut cmds: ui.Cmds<Msg>) ne
         .FireShown => s.fire.list.show(id)
         .FireFace(face) => s.fire_face(face, id, mut cmds)
         .FireAllow => s.fire.list.allow(id, true)
+        .Icons => s.saved(shell.save_text("appearance.icon_theme", id), mut cmds)
+        .Pointer => s.saved(shell.save_text("appearance.cursor_theme", id), mut cmds)
     }
 }
 
@@ -469,7 +482,8 @@ fn State.answered(mut s: State, m: dbus.Message, mut cmds: ui.Cmds<Msg>) needs {
         }
         .Address { profile, device } => if bad { s.failed(m.arg(0).text(), mut cmds) } else { s.order(.Use { profile, device, point: "" }, mut cmds) }
         .Found => {
-            s.adding({ mut a => a.looking = false; if !bad { a.found = system.read_found(m) } })
+            s.adding({ mut a => a.looking = false; if !bad { a.cups = system.read_found(m) } })
+            s.near_printers()
             if bad { s.failed(m.arg(0).text(), mut cmds) }
         }
         .Printer => { let what = m.arg(0).text(); if what != "" { s.failed(what, mut cmds) }; s.read_printers() }
@@ -583,10 +597,10 @@ fn State.read_printers(mut s: State) needs { ipc.Sock } { if s.cups { s.printing
 
 fn State.printer_now(s: State) -> Option<system.Printer> { for p in s.printing.printers { if p.name == s.printer { return .Some(p.clone()) } }; .None }
 
-fn State.print_do(mut s: State, what: Print, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Fs, std.sys.Process } {
+fn State.print_do(mut s: State, what: Print, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     match what {
-        .Add => { s.ask = .NewPrinter(Adding {}); s.send(system.find_printers(8), .Found); cmds.focus(panel_id("uri")) }
-        .Again => { s.adding({ mut a => a.looking = true; a.found.clear() }); s.send(system.find_printers(8), .Found) }
+        .Add => { s.ask = .NewPrinter(Adding {}); if s.near.there { s.near.net.open(); s.near.net.look(system.NEAR_PRINTERS) }; s.send(system.find_printers(8), .Found); cmds.focus(panel_id("uri")) }
+        .Again => { s.adding({ mut a => a.looking = true; a.cups.clear() }); s.near_printers(); s.send(system.find_printers(8), .Found) }
         .Go => if s.ask is .NewPrinter(a) && a.uri.contains("://") {
             let label = if a.name.trim() == "" { "Printer" } else { a.name.trim().clone() }
             let uri = a.uri.trim().clone()
@@ -650,12 +664,17 @@ fn State.enter(mut s: State, p: Page) needs { ipc.Sock, std.sys.Clock, std.sys.E
     }
     if left is .Services && !(p is .Services) { s.svc.list.close() }
     if left is .Logs && !(p is .Logs) { s.logs.ask.stop() }
-    if left is .Firewall && !(p is .Firewall) { s.fire.list.close() }
+    if left is .Firewall || left is .Network { s.fire.list.close() }
+    if left is .Network || left is .Printers { s.near.net.close() }
     match p {
         .Services => { let own = s.svc.own; s.svc.list.open(own); s.svc_filter() }
         .Logs => s.log_read()
-        .Firewall => { s.read_services(); s.fire.list.open() }
-        .Network => { s.read_services(); s.scan() }
+        .Firewall => { s.read_services(); s.fire.list.shy = false; s.fire.list.open() }
+        .Network => {
+            s.read_services()
+            s.scan()
+            if s.near.there { s.near.net.open(); if s.fire.there { s.fire.list.shy = true; s.fire.list.open() } }
+        }
         .Bluetooth => s.read_services()
         .Clock => { s.read_services(); s.read_clock(); s.fill_clock() }
         .Screens => s.displays_ask.start(system.displays_command())
@@ -717,10 +736,11 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Settings => if s.ctx.refresh() { let p = s.page; if p is .Startup || p is .Programs || p is .About || p is .Wallpaper { s.enter(p) }; s.accent = shell.color_text(s.ctx.settings.accent); s.paper_color = shell.color_text(s.ctx.settings.wallpaper_color) }
         .Window(info) => {
             s.w = info.w
-            s.h = info.h
+            s.ctx.bar.tall = info.h
             // The panel names a network that somebody wants to join.
             if s.wanted != "" && s.net is .Some(n) { let w = s.wanted.clone(); s.wanted = ""; for i in 0..n.wifi.len() { if n.wifi[i].name == w { cmds.send(.Wifi(i)) } } }
         }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
         .Page(p) => if !(p == s.page) {
             s.ask = .None
             // Whoever comes from a service sees only its entries, whoever comes from here all of them.
@@ -856,8 +876,10 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Svc(m) => s.svc_do(move m, mut cmds)
         .Log(m) => s.log_do(move m, mut cmds)
         .Fire(m) => s.fire_do(move m, mut cmds)
+        .Near(m) => s.near_do(m, mut cmds)
     }
     if s.bus_waiting() { s.news(mut cmds) }
+    s.h = s.ctx.bar.room()
     s.fit_lists()
     if std.mem.replace(mut s.picker, .None) is .Some(q) { let p = move q; p.resize(s.w, s.h); p.list.prepare(s.ctx.tr, shell.local_now().date); s.picker = .Some(move p) }
 }
@@ -885,6 +907,7 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
         displays_ask: system.Ask.new(), printing_ask: system.Ask.new(), choices_ask: system.Ask.new()
         svc: SvcPage { list: system.Services.new(), rows: kit.Rows {} }, logs: LogPage { q: system.LogQuery {}, rows: kit.Rows { step: 28.0 }, ask: system.Ask.new() }
         fire: FirePage { list: system.Firewall.new(), there: system.has_firewall() }
+        near: NearPage { net: system.Avahi.new(), there: system.has_avahi() }
     }
     let bus: Option<dbus.Bus> = try { .Some(dbus.Bus.system()?) } catch { _ => .None }
     if move bus is .Some(b) {
@@ -912,6 +935,7 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
             if s.choices_ask.fd() >= 0 { sh.fd(s.choices_ask.fd(), .Options) }
             if s.svc.list.fd() >= 0 { sh.fd(s.svc.list.fd(), .Svc(.News)); sh.every("services", std.time.millis(5000), .Svc(.Again)) }
             if s.logs.ask.fd() >= 0 { sh.fd(s.logs.ask.fd(), .Log(.News)) }
+            if s.near.net.fd() >= 0 { sh.fd(s.near.net.fd(), .Near(.News)) }
             if s.fire.list.fd() >= 0 { sh.fd(s.fire.list.fd(), .Fire(.News)) }
             if s.sound is .Some(a) && a.fd() >= 0 { sh.fd(a.fd(), .Audio) }
             if s.ask is .Keep(_) { sh.every("tick", std.time.millis(1000), .Tick) }
@@ -922,6 +946,7 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
         let title = s.t("settings.title")
         let waiting = s.pics.waiting()
         let _ = r.with_window(ui.app.MAIN, { mut w =>

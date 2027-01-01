@@ -17,7 +17,7 @@ def copy(files, into):
     for f in files:
         src, dst = stage / f, into / f
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst) if src.is_dir() else shutil.copy2(src, dst)
+        shutil.copytree(src, dst, symlinks=True) if src.is_dir() else shutil.copy2(src, dst, follow_symlinks=False)
 
 def check_complete():
     """Every staged file belongs to exactly one package."""
@@ -30,6 +30,25 @@ def check_complete():
     for x in stage.rglob("*"):
         if x.is_file() and len(owners.get(x, [])) != 1: sys.exit(f"{x.relative_to(stage)} is in {owners.get(x, 'no package')}")
 
+def legal(p):
+    """The licence text that goes with a package."""
+    mit = (ROOT / "LICENSE").read_text()
+    if not p.get("license", "").startswith("GPL"): return mit
+    return f"""This program is linked with Poppler, which is under the GNU General Public License.
+The program as a whole is therefore passed on under {p["license"]}:
+
+It is free software; you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation; either version 2 of
+the License, or (at your option) any later version. It comes WITHOUT ANY WARRANTY.
+
+The full text of the licence is in /usr/share/common-licenses/GPL-2 on Debian and in
+/usr/share/licenses/spdx/GPL-2.0-or-later.txt on Arch, and at https://www.gnu.org/licenses/.
+The source code is at {URL}.
+
+Our own source files are also under this licence:
+
+{mit}"""
+
 def debian(work):
     (work / "debian").mkdir()
     (work / "debian/control").write_text("Source: bloody-de\n\nPackage: bloody-de\nArchitecture: any\n")
@@ -39,7 +58,7 @@ def debian(work):
         copy(p["files"], root)
         doc = root / "usr/share/doc" / name
         doc.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "LICENSE", doc / "copyright")
+        (doc / "copyright").write_text(legal(p))
         for f in root.rglob("*"): f.chmod(0o755 if f.is_dir() or f.stat().st_mode & 0o100 else 0o644)
         meta = root / "DEBIAN"
         meta.mkdir()
@@ -81,7 +100,8 @@ def arch(work):
             (work / f"{name}.install").write_text("post_install() {\n    post_upgrade\n" + (f"    echo {shlex.quote(p['note'])}\n" if "note" in p else "") + "}\npost_upgrade() {\n    " + p.get("after_install", ":") + "\n}\n")
             text += f"    install={name}.install\n"
         for f in p["files"]: text += f"    install -d \"$pkgdir/{os.path.dirname(f)}\"; cp -r --no-preserve=ownership {shlex.quote(str(stage / f))} \"$pkgdir/{f}\"\n"
-        text += f"    install -Dm644 {shlex.quote(str(ROOT / 'LICENSE'))} \"$pkgdir/usr/share/licenses/{name}/LICENSE\"\n}}\n"
+        (work / f"{name}.licence").write_text(legal(p))
+        text += f"    install -Dm644 {shlex.quote(str(work / (name + '.licence')))} \"$pkgdir/usr/share/licenses/{name}/LICENSE\"\n}}\n"
     (work / "PKGBUILD").write_text(text)
     run("makepkg", "-f", "--nodeps", cwd=work, env={**os.environ, "PKGDEST": str(out), "PACKAGER": WHO, "BUILDDIR": str(work / "build")}, stdout=subprocess.DEVNULL)
 

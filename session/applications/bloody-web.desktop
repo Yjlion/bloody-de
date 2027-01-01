@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Application
+Name=Web
+Name[es]=Web
+Name[fr]=Web
+Name[de]=Web
+Name[pt_BR]=Web
+Name[ru]=Веб
+Name[ar]=الويب
+Name[he]=אינטרנט
+Name[zh_CN]=网络浏览器
+Name[ja]=ウェブ
+Exec=bloody-web %U
+Icon=bloody-web
+Categories=Network;WebBrowser;
+Keywords=browser;internet;web;www;html;search;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;
+Actions=private;
+
+[Desktop Action private]
+Name=New private window
+Name[es]=Nueva ventana privada
+Name[fr]=Nouvelle fenêtre privée
+Name[de]=Neues privates Fenster
+Name[pt_BR]=Nova janela privativa
+Name[ru]=Новое приватное окно
+Name[ar]=نافذة خاصة جديدة
+Name[he]=חלון פרטי חדש
+Name[zh_CN]=新建隐私窗口
+Name[ja]=新しいプライベートウィンドウ
+Exec=bloody-web --private %U

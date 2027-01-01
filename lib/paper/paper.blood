@@ -1,0 +1,351 @@
+/// Documents as pages. A second copy of the program reads the file and draws (`serve`), and `Desk` talks to it, so that
+/// a damaged file cannot take the window with it.
+///
+/// What is asked are lines, what is answered are lines with the length of the bytes that follow at their end. Parts
+/// of a line are separated by 0x1f.
+namespace paper
+
+pub extern service Engine {
+    priv fn open(path: [u8], password: [u8]) -> i64 = "bloody_paper_open"
+    priv fn ask(what: i32, page: i32) -> i64 = "bloody_paper_ask"
+    priv fn file(name: [u8], most: u64) -> i64 = "bloody_paper_file"
+    priv fn size() -> u64 = "bloody_paper_size"
+    priv fn take(mut out: [u8]) = "bloody_paper_take"
+    priv fn layout(font: f64) = "bloody_paper_layout"
+    priv fn picture(name: [u8], page: i32, w: i32, h: i32, px: [u8]) = "bloody_paper_picture"
+    priv fn draw(page: i32, w: i32, h: i32, mut out: [u8]) -> i32 = "bloody_paper_draw"
+    priv fn print(page: i32, path: [u8]) -> i32 = "bloody_paper_print"
+}
+
+/// The first argument of the second copy.
+pub const WORKER: str = "--paper-worker"
+
+const PAGES: i32 = 0
+const CONTENTS: i32 = 1
+const LINKS: i32 = 2
+const LAYER: i32 = 3
+const WANTS: i32 = 4
+const SHEETS: i32 = 5
+const NAMES: i32 = 6
+
+@derive(Copy, Eq)
+pub enum Kind { Pdf, Book, Comic }
+
+pub struct Box { pub l: f32, pub t: f32, pub r: f32, pub b: f32 }
+
+/// An entry of the contents; page -1 if it leads nowhere.
+pub struct Entry { pub depth: u64, pub page: i64, pub y: f32, pub title: str }
+
+pub struct Link { pub area: Box, pub page: i64, pub y: f32, pub address: str }
+
+/// The text of a page, where each character begins in it, and where it is on the page.
+pub struct Layer { pub text: str, pub starts: Vec<u64>, pub boxes: Vec<Box> }
+
+pub enum News {
+    Opened { kind: Kind, from_right: bool, title: str }
+    /// The size of each page in points.
+    Pages(Vec<(f32, f32)>)
+    Contents(Vec<Entry>)
+    Page { page: u64, w: u32, h: u32, px: Vec<u8> }
+    Text { page: u64, layer: Layer }
+    Links { page: u64, all: Vec<Link> }
+    Found { page: u64, count: u64 }
+    Printed(bool)
+    /// Why is one of password, broken, protected, unknown.
+    Refused(str)
+    /// The helper went away without a word.
+    Gone
+}
+
+// ---- The copy that does the work
+
+fn answer() -> Vec<u8> needs { Engine } {
+    let n = Engine.size()
+    if n == 0 { return Vec.new<u8>() }
+    let b: Vec<u8> = Vec.filled(n, 0u8)
+    Engine.take(mut b)
+    b
+}
+
+fn lines_of(what: i32, page: i32) -> Vec<str> needs { Engine } {
+    let _ = Engine.ask(what, page)
+    let out: Vec<str> = []
+    for l in std.text.from_utf8_lossy(answer()).split("\n") { if l != "" { out.push(l.clone()) } }
+    out
+}
+
+fn say(head: [str], body: [u8]) -> bool needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    for h in head { b.push_str(h); b.push_byte(0x1f) }
+    b.push_str("${body.len()}\n")
+    try { std.sys.Stdio.write_out(b.view_of())?; if body.len() > 0 { std.sys.Stdio.write_out(body)? }; true } catch { _ => false }
+}
+
+fn file_of(name: str, most: u64) -> Vec<u8> needs { Engine } { if Engine.file(std.bytes.of_str(name), most) < 0 { Vec.new<u8>() } else { answer() } }
+
+fn is_svg(name: str) -> bool { name.lower().ends_with(".svg") }
+
+/// The size of a picture from the beginning of its file.
+fn size_in(name: str) -> Option<(u32, u32)> needs { Engine } {
+    if is_svg(name) { return if shell.decode_picture(file_of(name, 0), true, 800, 800) is .Some(p) { .Some((p.w, p.h)) } else { .None } }
+    for most in [65536u64, 0u64] {
+        let head: Option<image.Header> = try { .Some(image.inspect(file_of(name, most), image.Caps.default())?) } catch { _ => .None }
+        if head is .Some(h) { return .Some((h.w, h.h)) }
+    }
+    .None
+}
+
+fn show_pages() needs { Engine, std.sys.Stdio } {
+    let _ = Engine.ask(PAGES, 0)
+    let _ = say(["pages"], answer())
+    let _ = Engine.ask(CONTENTS, 0)
+    let _ = say(["contents"], answer())
+}
+
+/// Hands over the pictures that a page needs.
+fn fill(kind: i64, page: i32, side: u32) needs { Engine } {
+    if kind == 1 { for n in lines_of(WANTS, page) { if shell.decode_picture(file_of(n, 0), is_svg(n), 1600, 1600) is .Some(p) { Engine.picture(std.bytes.of_str(n), 0, p.w.to_i32(), p.h.to_i32(), p.pixels) } } }
+    if kind == 2 {
+        let all = lines_of(SHEETS, 0)
+        if page.to_u64() >= all.len() { return }
+        let n = all[page.to_u64()].clone()
+        if shell.decode_picture(file_of(n, 0), is_svg(n), side, side) is .Some(p) { Engine.picture(std.bytes.of_str(n), page, p.w.to_i32(), p.h.to_i32(), p.pixels) }
+    }
+}
+
+fn read_layer(b: [u8]) -> Layer {
+    let out = Layer { text: "", starts: [], boxes: [] }
+    if b.len() < 4 { return out }
+    let n = std.bytes.load_u32_le(b, 0).to_u64()
+    if 4 + n > b.len() { return out }
+    out.text = std.text.from_utf8_lossy(b[4..4 + n])
+    let at: u64 = 0
+    for c in out.text.chars() { out.starts.push(at); let u: u32 = c; at += if u < 0x80 { 1 } else if u < 0x800 { 2 } else if u < 0x10000 { 3 } else { 4 } }
+    let num: fn([u8], u64) -> f32 = { b, at => let u = std.bytes.load_u32_le(b, at); (if u < 0x80000000 { u.to_f32() } else { 0.0 - (0xffffffff - u).to_f32() }) * 0.01 }
+    let p = 4 + n
+    while p + 16 <= b.len() { out.boxes.push(Box { l: num(b, p), t: num(b, p + 4), r: num(b, p + 8), b: num(b, p + 12) }); p += 16 }
+    if out.boxes.len() != out.starts.len() { out.text = ""; out.starts.clear(); out.boxes.clear() }
+    out
+}
+
+/// Letters for comparing: small, and any space or line break is a space.
+fn plain(t: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in t.chars() { let u: u32 = std.text.lower_char(c); out.push(if u <= 32 || u == 0xa0 || u == 0x2028 { 32 } else { u }) }
+    out
+}
+
+/// Where `want` is in the text of a page: the first character and the one after the last.
+pub fn Layer.find(l: Layer, want: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (all, some) = (plain(l.text), plain(want))
+    if some.len() == 0 || all.len() < some.len() { return out }
+    let i: u64 = 0
+    while i + some.len() <= all.len() {
+        let same = true
+        for k in 0..some.len() { if all[i + k] != some[k] { same = false; break } }
+        if same { out.push((i, i + some.len())); i += some.len() } else { i += 1 }
+    }
+    out
+}
+
+/// The text from one character up to another.
+pub fn Layer.cut(l: Layer, from: u64, to: u64) -> str {
+    if from >= to || from >= l.starts.len() { return "" }
+    l.text[l.starts[from]..(if to < l.starts.len() { l.starts[to] } else { l.text.len() })].clone()
+}
+
+/// The character nearest to a place on the page.
+pub fn Layer.at(l: Layer, x: f32, y: f32) -> u64 {
+    let best: u64 = 0
+    let near: f32 = 1.0e12
+    for i in 0..l.boxes.len() {
+        let b = l.boxes[i]
+        let dx = std.num.max<f32>(std.num.max<f32>(b.l - x, x - b.r), 0.0)
+        let dy = std.num.max<f32>(std.num.max<f32>(b.t - y, y - b.b), 0.0)
+        // The line counts for more than the place in it.
+        let d = dx * dx + dy * dy * 16.0
+        if d < near { near = d; best = if dx > 0.0 && x > b.r { i + 1 } else if x > (b.l + b.r) * 0.5 { i + 1 } else { i } }
+    }
+    best
+}
+
+/// Boxes around the characters from one up to another, one for each stretch of a line.
+pub fn Layer.marks(l: Layer, from: u64, to: u64) -> Vec<Box> {
+    let out: Vec<Box> = []
+    for i in from..std.num.min<u64>(to, l.boxes.len()) {
+        let b = l.boxes[i]
+        if b.r <= b.l { continue }
+        if out.len() > 0 {
+            let o = out[out.len() - 1]
+            let mid = (b.t + b.b) * 0.5
+            if mid > o.t && mid < o.b && b.l < o.r + (b.b - b.t) && b.r > o.l - (b.b - b.t) {
+                out[out.len() - 1] = Box { l: std.num.min<f32>(o.l, b.l), t: std.num.min<f32>(o.t, b.t), r: std.num.max<f32>(o.r, b.r), b: std.num.max<f32>(o.b, b.b) }
+                continue
+            }
+        }
+        out.push(Box { l: b.l, t: b.t, r: b.r, b: b.b })
+    }
+    out
+}
+
+fn num(t: str) -> i32 { std.num.parse_i32(t) catch { _ => 0 } }
+
+/// Answers until nobody asks any more.
+pub fn serve() needs { Engine, std.sys.Stdio } {
+    let rx = std.bytes.Bytes.new()
+    let kind: i64 = -9
+    loop {
+        let end: Option<u64> = .None
+        for i in 0..rx.len() { if rx.byte(i) == '\n' { end = .Some(i); break } }
+        let Some(stop) = end else {
+            let n: u64 = std.sys.Stdio.read_in(mut rx) catch { _ => 0 }
+            if n == 0 { return }
+            continue
+        }
+        let w: Vec<str> = []
+        for x in std.text.from_utf8_lossy(rx.view_range(0, stop)).split("\u{1f}") { w.push(x.clone()) }
+        rx.consume(stop + 1)
+        while w.len() < 5 { w.push("") }
+        let page = num(w[1])
+        match w[0] {
+            "open" => {
+                kind = Engine.open(std.bytes.of_str(w[1]), std.bytes.of_str(w[2]))
+                if kind < 0 { let _ = say(["refused", if kind == -1 { "password" } else if kind == -3 { "protected" } else if kind == -4 { "unknown" } else { "broken" }], []); continue }
+                let about: str = std.text.from_utf8_lossy(answer())
+                let _ = say(["opened", if kind == 0 { "pdf" } else if kind == 1 { "book" } else { "comic" }, about[0..1].clone(), about[1..about.len()].clone()], [])
+                let i: i32 = 0
+                if kind > 0 { for n in lines_of(if kind == 1 { NAMES } else { SHEETS }, 0) { if size_in(n) is .Some((pw, ph)) { Engine.picture(std.bytes.of_str(n), i, pw.to_i32(), ph.to_i32(), []) }; i += 1 } }
+                if kind == 1 { Engine.layout(std.num.parse_f64(w[3]) catch { _ => 11.0 }) }
+                show_pages()
+            }
+            "layout" => { Engine.layout(std.num.parse_f64(w[1]) catch { _ => 11.0 }); show_pages() }
+            "draw" => {
+                let (pw, ph) = (num(w[2]), num(w[3]))
+                if pw < 1 || ph < 1 || pw > 20000 || ph > 20000 { continue }
+                let px: Vec<u8> = Vec.filled(pw.to_u64() * ph.to_u64() * 4, 255u8)
+                fill(kind, page, std.num.max<i32>(pw, ph).to_u32())
+                let _ = Engine.draw(page, pw, ph, mut px)
+                if !say(["page", "$page", "$pw", "$ph"], px) { return }
+            }
+            "layer" => {
+                let _ = Engine.ask(LAYER, page); let _ = say(["text", "$page"], answer())
+                let _ = Engine.ask(LINKS, page); let _ = say(["links", "$page"], answer())
+            }
+            "find" => { let _ = Engine.ask(LAYER, page); let _ = say(["found", "$page", "${read_layer(answer()).find(w[2]).len()}"], []) }
+            "print" => {
+                let path = std.bytes.of_str(w[1])
+                let good = Engine.print(-1, path) == 0
+                for p in num(w[2])..num(w[3]) { if good { fill(kind, p, 3000); good = Engine.print(p, path) == 0 } }
+                let _ = say(["printed", if Engine.print(-2, path) == 0 && good { "1" } else { "0" }], [])
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- The side of the window
+
+pub struct Desk { priv conn: Option<ipc.Conn> = .None }
+
+pub fn Desk.new() -> Desk { Desk {} }
+
+/// Readable when there is news.
+pub fn Desk.fd(d: Desk) -> i32 { if d.conn is .Some(c) { c.fd } else { -1 } }
+
+pub fn Desk.close(mut d: Desk) needs { ipc.Sock } { if std.mem.replace(mut d.conn, .None) is .Some(c) { c.close() } }
+
+fn Desk.say(mut d: Desk, words: [str]) needs { ipc.Sock } {
+    let Some(c) = std.mem.replace(mut d.conn, .None) else { return }
+    let b = std.bytes.Bytes.new()
+    for i in 0..words.len() { if i > 0 { b.push_byte(0x1f) }; b.push_str(words[i].replace("\n", " ").replace("\u{1f}", " ")) }
+    b.push_byte('\n')
+    c.send(b.view_of()) catch { _ => {} }
+    d.conn = .Some(move c)
+}
+
+/// Starts over with a file. The font size in points only matters for books.
+pub fn Desk.open(mut d: Desk, path: str, password: str, font: f64) needs { ipc.Sock } {
+    d.close()
+    let c = ipc.Conn.spawn(["/proc/self/exe", WORKER]) catch { _ => return }
+    d.conn = .Some(move c)
+    d.say(["open", path.clone(), password.clone(), "$font"])
+}
+
+pub fn Desk.layout(mut d: Desk, font: f64) needs { ipc.Sock } { d.say(["layout", "$font"]) }
+pub fn Desk.draw(mut d: Desk, page: u64, w: u64, h: u64) needs { ipc.Sock } { d.say(["draw", "$page", "$w", "$h"]) }
+/// Asks for the text and the links of a page.
+pub fn Desk.read(mut d: Desk, page: u64) needs { ipc.Sock } { d.say(["layer", "$page"]) }
+pub fn Desk.find(mut d: Desk, page: u64, text: str) needs { ipc.Sock } { d.say(["find", "$page", text.clone()]) }
+/// Writes the pages from one up to another into a new PDF file.
+pub fn Desk.print(mut d: Desk, path: str, from: u64, to: u64) needs { ipc.Sock } { d.say(["print", path.clone(), "$from", "$to"]) }
+
+pub fn Desk.news(mut d: Desk) -> Vec<News> needs { ipc.Sock } {
+    let out: Vec<News> = []
+    let Some(c) = std.mem.replace(mut d.conn, .None) else { return out }
+    let gone = false
+    for _ in 0..512 { let more: bool = c.fill(0) catch { _ => { gone = true; false } }; if !more { break } }
+    loop {
+        let end: Option<u64> = .None
+        for i in 0..std.num.min<u64>(c.rx.len(), 8192) { if c.rx.byte(i) == '\n' { end = .Some(i); break } }
+        let Some(stop) = end else { break }
+        let w: Vec<str> = []
+        for x in std.text.from_utf8_lossy(c.rx.view_range(0, stop)).split("\u{1f}") { w.push(x.clone()) }
+        let n: u64 = std.num.parse_u64(w[w.len() - 1]) catch { _ => 0 }
+        if c.rx.len() < stop + 1 + n { break }
+        if understand(w, c.rx.view_range(stop + 1, stop + 1 + n)) is .Some(x) { out.push(move x) }
+        c.rx.consume(stop + 1 + n)
+    }
+    if gone { c.close(); out.push(.Gone) } else { d.conn = .Some(move c) }
+    out
+}
+
+fn fields(body: [u8]) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for l in std.text.from_utf8_lossy(body).split("\n") { let w: Vec<str> = []; for x in l.split("\u{1f}") { w.push(x.clone()) }; if w.len() > 1 { out.push(move w) } }
+    out
+}
+
+fn understand(w: Vec<str>, body: [u8]) -> Option<News> {
+    let page = if w.len() > 2 { num(w[1]).to_i64().to_u64() } else { 0 }
+    match w[0] {
+        "opened" => if w.len() >= 5 { .Some(.Opened { kind: match w[1] { "pdf" => .Pdf, "book" => .Book, _ => .Comic }, from_right: w[2] == "1", title: w[3].clone() }) } else { .None }
+        "refused" => .Some(.Refused(w[1].clone()))
+        "pages" => {
+            let all: Vec<(f32, f32)> = []
+            let i: u64 = 0
+            while i + 8 <= body.len() { all.push((std.num.max<f32>(std.bytes.load_u32_le(body, i).to_f32() * 0.01, 1.0), std.num.max<f32>(std.bytes.load_u32_le(body, i + 4).to_f32() * 0.01, 1.0))); i += 8 }
+            .Some(.Pages(move all))
+        }
+        "contents" => {
+            let all: Vec<Entry> = []
+            for f in fields(body) { if f.len() == 4 { all.push(Entry { depth: num(f[0]).to_u64(), page: num(f[1]).to_i64(), y: num(f[2]).to_f32(), title: f[3].clone() }) } }
+            .Some(.Contents(move all))
+        }
+        "page" => if w.len() == 5 { .Some(.Page { page, w: num(w[2]).to_u32(), h: num(w[3]).to_u32(), px: body.to_vec() }) } else { .None }
+        "text" => .Some(.Text { page, layer: read_layer(body) })
+        "links" => {
+            let all: Vec<Link> = []
+            for f in fields(body) { if f.len() == 7 { all.push(Link { area: Box { l: num(f[0]).to_f32(), t: num(f[1]).to_f32(), r: num(f[2]).to_f32(), b: num(f[3]).to_f32() }, page: num(f[4]).to_i64(), y: num(f[5]).to_f32(), address: f[6].clone() }) } }
+            .Some(.Links { page, all })
+        }
+        "found" => if w.len() == 4 { .Some(.Found { page, count: num(w[2]).to_u64() }) } else { .None }
+        "printed" => .Some(.Printed(w[1] == "1"))
+        _ => .None
+    }
+}
+
+test "text of a page is found, marked and cut" {
+    let b = std.bytes.Bytes.new()
+    let text = "Ärger im\nHaus"
+    b.push_u32_le(text.len().to_u32()); b.push_str(text)
+    let x: u32 = 0
+    let y: u32 = 0
+    for c in text.chars() { let u: u32 = c; for n in [x, y, x + 1000, y + 1200] { b.push_u32_le(n) }; if u == 10 { x = 0; y = 1500 } else { x += 1000 } }
+    let l = read_layer(b.view_of())
+    assert l.boxes.len() == 13 && l.find("ÄRGER") == [(0, 5)] && l.find("im haus") == [(6, 13)] && l.find("x").len() == 0 && l.find("").len() == 0
+    assert l.cut(6, 13) == "im\nHaus" && l.cut(0, 1) == "Ä" && l.cut(9, 99) == "Haus" && l.cut(5, 5) == ""
+    let m = l.marks(6, 13)
+    assert m.len() == 2 && m[0].l == 60.0 && m[1].l == 0.0 && m[1].t == 15.0 && m[1].r == 40.0
+    assert l.at(2.0, 3.0) == 0 && l.at(8.0, 3.0) == 1 && l.at(500.0, 3.0) >= 8 && l.at(21.0, 20.0) == 11
+}

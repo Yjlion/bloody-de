@@ -26,7 +26,8 @@ def find_app(name, wait=8.0):
         desktop = Atspi.get_desktop(0)
         for i in range(desktop.get_child_count()):
             app = desktop.get_child_at_index(i)
-            if app and app.get_name() == name and app.get_child_count() > 0:
+            # Newer web engines show their pages as a second program of the same name.
+            if app and app.get_name() == name and app.get_child_count() > 0 and app.get_toolkit_name() != "WPEPlatform":
                 return app
         pump(0.1)
     sys.exit(f"FAIL: {name} is not on the accessibility bus")
@@ -101,7 +102,11 @@ def plain(name):
     return "".join(c for c in name if c not in "\u2066\u2067\u2068\u2069")
 
 def by_name(app, name, button=False):
-    found = [n for n, _ in walk(app) if plain(n.get_name()) == name and (not button or n.get_action_iface())]
+    # On a slow machine a button to press may take a moment to appear.
+    for _ in range(10 if button else 1):
+        found = [n for n, _ in walk(app) if plain(n.get_name()) == name and (not button or n.get_action_iface())]
+        if found or not button: break
+        pump(0.3)
     # A row and the button that fills it have the same name.
     for node in found:
         if not button or node.get_role() != Atspi.Role.LIST_ITEM:

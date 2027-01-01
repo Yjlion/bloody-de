@@ -6,14 +6,19 @@ set -u
 bin=$(realpath "$1") data=$(realpath "$2") out=$(realpath "$3"); shift 3
 export LC_ALL=C.UTF-8 BLOODY_DATA=$data BIN=$bin PATH="$bin:$PATH"
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+blood="#b3121d"
+export LD_LIBRARY_PATH=/opt/wgpu/lib
 unset DISPLAY WAYLAND_DISPLAY 2>/dev/null
 
 scene() { # name language mode accent wallpaper what
+    rm -f "$out/$1.png"
     export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d) name=$1 lang=$2 what=$6 out LOGS=$(mktemp -d)
     export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share
     # The pictures show installed programs, not test entries.
-    shared=$(mktemp -d); mkdir -p "$shared/icons/hicolor/scalable/apps"; cp -r session/applications "$shared/"; cp session/icons/* "$shared/icons/hicolor/scalable/apps/"
+    shared=$(mktemp -d); mkdir -p "$shared/icons/hicolor/scalable/apps"; cp -r session/applications "$shared/"; cp session/icons/* "$shared/icons/hicolor/scalable/apps/"; cp -r "$data/../icons/Bloody" "$shared/icons/"
     export XDG_DATA_DIRS=$shared:/usr/share
+    export XCURSOR_PATH=$XDG_DATA_HOME/icons:$shared/icons:/usr/share/icons
+    mkdir -p "$XDG_DATA_HOME/applications"; for f in foot footclient foot-server; do printf '[Desktop Entry]\nType=Application\nName=Foot\nHidden=true\n' > "$XDG_DATA_HOME/applications/$f.desktop"; done
     chmod 700 "$XDG_RUNTIME_DIR"; mkdir -p "$HOME/Desktop" "$HOME/Documents" "$HOME/Music" "$HOME/Pictures" "$HOME/Projects" "$XDG_CONFIG_HOME/bloody-de"
     cp "$data"/wallpapers/*.svg "$HOME/Pictures/"
     printf '# Notes\n\n- water the plants\n- try the new keyboard\n' > "$HOME/notes.md"
@@ -41,9 +46,9 @@ B
         dbus-run-session -- sh -c '
             . tests/audio.sh
             bloody-session > "$LOGS/session.txt" 2>&1 & s=$!
-            for i in $(seq 1 100); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.1; done
+            for i in $(seq 1 300); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.1; done
             export WAYLAND_DISPLAY=wayland-0
-            gdbus wait --session --timeout 10 org.bloody.Panel
+            gdbus wait --session --timeout 30 org.bloody.Panel
             wlr-randr --output HEADLESS-1 --custom-mode 1440x900
             rule() { printf "<windowRule identifier=\"%s\"><action name=\"ResizeTo\" width=\"%s\" height=\"%s\"/><action name=\"MoveTo\" x=\"%s\" y=\"%s\"/></windowRule>" "$@"; }
             rc=$(find "$XDG_RUNTIME_DIR/bloody-de" -name rc.xml)
@@ -63,7 +68,7 @@ B
     [ -e "$out/$name.png" ] && echo "$name" || { echo "$name failed"; tail -20 "$LOGS/scene.txt"; }
 }
 for l in "$@"; do
-    scene "work-$l" "$l" dark "#3584e4" default work
-    scene "menu-$l" "$l" light "#e66100" mist menu
+    scene "work-$l" "$l" dark "$blood" default work
+    scene "menu-$l" "$l" light "$blood" mist menu
     scene "looks-$l" "$l" light "#9141ac" paper looks
 done

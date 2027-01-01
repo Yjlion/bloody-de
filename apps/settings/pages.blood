@@ -28,6 +28,18 @@ fn looks(mut v: ui.View<Msg>, s: State) {
         line(mut v, s, "own", s.t("looks.own_accent"), s.t("looks.color_hint"), { mut v => v.col("box", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug }) { mut v => kit.input(mut v, "color", s.t("looks.own_accent"), s.accent, look, { move x => Msg.Accent(x) }) } })
     }
     group(mut v, s, "size", "") { mut v => scale(mut v, s) }
+    group(mut v, s, "themes", "") { mut v =>
+        let own = s.t("looks.own_theme")
+        choice(mut v, s, "icons", s.t("looks.icons"), if set.icon_theme == "" { own.clone() } else { set.icon_theme.clone() }, .Choose(.Icons))
+        choice(mut v, s, "pointer", s.t("looks.cursors"), if set.cursor_theme == "" { own } else { set.cursor_theme.clone() }, .Choose(.Pointer))
+        let sizes: [u64; 4] = [24, 32, 48, 64]
+        let now: Option<u64> = .None
+        for i in 0u64..4u64 { if sizes[i] == set.cursor_size { now = .Some(i) } }
+        steps(mut v, s, "pointer_size", s.t("looks.cursor_size"), ["24", "32", "48", "64"], now, { i => Msg.Value { key: "appearance.cursor_size", raw: ["24", "32", "48", "64"][i].clone() } })
+    }
+    small(mut v, s, "note", s.t("looks.theme_note"))
+    group(mut v, s, "bars", "") { mut v => toggle(mut v, s, "menu_bar", s.t("looks.menu_bar"), set.menu_bar, .Flag { key: "appearance.menu_bar", on: !set.menu_bar }) }
+    small(mut v, s, "bars-note", s.t("looks.menu_bar_note"))
 }
 
 fn scale(mut v: ui.View<Msg>, s: State) {
@@ -154,7 +166,7 @@ fn sound(mut v: ui.View<Msg>, s: State) {
 }
 
 fn network(mut v: ui.View<Msg>, s: State) {
-    let Some(n) = s.net else { small(mut v, s, "none", s.t("net.no_service")); proxy(mut v, s); return }
+    let Some(n) = s.net else { small(mut v, s, "none", s.t("net.no_service")); near(mut v, s); proxy(mut v, s); return }
     if n.reach == 2 || (n.reach == 3 && n.online()) { small(mut v, s, "reach", s.t(if n.reach == 2 { "net.portal" } else { "net.limited" })) }
     if n.has_wifi() {
         group(mut v, s, "wifi", s.t("net.wifi")) { mut v =>
@@ -189,6 +201,7 @@ fn network(mut v: ui.View<Msg>, s: State) {
         if n.has_wifi() || s.air is .Some(_) { toggle(mut v, s, "air", s.t("net.airplane"), s.airborne(), .Net(.Air)) }
         choice(mut v, s, "advanced", s.t("net.advanced"), "", .Net(.Advanced), "settings")
     }
+    near(mut v, s)
     proxy(mut v, s)
 }
 

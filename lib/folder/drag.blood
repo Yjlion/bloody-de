@@ -1,0 +1,64 @@
+/// Files that are dragged or copied: what their list means and what a drop would do.
+namespace folder
+
+pub const TRASH: str = "trash:///"
+
+/// The files a clipboard text names: one address or absolute path a line.
+pub fn files_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line == "" { continue }
+        if !line.starts_with("file://") && !line.starts_with("/") { return [] }
+        out.push(xdg.to_path(line))
+    }
+    out
+}
+
+pub fn holds(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+/// Whether files go to `dir` by moving them, as on one disk.
+fn same_disk(path: str, dir: str) -> bool needs { std.sys.Fs } {
+    let a = std.sys.Fs.lstat(path) catch { _ => return false }
+    let b = std.sys.Fs.stat(dir) catch { _ => return false }
+    if a.file_id() is .Some(x) && b.file_id() is .Some(y) { x.dev == y.dev } else { false }
+}
+
+/// What dropping `files` into `dir` would do. Nothing if they are there already, or would go into themselves.
+pub fn wish(files: [str], dir: str) -> ui.FileAction needs { std.sys.Fs } {
+    if dir == "" || files.len() == 0 { return .Nothing }
+    if dir == TRASH { return .Move }
+    let home = true
+    for f in files {
+        if f == dir || dir.starts_with("$f/") { return .Nothing }
+        if xdg.parent(f) != dir { home = false }
+    }
+    if home { .Nothing } else if same_disk(files[0], dir) { .Move } else { .Copy }
+}
+
+/// Starts dragging files. Ctrl copies and Shift moves, whatever the other side would do.
+pub fn drag_out(host: u64, paths: [str], icons: shell.KindIcons, kinds: [str], dense: f32, mods: ui.Mods) -> bool needs { std.sys.Fs, ui.WaylandHost } {
+    if paths.len() == 0 { return false }
+    let uris = ""
+    for p in paths { uris.push(xdg.to_uri(p)); uris.push("\n") }
+    let scale: u32 = if dense > 1.0 { 2 } else { 1 }
+    let picture = ui.DragPicture {}
+    if icons.pile(kinds[0..std.num.min<u64>(kinds.len(), 3)], 48 * scale, 6 * scale) is .Some(img) { picture = ui.DragPicture { rgba: img.pixels.clone(), w: img.w, h: img.h, scale, dx: 6, dy: 4 } }
+    ui.drag_begin(host, uris, picture, mods.cmd || !mods.shift, mods.shift || !mods.cmd)
+}
+
+test "a list names files only if every line does" {
+    assert files_in("file:///a%20b\n/c\n").len() == 2 && files_in("file:///a%20b\n")[0] == "/a b" && files_in("file:///x\r\n")[0] == "/x"
+    assert files_in("hello\n/c").len() == 0 && files_in("").len() == 0
+}
+
+test "where dragged files may go" {
+    provide { std.sys.MemFs } {
+        xdg.write_text("/a/x", "1")?
+        xdg.write_text("/a/in/y", "1")?
+        xdg.write_text("/b/z", "1")?
+        assert wish(["/a/x"], "/a") is .Nothing && wish(["/a/in"], "/a/in") is .Nothing && wish(["/a"], "/a/in") is .Nothing
+        assert wish(["/a/x"], "/b") is .Move && wish(["/a/x", "/b/z"], "/b") is .Move && wish([], "/b") is .Nothing
+        assert wish(["/gone"], "/b") is .Copy && wish(["/a/x"], TRASH) is .Move && wish(["/a/x"], "") is .Nothing
+    }
+}

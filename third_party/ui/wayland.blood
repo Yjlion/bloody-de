@@ -47,6 +47,15 @@ pub extern service WaylandHost {
     priv fn active(handle: u64) -> u64 = "blood_linux_layer_active"
     priv fn session_locked(handle: u64) -> u64 = "blood_linux_session_locked"
     priv fn session_unlock(handle: u64) -> u64 = "blood_linux_session_unlock"
+    priv fn awake(handle: u64, on: u32) -> u64 = "blood_linux_awake"
+    priv fn drag_fd(handle: u64) -> i32 = "blood_linux_drag_fd"
+    priv fn drag_begin(handle: u64, list: [u8], rgba: [u8], w: u32, h: u32, scale: u32, dx: i32, dy: i32, actions: u32) -> u64 = "blood_linux_drag_begin"
+    priv fn drag_state(handle: u64, mut out: [i64]) -> u64 = "blood_linux_drag_state"
+    priv fn drag_list(handle: u64, mut out: [u8]) -> u64 = "blood_linux_drag_list"
+    priv fn drag_reply(handle: u64, want: u32) -> u64 = "blood_linux_drag_reply"
+    priv fn drag_end(handle: u64, taken: u32) -> u64 = "blood_linux_drag_end"
+    priv fn files_write(handle: u64, list: [u8], text: [u8], cut: u32) -> u64 = "blood_linux_files_write"
+    priv fn files_read(handle: u64, mut out: [u8]) -> u64 = "blood_linux_files_read"
 }
 
 priv fn layer_request(mode: ui.SurfaceMode, options: ui.WaylandOptions) -> LayerRequest {
@@ -114,4 +123,90 @@ pub fn session_unlock(handle: u64) -> bool needs { ui.WaylandHost } {
 pub fn Window.uses_layer_shell(sh: ui.Window) -> bool needs { ui.WaylandHost } {
     let handle = sh.core.host_handle()
     handle != 0 && ui.WaylandHost.active(handle) != 0
+}
+
+/// What becomes of dragged or copied files.
+@derive(Copy, Eq, Show)
+pub enum FileAction { Nothing, Copy, Move }
+
+priv fn action_code(a: ui.FileAction) -> u32 { match a { .Nothing => 0, .Copy => 1, .Move => 2 } }
+
+/// How a drag of files stands for one window, from `ui.drag_state`.
+@derive(Copy)
+pub struct FileDrag {
+    /// Files are over the window, at `x`, `y` in points.
+    pub over: bool = false
+    /// They were dropped there. Read them with `ui.dragged_files` once `ready`, then call `ui.drag_end`.
+    pub dropped: bool = false
+    pub ready: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// What both sides agreed on.
+    pub action: ui.FileAction = .Nothing
+    /// They come from this program.
+    pub own: bool = false
+    /// A drag that this window started goes on, or has just ended.
+    pub leaving: bool = false
+    pub left: bool = false
+}
+
+/// The picture under the pointer during a drag: straight RGBA at `scale` pixels a point, its corner
+/// `dx`, `dy` points from the pointer.
+pub struct DragPicture { pub rgba: Vec<u8> = [], pub w: u32 = 0, pub h: u32 = 0, pub scale: u32 = 1, pub dx: i32 = 0, pub dy: i32 = 0 }
+
+/// Keeps the screen on while the window can be seen, or no longer. Returns false where that is not possible.
+pub fn keep_awake(handle: u64, on: bool) -> bool needs { ui.WaylandHost } { handle != 0 && ui.WaylandHost.awake(handle, if on { 1 } else { 0 }) != 0 }
+
+/// Makes the window `handle` take dragged files. Wait for the descriptor with `sh.fd`, then call
+/// `ui.drag_state`. -1 where files cannot be dragged.
+pub fn drag_fd(handle: u64) -> i32 needs { ui.WaylandHost } { if handle == 0 { -1 } else { ui.WaylandHost.drag_fd(handle) } }
+
+/// Starts dragging files from under the pressed button. `uris` holds one address a line.
+pub fn drag_begin(handle: u64, uris: str, picture: ui.DragPicture, copy: bool, move_: bool) -> bool needs { ui.WaylandHost } {
+    if handle == 0 { return false }
+    ui.WaylandHost.drag_begin(handle, std.bytes.of_str(uris), picture.rgba, picture.w, picture.h, picture.scale, picture.dx, picture.dy, (if copy { 1u32 } else { 0u32 }) + (if move_ { 2u32 } else { 0u32 })) != 0
+}
+
+pub fn drag_state(handle: u64) -> ui.FileDrag needs { ui.WaylandHost } {
+    let raw: Vec<i64> = Vec.filled(8, 0)
+    if handle == 0 || ui.WaylandHost.drag_state(handle, mut raw.items.slice_mut(0, 8)) == 0 { return ui.FileDrag {} }
+    ui.FileDrag {
+        over: raw[0] == 1, dropped: raw[0] == 2, ready: raw[4] != 0, own: raw[5] != 0
+        x: (raw[1].to_f64() / 65536.0).to_f32(), y: (raw[2].to_f64() / 65536.0).to_f32()
+        action: match raw[3] { 1 => .Copy, 2 => .Move, _ => .Nothing }
+        leaving: raw[6] == 1, left: raw[6] > 1
+    }
+}
+
+/// The files over the window, one address a line.
+pub fn dragged_files(handle: u64) -> Option<str> needs { ui.WaylandHost } {
+    if handle == 0 { return .None }
+    let none: Vec<u8> = []
+    let n = ui.WaylandHost.drag_list(handle, mut none.items.slice_mut(0, 0))
+    if n == 0 { return .None }
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if ui.WaylandHost.drag_list(handle, mut out.items.slice_mut(0, n)) != n { return .None }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// Tells the other side what a drop at this place would do.
+pub fn drag_reply(handle: u64, want: ui.FileAction) needs { ui.WaylandHost } { if handle != 0 { let _ = ui.WaylandHost.drag_reply(handle, action_code(want)) } }
+
+/// Ends a drop, after its files were read.
+pub fn drag_end(handle: u64, taken: bool) needs { ui.WaylandHost } { if handle != 0 { let _ = ui.WaylandHost.drag_end(handle, if taken { 1 } else { 0 }) } }
+
+/// Puts files on the clipboard, to be copied or moved; programs that only know text get `text`.
+pub fn clipboard_write_files(handle: u64, uris: str, text: str, cut: bool) -> bool needs { ui.WaylandHost } {
+    handle != 0 && ui.WaylandHost.files_write(handle, std.bytes.of_str(uris), std.bytes.of_str(text), if cut { 1 } else { 0 }) != 0
+}
+
+/// The files on the clipboard, one address a line, and whether they are to be moved.
+pub fn clipboard_read_files(handle: u64) -> Option<(str, bool)> needs { ui.WaylandHost } {
+    if handle == 0 { return .None }
+    let out: Vec<u8> = Vec.filled(4194320, 0)
+    let n = ui.WaylandHost.files_read(handle, mut out.items.slice_mut(0, 4194320))
+    if n == 0 { return .None }
+    let text = std.text.from_utf8_lossy(out[0..n])
+    let first = text.find("\n") catch { _ => return .None }
+    .Some((text[first + 1..text.len()].clone(), text[0..first].trim() == "cut"))
 }

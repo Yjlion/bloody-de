@@ -157,10 +157,15 @@ int ui_fallback_for(uint32_t cp, uint32_t weight) {
             FcResult res;
             FcFontSet *set = FcFontSort(NULL, pat, FcTrue, NULL, &res);
             for (int i = 0; set && i < set->nfont && out < 0; i++) {
+                FcPattern *font = set->fonts[i];
+                FcBool pictures = FcFalse;
+                (void)FcPatternGetBool(font, FC_COLOR, 0, &pictures);
+                // Glyphs are drawn in one colour here, so a font made of pictures would only give empty boxes.
+                if (pictures) continue;
                 FcCharSet *has = NULL;
                 UiFallbackFile file = { .index = 0 };
-                if (FcPatternGetCharSet(set->fonts[i], FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, cp)) continue;
-                if (!ui_fc_copy_file(set->fonts[i], file.path, sizeof file.path, &file.index, NULL)) continue;
+                if (FcPatternGetCharSet(font, FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, cp)) continue;
+                if (!ui_fc_copy_file(font, file.path, sizeof file.path, &file.index, NULL)) continue;
                 g_fallback[g_fallback_n].file = file;
                 g_fallback[g_fallback_n].weight = weight;
                 g_fallback[g_fallback_n].chars = FcCharSetCopy(has);

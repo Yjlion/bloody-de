@@ -1,0 +1,322 @@
+/// The player's window.
+namespace player
+
+fn plain(ink: ui.Color, size: f32 = 13.0) -> ui.Style { ui.Style { color: .Some(ink), font: ui.Font.sized(size, ui.FACE_REGULAR) } }
+
+fn own(t: str) -> str { "\u{2068}$t\u{2069}" }
+
+fn speed_text(i: u64) -> str { "\u{2066}${match i { 0 => "0.5", 1 => "0.75", 2 => "1", 3 => "1.25", 4 => "1.5", 5 => "1.75", _ => "2" }}×\u{2069}" }
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let (on, more, seek) = (s.list.len() > 0, s.list.len() > 1, s.m.can_seek)
+    m.menu(c.t("menu.file"))
+    m.item(c.t("player.open"), "Ctrl+O", .Open)
+    m.item(c.t("player.add"), "", .Add, on)
+    m.item(c.t("player.address"), "Ctrl+L", .Address)
+    m.item(c.t("player.fetch"), "Ctrl+D", .Fetch)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("player.playback"))
+    m.item(c.t(if s.m.playing { "player.pause" } else { "player.play" }), "Space", .Toggle, on)
+    m.item(c.t("player.previous"), "PageUp", .Step(-1), on)
+    m.item(c.t("player.next"), "PageDown", .Step(1), more)
+    m.item(c.t("player.back"), "←", .By(-5), seek)
+    m.item(c.t("player.forward"), "→", .By(5), seek)
+    m.line()
+    m.item(c.t("player.faster"), "]", .Speed(s.speed + 1), s.speed + 1 < SPEEDS.len())
+    m.item(c.t("player.slower"), "[", .Speed(s.speed - std.num.min<u64>(s.speed, 1)), s.speed > 0)
+    m.line()
+    m.tick(c.t("player.repeat_all"), "", s.again == .All, .Loop)
+    m.tick(c.t("player.repeat_one"), "", s.again == .One, .Loop)
+    m.tick(c.t("player.shuffle"), "", s.shuffled, .Shuffle)
+    m.menu(c.t("player.sound"))
+    m.item(c.t("player.louder"), "↑", .Louder(0.05))
+    m.item(c.t("player.quieter"), "↓", .Louder(-0.05))
+    m.tick(c.t("player.mute"), "M", s.muted, .Mute)
+    m.line()
+    m.item(c.t("player.tracks"), "Ctrl+T", .Tracks, s.m.open)
+    m.item(c.t("player.add_subtitles"), "", .AddSubtitles, s.m.open)
+    m.menu(c.t("menu.view"))
+    m.tick(c.t("player.fullscreen"), "F11", s.full, .Full)
+    m.tick(c.t("player.list"), "F9", s.side, .Side)
+    m
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    let free = s.ask == .None && s.picker is .None
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), free, { move a => Msg.Bar(move a) }, { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            if s.picker is .Some(p) { p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) }); return }
+            let (w, h) = s.stage()
+            v.row("middle", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+                stage(mut v, s, w, h)
+                if s.side && !s.full { side(mut v, s, h) }
+            }
+            if !s.full || s.near || !s.m.playing { foot(mut v, s) }
+            if s.note != "" { note(mut v, s) }
+            match s.ask { .None => {}, .Address => address(mut v, s), .Tracks => tracks(mut v, s), .Fetch => fetch(mut v, s) }
+        }
+        let (none, ctrl) = (ui.Mods {}, ui.Mods { cmd: true })
+        v.key(.Char { ch: 'q' }, ctrl, .Quit)
+        v.key(.Char { ch: 'w' }, ctrl, .Quit)
+        if !free { return }
+        v.key(.Escape, none, .Leave)
+        v.key(.Char { ch: 'o' }, ctrl, .Open)
+        v.key(.Char { ch: 'l' }, ctrl, .Address)
+        v.key(.Char { ch: 'd' }, ctrl, .Fetch)
+        v.key(.Char { ch: 't' }, ctrl, .Tracks)
+        v.key(.Space, none, .Toggle)
+        v.key(.Left, none, .By(-5))
+        v.key(.Right, none, .By(5))
+        v.key(.Up, none, .Louder(0.05))
+        v.key(.Down, none, .Louder(-0.05))
+        v.key(.PageUp, none, .Step(-1))
+        v.key(.PageDown, none, .Step(1))
+        v.key(.Char { ch: 'm' }, none, .Mute)
+        v.key(.Char { ch: 'f' }, none, .Full)
+        v.key(.Char { ch: ']' }, none, .Speed(std.num.min<u64>(s.speed + 1, SPEEDS.len() - 1)))
+        v.key(.Char { ch: '[' }, none, .Speed(s.speed - std.num.min<u64>(s.speed, 1)))
+        v.key(.F { n: 9 }, none, .Side)
+        v.key(.F { n: 11 }, none, .Full)
+    })
+}
+
+/// The picture, or what there is to say about the music.
+fn stage(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let black = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    let seen = s.has_picture()
+    let ground = v.style(ui.Style { bg: .Some(if seen || s.full { black } else { ui.Color.over_srgb(t.bg, t.text, 0.05) }), clip_children: true, direction: .LeftToRight })
+    v.stack("stage", ui.Box { style: ground, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if seen {
+            let (pw, ph) = (s.frame.w.to_f32(), s.frame.h.to_f32())
+            let k = std.num.min<f32>(w / pw, h / ph)
+            picture(mut v, "picture", s.pic, pw * k, ph * k, w, h, 0.0)
+            v.describe_image(s.title())
+        } else { about(mut v, s, w, h) }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Wheel)) { move e =>
+            match e.kind {
+                .Down { button, clicks } => if !(button is .Left) { .Pass } else if clicks == 2 { .Send(.Full) } else { .Send(.Moved) }
+                .Move => if s.full { .Send(.Moved) } else { .Pass }
+                .Wheel { dy, .. } => .Send(.Louder(if dy > 0.0 { -0.05 } else { 0.05 }))
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn picture(mut v: ui.View<Msg>, key: str, id: ui.ImageId, pw: f32, ph: f32, w: f32, h: f32, up: f32) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: (w - pw) * 0.5, top: std.num.max<f32>((h - ph) * 0.5 - up, 0.0), right: 0.0, bottom: 0.0 } })
+    v.col("place-$key", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v => v.image(key, ui.Size { w: pw, h: ph }, id) }
+}
+
+fn about(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let wide = std.num.max<f32>(w - 48.0, 40.0)
+    let side = std.num.clamp<f32>(std.num.min<f32>(w - 80.0, h - 150.0), 60.0, 320.0)
+    let cover: Option<ui.ImageId> = if s.m.open { s.pics.id("cover${s.count}") } else { .None }
+    let head = if s.list.len() == 0 { s.t("player.empty") } else { s.title() }
+    let more = if s.wrong != "" { s.wrong.clone() } else if s.m.artist != "" && s.m.album != "" { "${own(s.m.artist)} · ${own(s.m.album)}" } else { "${s.m.artist}${s.m.album}" }
+    let tall = side + 110.0
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: std.num.max<f32>((h - tall) * 0.5, 8.0), bottom: 0.0 } })
+    v.col("about", ui.Box { style: pad, w: .Fixed { pt: w }, h: .Hug, gap: 10.0 }) { mut v =>
+        let mid = v.style(ui.Style { pad: ui.Insets { left: std.num.max<f32>((wide - side) * 0.5, 0.0), right: 0.0, top: 0.0, bottom: 0.0 } })
+        v.col("art", ui.Box { style: mid, h: .Fixed { pt: side } }) { mut v =>
+            if cover is .Some(id) {
+                let (cw, ch) = s.pics.size("cover${s.count}") ?? (1, 1)
+                let k = side / std.num.max<u32>(cw, ch).to_f32()
+                v.image("cover", ui.Size { w: cw.to_f32() * k, h: ch.to_f32() * k }, id)
+                v.describe_image(s.t("player.cover"))
+            } else {
+                let card = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.08)), radius: 16.0, pad: ui.Insets.all(side * 0.25) })
+                v.col("none", ui.Box { style: card, w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v => kit.icon(mut v, "mark", if s.wrong != "" { "warning" } else { "music" }, side * 0.5, if s.wrong != "" { look.danger() } else { look.accent_text() }) }
+            }
+        }
+        v.text_box("head", own(head), .Fill, .Fixed { pt: 26.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.aligned(18.0, ui.FACE_SEMIBOLD, .Center) }))
+        v.describe_heading()
+        v.text_box("more", more, .Fill, .Hug, v.style(ui.Style { color: .Some(if s.wrong != "" { look.danger() } else { t.muted }), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center) }))
+        if s.wrong != "" { v.describe_live_polite() }
+    }
+}
+
+fn side(mut v: ui.View<Msg>, s: State, h: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(t.bg) })
+    v.col("side", ui.Box { style: st, w: .Fixed { pt: SIDE }, h: .Fixed { pt: h } }) { mut v =>
+        v.row("top", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) }), h: .Fixed { pt: 48.0 }, gap: 4.0, align: .Center }) { mut v =>
+            v.text_box("head", s.t("player.list"), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+            v.describe_heading()
+            kit.icon_button(mut v, "add", s.t("player.add"), "plus", .Md, .Ghost, look, .Add)
+            kit.icon_button(mut v, "clear", s.t("player.clear"), "trash", .Md, .Ghost, look, .Clear)
+        }
+        if s.list.len() == 0 { return }
+        s.rows.draw(mut v, "list", s.t("player.list"), look
+            { i => s.list[i].name.clone() }
+            { mut v, i =>
+                let now = i == s.at
+                v.col("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug }) { mut v => if now { kit.icon(mut v, "on", if s.m.playing { "play" } else { "pause" }, 14.0, look.accent_text()) } }
+                v.text_box("name", own(s.list[i].name), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if now { look.accent_text() } else { t.text }), font: ui.Font.sized(13.0, if now { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+            }
+            { move a => Msg.Rows(move a) })
+    }
+}
+
+fn tool(mut v: ui.View<Msg>, s: State, key: str, label: str, symbol: str, move msg: Msg, on: bool = false) {
+    kit.icon_button(mut v, key, s.t(label), symbol, .Md, if on { .Secondary } else { .Ghost }, s.ctx.look, move msg, on)
+}
+
+/// The controls at the bottom; time runs from left to right in every language.
+fn foot(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let top = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 0.0, top: s.h - FOOT, bottom: 0.0 } })
+    v.col("foot", ui.Box { style: top, h: .Fixed { pt: s.h } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(t.surface), blocks_input: true, direction: .LeftToRight, pad: ui.Insets.xy(12.0, 8.0) })
+        v.col("controls", ui.Box { style: st, h: .Fixed { pt: FOOT }, gap: 4.0 }) { mut v =>
+            v.row("time", ui.Box { h: .Fixed { pt: 30.0 }, gap: 10.0, align: .Center }) { mut v =>
+                let (now, all) = (clock(s.m.at), if s.m.length > 0 { clock(s.m.length) } else { "" })
+                let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
+                let room = v.measure_text("0:00:00", small) + 6.0
+                v.text_box("now", now, .Fixed { pt: room }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: small }))
+                let long = (s.m.length.to_f64() / 1.0e9).to_f32()
+                kit.slider(mut v, "seek", s.ctx.tr.f("player.position", [("now", now.clone()), ("all", all.clone())]), (s.m.at.to_f64() / 1.0e9).to_f32(), kit.SliderSpec { min: 0.0, max: std.num.max<f32>(long, 0.1), step: if long > 60.0 { 1.0 } else { 0.1 }, width: std.num.max<f32>(s.w - 24.0 - 2.0 * room - 20.0, 60.0), disabled: !s.m.can_seek }, look, { x => Msg.To(x) })
+                v.text_box("all", all, .Fixed { pt: room }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: small }))
+            }
+            v.row("buttons", ui.Box { h: .Fixed { pt: 40.0 }, gap: 4.0, align: .Center }) { mut v =>
+                tool(mut v, s, "previous", "player.previous", "track-back", .Step(-1))
+                kit.icon_button(mut v, "play", s.t(if s.m.playing { "player.pause" } else { "player.play" }), if s.m.playing { "pause" } else { "play" }, .Lg, .Primary, look, .Toggle)
+                tool(mut v, s, "next", "player.next", "track-forward", .Step(1))
+                v.spacer("a", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+                tool(mut v, s, "mute", "player.mute", if s.muted { "volume-mute" } else if s.volume < 0.35 { "volume-0" } else if s.volume < 0.7 { "volume-1" } else { "volume-2" }, .Mute, s.muted)
+                if s.w > 480.0 { kit.slider(mut v, "volume", s.t("player.volume"), if s.muted { 0.0 } else { s.volume }, kit.SliderSpec { width: 90.0, step: 0.05 }, look, { x => Msg.Volume(x) }) }
+                let what = if s.m.open && s.m.filled < 100 { s.ctx.tr.f("player.filling", [("share", s.ctx.tr.percent(s.m.filled.to_f64() / 100.0))]) } else if s.has_picture() { s.title() } else { "" }
+                v.text_box("what", if what == "" { "" } else { own(what) }, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center) }))
+                if s.w > 560.0 {
+                    tool(mut v, s, "repeat", match s.again { .No => "player.repeat_off", .All => "player.repeat_all", .One => "player.repeat_one" }, if s.again == .One { "repeat-one" } else { "repeat" }, .Loop, s.again != .No)
+                    tool(mut v, s, "shuffle", "player.shuffle", "shuffle", .Shuffle, s.shuffled)
+                }
+                tool(mut v, s, "tracks", "player.tracks", "captions", .Tracks)
+                if s.fetch.stage != .Idle { kit.labelled_icon_button(mut v, "fetch", "download", s.ctx.tr.percent(s.fetch.share().to_f64()), .{ kind: .Secondary }, look, .Fetch, s.t("player.fetch")) } else { tool(mut v, s, "fetch", "player.fetch", "download", .Fetch) }
+                tool(mut v, s, "open", "player.open", "folder", .Open)
+                tool(mut v, s, "list", "player.list", "list", .Side, s.side)
+                tool(mut v, s, "fullscreen", "player.fullscreen", "maximize", .Full, s.full)
+            }
+        }
+    }
+}
+
+fn note(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let font = ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center)
+    let tw = std.num.min<f32>(v.measure_text(s.note, font) + 40.0, s.w - 24.0)
+    let pad = v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets { left: (s.w - tw) * 0.5, top: 16.0, right: 0.0, bottom: 0.0 } })
+    v.col("note", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(t.text), radius: 10.0, pad: ui.Insets.xy(16.0, 10.0) })
+        v.col("card", ui.Box { style: card, w: .Fixed { pt: tw }, h: .Fixed { pt: 40.0 } }) { mut v => v.text_box("text", s.note, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(t.bg), font })); v.describe_live_polite() }
+    }
+}
+
+fn ends(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v => v.spacer("lead", .Fill, .Fixed { pt: 1.0 }); body(mut v) } }
+
+fn address(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.t("player.address"), look, Msg.Shut, { mut v =>
+        kit.input(mut v, "address", s.t("player.address_label"), s.address, look, { move x => Msg.AddressText(x) })
+        v.on_key(.Enter, ui.Mods {}, .AddressGo)
+        v.text("hint", s.t("player.address_hint"), v.style(plain(look.colors().muted)))
+        ends(mut v) { mut v =>
+            kit.button(mut v, "cancel", s.t("common.cancel"), .{ kind: .Secondary }, look, .Shut)
+            kit.button(mut v, "yes", s.t("player.play"), .{ kind: .Primary, disabled: !is_far(s.address.trim()) }, look, .AddressGo)
+        }
+    })
+}
+
+fn tracks(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.t("player.tracks"), look, Msg.Shut, { mut v =>
+        let all: Vec<(str, str, str, bool)> = []
+        for (kind, head) in [("audio", "player.sound"), ("text", "player.subtitles")] {
+            let on = false
+            let n: u64 = 0
+            for x in s.m.tracks { if x.kind == kind { on = on || x.on; n += 1 } }
+            if n == 0 { continue }
+            all.push(("", s.t(head), "", false))
+            if kind == "text" { all.push((kind.clone(), s.t("player.no_subtitles"), "", !on)) }
+            let i: u64 = 0
+            for x in s.m.tracks {
+                if x.kind != kind { continue }
+                i += 1
+                let name = if x.lang != "" && x.title != "" { "${own(x.lang)} · ${own(x.title)}" } else if x.lang != "" || x.title != "" { own("${x.lang}${x.title}") } else { s.ctx.tr.f("player.track", [("n", s.ctx.tr.number(i))]) }
+                all.push((kind.clone(), name, x.id.clone(), x.on))
+            }
+        }
+        if all.len() == 0 { v.text("none", s.t("player.no_tracks"), v.style(plain(look.colors().muted, 14.0))) }
+        v.scroll("all", ui.Box { h: .Fixed { pt: std.num.min<f32>(all.len().to_f32() * 36.0, 260.0) }, gap: 2.0 }) { mut v =>
+            for i in 0..all.len() {
+                let (kind, name, id, on) = all[i].clone()
+                v.col_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+                    if kind == "" { v.text_box("head", name, .Fill, .Fixed { pt: 28.0 }, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), pad: ui.Insets { left: 0.0, right: 0.0, top: 8.0, bottom: 0.0 } })); return }
+                    kit.labelled_icon_button(mut v, "take", if on { "check" } else { "" }, name, kit.ButtonStyle { kind: if on { .Secondary } else { .Ghost }, fill: true }, look, .Track { kind, id }, "", on)
+                }
+            }
+        }
+        v.text("speed-label", s.t("player.speed"), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+        let names: Vec<str> = []
+        for i in 0..SPEEDS.len() { names.push(speed_text(i)) }
+        kit.segments(mut v, "speed", names, s.speed, 380.0, look, { i => Msg.Speed(i) })
+        ends(mut v) { mut v =>
+            if s.has_picture() { kit.button(mut v, "add", s.t("player.add_subtitles"), .{ kind: .Secondary }, look, .AddSubtitles) }
+            kit.button(mut v, "close", s.t("common.close"), .{ kind: .Primary }, look, .Shut)
+        }
+    })
+}
+
+/// Why a download failed, in words.
+fn State.why(s: State) -> str {
+    match s.fetch.wrong { "" => "", "offline" => s.t("player.fetch_offline"), "damaged" => s.t("player.fetch_damaged"), "denied" => s.t("player.fetch_denied"), "unknown" => s.t("player.not_fetched"), _ => "${s.t("player.not_fetched")} \u{2068}${s.fetch.wrong}\u{2069}" }
+}
+
+fn fetch(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let f = s.fetch
+    kit.dialog(mut v, "ask", true, s.t("player.fetch"), look, Msg.Shut, { mut v =>
+        if f.stage != .Idle {
+            v.text("what", if f.stage == .Helpers { s.ctx.tr.f("player.getting", [("name", if f.now == "qjs" { "QuickJS" } else { "yt-dlp" })]) } else if f.title != "" { own(f.title) } else { s.t("player.fetch_start") }, v.style(plain(t.text, 14.0)))
+            v.describe_live_polite()
+            if f.stage == .Working {
+                kit.progress_bar(mut v, "bar", f.share(), 0.0, look)
+                let sum = if f.now == "join" { s.t("player.joining") } else if f.total > 0 { s.ctx.tr.f("player.so_far", [("done", s.ctx.tr.size(f.done)), ("all", s.ctx.tr.size(f.total))]) } else { s.ctx.tr.size(f.done) }
+                v.text("sum", if f.speed > 0 && f.now == "" { "$sum · ${s.ctx.tr.f("player.per_second", [("size", s.ctx.tr.size(f.speed))])}" } else { sum }, v.style(plain(t.muted)))
+            }
+            ends(mut v) { mut v =>
+                kit.button(mut v, "stop", s.t("common.cancel"), .{ kind: .Secondary }, look, .FetchStop)
+                kit.button(mut v, "close", s.t("player.behind"), .{ kind: .Primary }, look, .Shut)
+            }
+            return
+        }
+        kit.input(mut v, "address", s.t("player.page"), f.address, look, { move x => Msg.FetchText(x) })
+        v.on_key(.Enter, ui.Mods {}, .FetchGo)
+        v.text("quality-label", s.t("player.quality"), v.style(plain(t.muted)))
+        kit.segments(mut v, "quality", [s.t("player.best"), "\u{2066}1080p\u{2069}", "\u{2066}720p\u{2069}", "\u{2066}480p\u{2069}", s.t("player.sound")], f.quality, 380.0, look, { i => Msg.Quality(i) })
+        if f.file != "" { v.text("done", s.ctx.tr.f("player.fetched", [("name", own(xdg.base(f.file)))]), v.style(plain(t.text, 14.0))); v.describe_live_polite() }
+        else if f.wrong != "" { v.text("wrong", s.why(), v.style(plain(look.danger()))); v.describe_live_polite() }
+        else if !s.helped { v.text("first", s.t("player.fetch_first"), v.style(plain(t.muted))) }
+        else { v.text("hint", s.t("player.fetch_hint"), v.style(plain(t.muted))) }
+        ends(mut v) { mut v =>
+            if f.file != "" {
+                kit.button(mut v, "show", s.t("player.show"), .{ kind: .Secondary }, look, .FetchShow)
+                kit.button(mut v, "play", s.t("player.play"), .{ kind: .Primary }, look, .FetchPlay)
+            } else {
+                kit.button(mut v, "close", s.t("common.cancel"), .{ kind: .Secondary }, look, .Shut)
+                kit.button(mut v, "yes", s.t("player.download"), .{ kind: .Primary, disabled: !is_page(f.address) }, look, .FetchGo)
+            }
+        }
+    })
+}

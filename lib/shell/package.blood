@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "i18n" }
         Dep { name: "xdg" }
+        Dep { name: "theme" }
         Dep { name: "ipc", allow_ffi: true }
         Dep { name: "kit" }
         Dep { name: "toml", source: .Blood }

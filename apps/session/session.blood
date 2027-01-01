@@ -2,7 +2,7 @@
 ///
 /// Without a command it starts the desktop: first outside the compositor to prepare it, then again
 /// inside (`inside`) to run and watch the panel, the desktop and the rest. Other commands go to the
-/// running session: lock, logout, next-layout, screen-reader, screenshot, terminal, brighter, darker.
+/// running session, except `theme`: lock, logout, next-layout, screen-reader, screenshot, terminal, brighter, darker.
 namespace session
 
 const BUS_NAME: str = "org.bloody.Session"
@@ -22,6 +22,10 @@ struct Session {
     idle_dark: Option<wl.Idle> = .None
     dark: Option<wl.Dark> = .None
     reader: bool = false
+    /// Makes the theme for a new accent, which takes a moment.
+    painter: ipc.Child
+    /// The accent it is for.
+    painted: u32
     done: bool = false
 }
 
@@ -72,6 +76,8 @@ fn prepare() -> u8 needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, s
     ipc.set_env("XDG_DATA_DIRS", data)
     // Without 3D the compositor's simple renderer is faster, and some virtual cards show torn tiles with the other.
     if std.sys.Env.var_non_empty("WLR_RENDERER") is .None && system.simple_graphics() { ipc.set_env("WLR_RENDERER", "pixman") }
+    let _ = theme.ensure(s.accent) catch { theme.Error { what } => { say(what); "" } }
+    s.share_pointer()
     shell.write_labwc(s) catch { _ => { say("cannot write to ${shell.labwc_folder()}"); return 1 } }
     let e = ipc.exec(["labwc", "-C", shell.labwc_folder(), "-S", "bloody-session inside"])
     say(e.what)
@@ -90,7 +96,7 @@ fn export_env() needs { std.sys.Env, std.sys.Process } {
 
 /// GNOME's names for accent colours, which GTK programs understand, with their hues.
 fn accent_name(rgb: u32) -> str {
-    let list: [(str, u32); 9] = [("blue", 0x3584e4), ("teal", 0x2190a4), ("green", 0x3a944a), ("yellow", 0xc88800), ("orange", 0xed5b00), ("red", 0xe62d42), ("pink", 0xd56199), ("purple", 0x9141ac), ("slate", 0x6f8396)]
+    let list: [(str, u32); 10] = [("blue", 0x3584e4), ("teal", 0x2190a4), ("green", 0x3a944a), ("yellow", 0xc88800), ("orange", 0xed5b00), ("red", 0xe62d42), ("red", 0xb3121d), ("pink", 0xd56199), ("purple", 0x9141ac), ("slate", 0x6f8396)]
     let best = "blue"
     let least: i64 = 1 << 40
     for (name, c) in list {
@@ -107,6 +113,9 @@ fn dress_others(s: shell.Settings) needs { std.sys.Process } {
     quietly("gsettings", ["set", on.clone(), "color-scheme", if s.dark { "prefer-dark" } else { "prefer-light" }])
     quietly("gsettings", ["set", on.clone(), "gtk-theme", if s.dark { "Adwaita-dark" } else { "Adwaita" }])
     quietly("gsettings", ["set", on.clone(), "accent-color", accent_name(s.accent)])
+    quietly("gsettings", ["set", on.clone(), "icon-theme", s.icons()])
+    quietly("gsettings", ["set", on.clone(), "cursor-theme", s.cursors()])
+    quietly("gsettings", ["set", on.clone(), "cursor-size", "${s.cursor_size}"])
     quietly("gsettings", ["set", on.clone(), "text-scaling-factor", "${s.scale}"])
     let net = "org.gnome.system.proxy"
     quietly("gsettings", ["set", net.clone(), "mode", s.proxy_mode.clone()])
@@ -209,11 +218,29 @@ fn Session.command(mut s: Session, c: str) needs { ipc.Sock, std.sys.Clock, std.
 
 fn Session.settings_changed(mut s: Session) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if !s.ctx.refresh() { return }
-    shell.write_labwc(s.ctx.settings) catch { _ => say("cannot write to ${shell.labwc_folder()}") }
-    quietly("labwc", ["--reconfigure"])
-    dress_others(s.ctx.settings)
+    s.dress()
     s.watch_idle()
     if s.ctx.settings.screen_reader != s.reader { s.reader = s.ctx.settings.screen_reader; let _ = system.screen_reader(s.reader) }
+}
+
+fn Session.painted_news(mut s: Session) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if s.painter.fd >= 0 && s.painter.ended() is .Some(_) { s.dress() }
+}
+
+/// Hands the settings to the compositor and other programs. For a new accent its theme is made first,
+/// because they look for a theme only once, when they hear its name.
+fn Session.dress(mut s: Session) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if s.painter.fd >= 0 { return }
+    if s.painted != s.ctx.settings.accent {
+        s.painted = s.ctx.settings.accent
+        s.painter = ipc.Child.start(["bloody-session", "theme", shell.color_text(s.painted)])
+        if s.painter.fd >= 0 { return }
+    }
+    shell.write_labwc(s.ctx.settings) catch { _ => say("cannot write to ${shell.labwc_folder()}") }
+    quietly("labwc", ["--reconfigure"])
+    s.ctx.settings.share_pointer()
+    quietly("dbus-update-activation-environment", ["--systemd", "XCURSOR_THEME", "XCURSOR_SIZE"])
+    dress_others(s.ctx.settings)
 }
 
 /// Starts crashed programs again, but not for ever if they never get going.
@@ -260,7 +287,8 @@ fn Session.idle_news(mut s: Session) needs { ipc.Sock, std.sys.Clock, std.sys.En
 fn inside() -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { dbus.Error } {
     export_env()
     let Some(remote) = dbus.Remote.open(BUS_NAME)? else { say("a session is already running"); return 1 }
-    let s = Session { ctx: shell.Context.open(), remote }
+    let ctx = shell.Context.open()
+    let s = Session { painted: ctx.settings.accent, painter: ipc.Child {}, ctx, remote }
     dress_displays(s.ctx.settings)
     dress_others(s.ctx.settings)
     s.join_logind()
@@ -277,6 +305,7 @@ fn inside() -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.
         fds.push(if s.system is .Some(b) { b.conn.fd } else { -1 })
         fds.push(if s.idle_lock is .Some(i) { i.client.conn.fd } else { -1 })
         fds.push(if s.idle_dark is .Some(i) { i.client.conn.fd } else { -1 })
+        fds.push(s.painter.fd)
         let soon = false
         for p in s.programs { fds.push(p.child.fd); if p.again_at > 0 { soon = true } }
         if s.locker is .Some(p) { fds.push(p.child.fd); if p.again_at > 0 { soon = true } }
@@ -285,6 +314,7 @@ fn inside() -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.
         if ready[1] { for c in s.remote.commands()? { s.command(c) } }
         if ready[2] { s.system_news() }
         if ready[3] || ready[4] { s.idle_news() }
+        if ready[5] { s.painted_news() }
         s.tend()
     }
     quietly("systemctl", ["--user", "stop", "bloody-session.target"])
@@ -292,11 +322,46 @@ fn inside() -> u8 needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.
     0
 }
 
+/// `theme #RRGGBB` makes the icons and cursors for an accent; `theme cursors FROM TO` and
+/// `theme pictures FROM TO` draw the cursors and the boot screen's pictures for the packages.
+fn paint(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        if args.len() == 4 && args[1] == "cursors" { theme.make_cursors(args[2], args[3])?; return 0 }
+        if args.len() == 4 && args[1] == "pictures" { theme.make_pictures(args[2], args[3])?; return 0 }
+        let Some(rgb) = shell.parse_color(if args.len() > 1 { args[1] } else { "" }) else { say("theme needs a colour such as #3584e4"); return 2 }
+        let _ = theme.ensure(rgb)?
+        0
+    } catch { theme.Error { what } => { say(what); 1 } }
+}
+
+/// `media play-pause|pause|next|previous|stop`: tells the program that plays something, or else the first that could.
+fn media(what: str) -> u8 needs { ipc.Sock, std.sys.Env, std.sys.Stdio } {
+    let member = match what { "play-pause" => "PlayPause", "pause" => "Pause", "next" => "Next", "previous" => "Previous", "stop" => "Stop", _ => { say("media needs play-pause, pause, next, previous or stop"); return 2 } }
+    let (path, face) = ("/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player")
+    try {
+        let b = dbus.Bus.session()?
+        let best = ""
+        for n in b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", [])?[0].items() {
+            let name = n.text()
+            if !name.starts_with("org.mpris.MediaPlayer2.") { continue }
+            // One that does not answer is passed over soon.
+            let state = b.call(name, path, "org.freedesktop.DBus.Properties", "Get", [dbus.s(face), dbus.s("PlaybackStatus")], 1000) catch { _ => continue }
+            if state.len() > 0 && state[0].text() == "Playing" { best = name; break }
+            if best == "" { best = name }
+        }
+        if best != "" { let _ = b.call(best, path, face, member, [], 3000)? }
+        b.close()
+        0
+    } catch { dbus.Error { what, .. } => { say(what); 1 } }
+}
+
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
     provide { ipc.Sock } {
         match args.get(0) ?? "" {
             "" => prepare()
+            "theme" => paint(args)
+            "media" => media(args.get(1) ?? "")
             "inside" => inside() catch { dbus.Error { what, .. } => { say(what); 1u8 } }
             _ => if dbus.tell(BUS_NAME, args[0]) { 0u8 } else { say("no desktop session is running"); 1u8 }
         }

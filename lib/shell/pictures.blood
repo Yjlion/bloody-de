@@ -45,6 +45,9 @@ pub fn Pictures.add(mut p: Pictures, name: str, move img: image.Image) { p.ready
 
 pub fn Pictures.waiting(p: Pictures) -> bool { p.ready.len() > 0 }
 
+/// How many pictures the window holds.
+pub fn Pictures.count(p: Pictures) -> u64 { p.slots.len() }
+
 /// Whether `name` was added, even if it is not in the window yet.
 pub fn Pictures.knows(p: Pictures, name: str) -> bool {
     if p.slots.lookup_str(name) is .Some(_) { return true }
@@ -64,6 +67,12 @@ pub fn Pictures.flush(mut p: Pictures, mut w: ui.Window) needs { ui.WindowHost }
 /// Drops a picture and frees its memory.
 pub fn Pictures.remove(mut p: Pictures, name: str, mut w: ui.Window) needs { ui.WindowHost } {
     if p.slots.remove(name) is .Some(s) { w.release_image(s.id) }
+}
+
+/// Drops every picture, also those not yet in the window.
+pub fn Pictures.empty(mut p: Pictures, mut w: ui.Window) needs { ui.WindowHost } {
+    for name in p.slots.keys_view().to_vec() { p.remove(name, mut w) }
+    p.ready.clear()
 }
 
 /// The size in pixels of an uploaded picture.

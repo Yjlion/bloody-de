@@ -1,0 +1,203 @@
+/// The window of the password program.
+namespace passwords
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let some = s.now() is .Some(_)
+    let ring = s.chosen() is .Some(_)
+    let locked = s.chosen() is .Some(i) && s.store.rings[i].locked
+    m.menu(c.t("menu.file"))
+    m.item(c.t("passwords.new"), "Ctrl+N", .New, s.store.ready)
+    m.item(c.t("passwords.new_ring"), "", .NewRing, s.store.ready)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("passwords.copy"), "Ctrl+Shift+C", .Copy, some)
+    m.item(c.t("passwords.copy_name"), "Ctrl+Shift+U", .CopyName, some)
+    m.item(c.t("passwords.change"), "F2", .Change, some)
+    m.item(c.t("files.erase"), "", .Delete, some)
+    m.line()
+    m.item(c.t("files.find"), "Ctrl+F", .Look)
+    m.menu(c.t("passwords.ring"))
+    m.item(c.t(if locked { "passwords.unlock" } else { "passwords.lock" }), "Ctrl+L", .Lock, ring)
+    m.item(c.t("passwords.ring_password"), "", .RingPassword, ring)
+    m.item(c.t("passwords.make_main"), "", .MainRing, ring && s.ring != s.store.main)
+    m.item(c.t("passwords.delete_ring"), "", .DeleteRing, ring)
+    m.line()
+    m.item(c.t("menu.reload"), "F5", .Reload)
+    m
+}
+
+/// A name keeps its own direction within a sentence.
+fn own(t: str) -> str { "\u{2068}$t\u{2069}" }
+
+fn plain(ink: ui.Color, size: f32 = 13.0) -> ui.Style { ui.Style { color: .Some(ink), font: ui.Font.sized(size, ui.FACE_REGULAR) } }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let free = s.dialog is .None
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), free, { move a => Msg.Bar(move a) }, { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            v.col("main", ui.Box { h: .Fill }) { mut v => page(mut v, s) }
+            if !free { dialog(mut v, s) }
+        }
+        let ctrl = ui.Mods { cmd: true }
+        let more = ui.Mods { cmd: true, shift: true }
+        v.key(.Escape, ui.Mods {}, .Shut)
+        v.key(.Char { ch: 'q' }, ctrl, .Quit)
+        v.key(.Char { ch: 'w' }, ctrl, .Quit)
+        if free {
+            v.key(.Char { ch: 'n' }, ctrl, .New)
+            v.key(.Char { ch: 'f' }, ctrl, .Look)
+            v.key(.Char { ch: 'l' }, ctrl, .Lock)
+            v.key(.Char { ch: 'c' }, more, .Copy)
+            v.key(.Char { ch: 'u' }, more, .CopyName)
+            v.key(.F { n: 2 }, ui.Mods {}, .Change)
+            v.key(.F { n: 5 }, ui.Mods {}, .Reload)
+        }
+    })
+}
+
+fn page(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    v.row("top", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) }), h: .Fixed { pt: TOP }, gap: 8.0, align: .Center }) { mut v =>
+        kit.input(mut v, "find", s.ctx.t("passwords.find"), s.find, look, { move x => Msg.Find(x) })
+        if s.chosen() is .Some(i) { let locked = s.store.rings[i].locked; kit.labelled_icon_button(mut v, "lock", "lock", s.ctx.t(if locked { "passwords.unlock" } else { "passwords.lock" }), .{ kind: .Secondary }, look, .Lock) }
+        kit.button(mut v, "new", s.ctx.t("passwords.new"), .{ kind: .Primary, disabled: !s.store.ready }, look, .New)
+    }
+    if s.missing {
+        v.text_box("missing", s.ctx.t("passwords.missing"), .Fill, .Fill, v.style(ui.Style { color: .Some(t.text), font: ui.Font.aligned(15.0, ui.FACE_REGULAR, .Center), pad: ui.Insets { left: 60.0, right: 60.0, top: s.h * 0.3, bottom: 0.0 } }))
+        v.describe_live_polite()
+        return
+    }
+    v.row("middle", ui.Box { h: .Fill }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill }) { mut v => side(mut v, s) }
+        v.col("listing", ui.Box { h: .Fill }) { mut v => list(mut v, s) }
+        v.col("about", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.04)), pad: ui.Insets.all(16.0) }), w: .Fixed { pt: ABOUT }, h: .Fill, gap: 8.0 }) { mut v => about(mut v, s) }
+    }
+}
+
+fn side(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let all = s.kept()
+    s.rings.draw(mut v, "side", s.ctx.t("passwords.rings"), look
+        { i => if i == 0 { s.ctx.t("passwords.all") } else { let r = s.store.rings[all[i - 1]]; "${s.ring_name(r.path)}${if r.locked { " – ${s.ctx.t("passwords.locked")}" } else { "" }}" } }
+        { mut v, i =>
+            let on = if i == 0 { s.ring == "" } else { s.store.rings[all[i - 1]].path == s.ring }
+            let locked = i > 0 && s.store.rings[all[i - 1]].locked
+            let name = if i == 0 { s.ctx.t("passwords.all") } else { own(s.ring_name(s.store.rings[all[i - 1]].path)) }
+            v.text_box("name", name, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if on { look.accent_text() } else { t.text }), font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+            if locked { kit.icon(mut v, "mark", "lock", 14.0, t.muted) }
+        }
+        { move a => Msg.Rings(move a) })
+}
+
+/// What stands in place of an empty list.
+fn State.nothing(s: State) -> str {
+    if !s.store.ready { return "" }
+    if s.find != "" { return s.ctx.t("passwords.none") }
+    if s.chosen() is .Some(i) && s.store.rings[i].locked { return s.ctx.t("passwords.is_locked") }
+    if s.ring == "" { for i in s.kept() { if s.store.rings[i].locked { return s.ctx.t("passwords.some_locked") } } }
+    s.ctx.t("passwords.empty")
+}
+
+fn list(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    if s.found.len() == 0 { v.text_box("none", s.nothing(), .Fill, .Fixed { pt: s.rows.height }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), pad: ui.Insets { left: 20.0, right: 20.0, top: s.rows.height * 0.35, bottom: 0.0 } })) } else {
+        s.rows.draw(mut v, "list", s.ctx.t("passwords.title"), look
+            { i => let e = s.store.entries[s.found[i]]; "${e.name} ${e.mark("username")}".trim() }
+            { mut v, i =>
+                let e = s.store.entries[s.found[i]]
+                let on = e.path == s.picked
+                v.col("both", ui.Box { h: .Hug }) { mut v =>
+                    v.text_box("name", own(e.name), .Fill, .Fixed { pt: 19.0 }, v.style(ui.Style { color: .Some(if on { look.accent_text() } else { t.text }), font: ui.Font.sized(14.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+                    let (u, p) = (e.mark("username"), e.mark("url"))
+                    let more = if u != "" && p != "" { "${own(u)} · ${own(p)}" } else if u != "" { own(u) } else { own(p) }
+                    v.text_box("more", more, .Fill, .Fixed { pt: 16.0 }, v.style(plain(t.muted, 12.0)))
+                }
+            }
+            { move a => Msg.Rows(move a) })
+    }
+    v.row("foot", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) }), h: .Fixed { pt: FOOT }, align: .Center }) { mut v =>
+        v.text_box("note", s.note, .Fill, .Fixed { pt: 18.0 }, v.style(plain(look.accent_text())))
+        v.describe_live_polite()
+    }
+}
+
+fn line(mut v: ui.View<Msg>, s: State, key: str, label: str, text: str) {
+    let t = s.ctx.look.colors()
+    v.col(key, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+        v.text("label", label, v.style(plain(t.muted, 12.0)))
+        // A password reads from left to right, in letters that cannot be mistaken.
+        if key == "word" { v.text_box("value", "\u{2066}$text\u{2069}", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MONO) })) } else { v.text_box("value", own(text), .Fill, .Hug, v.style(plain(t.text, 14.0))) }
+    }
+}
+
+fn about(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let Some(e) = s.now() else { return }
+    v.text_box("name", own(e.name), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }))
+    v.scroll("facts", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        line(mut v, s, "word", s.ctx.t("passwords.password"), if s.shown is .Some(w) { w.clone() } else { "••••••••" })
+        v.row("do", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            kit.button(mut v, "copy", s.ctx.t("files.copy"), .{ kind: .Primary, size: .Sm }, look, .Copy)
+            v.describe_label(s.ctx.t("passwords.copy"))
+            kit.button(mut v, "show", s.ctx.t(if s.shown is .Some(_) { "passwords.hide" } else { "passwords.show" }), .{ kind: .Secondary, size: .Sm }, look, .Show)
+        }
+        let all = e.shown()
+        for i in 0..std.num.min<u64>(all.len(), 20) {
+            let (k, x) = all[i]
+            let label = if k == "username" { s.ctx.t("passwords.user") } else if k == "url" { s.ctx.t("passwords.place") } else { k.clone() }
+            line(mut v, s, "a$i", label, x)
+        }
+        if s.kept().len() > 1 { line(mut v, s, "ring", s.ctx.t("passwords.ring"), s.ring_name(e.ring)) }
+        if e.changed > 0 { line(mut v, s, "changed", s.ctx.t("files.changed"), s.ctx.tr.date(std.time.utc(std.time.Timestamp { ns: std.num.min<i64>(e.changed, 9000000000) * 1000000000 }).date, "date.short")) }
+    }
+    v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        kit.button(mut v, "change", s.ctx.t("passwords.change"), .{ kind: .Secondary }, look, .Change)
+        kit.button(mut v, "delete", s.ctx.t("files.erase"), .{ kind: .Secondary }, look, .Delete)
+    }
+}
+
+fn dialog(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let title = s.ctx.t(match s.dialog { .Ring => "passwords.new_ring", .Change(_) => "passwords.change_title", .Delete(_) => "passwords.delete_title", .DeleteRing { .. } => "passwords.delete_ring", _ => "passwords.new" })
+    kit.dialog(mut v, "ask", true, title, look, Msg.Shut, { mut v =>
+        let danger = false
+        let (yes, ok) = match s.dialog {
+            .Delete(e) => { v.text("what", s.ctx.tr.f("passwords.delete_text", [("name", own(e.name))]), v.style(plain(t.text, 14.0))); danger = true; ("files.erase", true) }
+            .DeleteRing { name, .. } => { v.text("what", s.ctx.tr.f("passwords.delete_ring_text", [("name", own(name))]), v.style(plain(t.text, 14.0))); danger = true; ("files.erase", true) }
+            .Ring => {
+                kit.input(mut v, "name", s.ctx.t("files.name"), s.name, look, { move x => Msg.Name(x) })
+                v.on_key(.Enter, ui.Mods {}, .Accept)
+                v.text("hint", s.ctx.t("passwords.ring_hint"), v.style(plain(t.muted)))
+                ("files.create", s.name.trim() != "")
+            }
+            _ => {
+                let others = s.dialog is .Change(e) && !e.own()
+                kit.input(mut v, "name", s.ctx.t("files.name"), s.name, look, { move x => Msg.Name(x) })
+                if others { v.text("others", s.ctx.t("passwords.others"), v.style(plain(t.muted))) } else {
+                    kit.input(mut v, "user", s.ctx.t("passwords.user"), s.user, look, { move x => Msg.User(x) })
+                    kit.input(mut v, "place", s.ctx.t("passwords.place"), s.place, look, { move x => Msg.Place(x) })
+                }
+                kit.secret_input(mut v, "word", s.ctx.t("passwords.password"), s.word, look, { move c => Msg.Word(move c) })
+                v.on_key(.Enter, ui.Mods {}, .Accept)
+                if s.see && !s.word.is_empty() { v.text_box("seen", "\u{2066}${s.word.reveal()}\u{2069}", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MONO) })) }
+                v.row("help", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                    kit.button(mut v, "invent", s.ctx.t("passwords.invent"), .{ kind: .Secondary, size: .Sm }, look, .Invent)
+                    kit.button(mut v, "see", s.ctx.t(if s.see { "passwords.hide" } else { "passwords.show" }), .{ kind: .Secondary, size: .Sm }, look, .See)
+                }
+                ("files.save", s.name.trim() != "" && !s.word.is_empty())
+            }
+        }
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.spacer("lead", .Fill, .Fixed { pt: 1.0 })
+            kit.button(mut v, "cancel", s.ctx.t("common.cancel"), .{ kind: .Secondary }, look, .Shut)
+            kit.button(mut v, "yes", s.ctx.t(yes), .{ kind: if danger { .Danger } else { .Primary }, disabled: !ok }, look, .Accept)
+        }
+    })
+}

@@ -1,0 +1,308 @@
+/// The window of the document viewer.
+namespace documents
+
+fn plain(ink: ui.Color, size: f32 = 13.0) -> ui.Style { ui.Style { color: .Some(ink), font: ui.Font.sized(size, ui.FACE_REGULAR) } }
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let on = s.shown()
+    let p = Plan { mode: s.plan.mode, fit: s.plan.fit, from_right: s.plan.from_right }
+    m.menu(c.t("menu.file"))
+    m.item(c.t("documents.open"), "Ctrl+O", .Open)
+    m.item(c.t("documents.print"), "Ctrl+P", .Print, on && !s.printing)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("documents.copy"), "Ctrl+C", .Copy, s.from is .Some(_) && s.from != s.to)
+    m.item(c.t("documents.pick_page"), "Ctrl+A", .All, on)
+    m.line()
+    m.item(c.t("documents.find"), "Ctrl+F", .Find, on)
+    m.menu(c.t("menu.view"))
+    m.item(c.t("view.zoom_in"), "Ctrl+Plus", .Zoom(s.near_zoom(true)), on)
+    m.item(c.t("view.zoom_out"), "Ctrl+-", .Zoom(s.near_zoom(false)), on)
+    m.tick(c.t("documents.fit_width"), "Ctrl+1", p.fit == .Width, .Fit(.Width))
+    m.tick(c.t("documents.fit_page"), "Ctrl+0", p.fit == .Page, .Fit(.Page))
+    m.line()
+    m.tick(c.t("documents.scroll"), "", p.mode == .Scroll, .Mode(.Scroll))
+    m.tick(c.t("documents.single"), "", p.mode == .One, .Mode(.One))
+    m.tick(c.t("documents.double"), "", p.mode == .Two, .Mode(.Two))
+    m.tick(c.t("documents.from_right"), "", p.from_right, .FromRight)
+    if s.kind == .Book && on {
+        m.line()
+        m.item(c.t("documents.larger"), "Ctrl+Shift+Up", .Size(1.0))
+        m.item(c.t("documents.smaller"), "Ctrl+Shift+Down", .Size(-1.0))
+    }
+    m.line()
+    m.tick(c.t("documents.contents"), "F9", s.side, .Contents)
+    m.tick(c.t("view.fullscreen"), "F11", s.full, .Full)
+    m.menu(c.t("menu.go"))
+    m.item(c.t("documents.previous"), "PageUp", .Step(-1), on)
+    m.item(c.t("documents.next"), "PageDown", .Step(1), on)
+    m.item(c.t("menu.first"), "Home", .First, on)
+    m.item(c.t("menu.last"), "End", .Last, on)
+    m.item(c.t("documents.go_to"), "Ctrl+G", .GoTo, on)
+    m.item(c.t("documents.back"), "Alt+Left", .Back, s.back.len() > 0)
+    m
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = s.ctx.look
+    let free = s.ask == .None && s.picker is .None
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), free, { move a => Msg.Bar(move a) }, { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            if s.picker is .Some(p) { p.draw(mut v, "dialog", s.ctx.tr, look, s.pics, { move a => Msg.Dialog(move a) }); return }
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                if !s.full { tools(mut v, s) }
+                if s.finding { finder(mut v, s) }
+                v.row("middle", ui.Box { h: .Fixed { pt: s.plan.h } }) { mut v =>
+                    if s.side && !s.full { side(mut v, s) }
+                    stage(mut v, s)
+                }
+            }
+            if s.note != "" || s.hint != "" { note(mut v, s, if s.note != "" { s.note.clone() } else { "\u{2066}${s.hint}\u{2069}" }) }
+            match s.ask { .None => {}, .Password => password(mut v, s), .Print => print(mut v, s), .GoTo => go_to(mut v, s) }
+        }
+        let (none, ctrl, both, alt) = (ui.Mods {}, ui.Mods { cmd: true }, ui.Mods { cmd: true, shift: true }, ui.Mods { opt: true })
+        v.key(.Char { ch: 'q' }, ctrl, .Quit)
+        v.key(.Char { ch: 'w' }, ctrl, .Quit)
+        v.key(.Escape, none, .Escape)
+        if !free { return }
+        v.key(.Char { ch: 'o' }, ctrl, .Open)
+        v.key(.Char { ch: 'p' }, ctrl, .Print)
+        v.key(.Char { ch: 'f' }, ctrl, .Find)
+        v.key(.Char { ch: 'g' }, ctrl, .GoTo)
+        v.key(.Char { ch: 'c' }, ctrl, .Copy)
+        v.key(.Char { ch: 'a' }, ctrl, .All)
+        v.key(.Char { ch: '+' }, ctrl, .Zoom(s.near_zoom(true)))
+        v.key(.Char { ch: '=' }, ctrl, .Zoom(s.near_zoom(true)))
+        v.key(.Char { ch: '-' }, ctrl, .Zoom(s.near_zoom(false)))
+        v.key(.Char { ch: '0' }, ctrl, .Fit(.Page))
+        v.key(.Char { ch: '1' }, ctrl, .Fit(.Width))
+        v.key(.Up, both, .Size(1.0))
+        v.key(.Down, both, .Size(-1.0))
+        v.key(.F { n: 3 }, none, .FindStep(1))
+        v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindStep(-1))
+        v.key(.F { n: 9 }, none, .Contents)
+        v.key(.F { n: 11 }, none, .Full)
+        v.key(.Left, alt, .Back)
+        v.key(.PageUp, none, .Step(-1))
+        v.key(.PageDown, none, .Step(1))
+        v.key(.Up, none, .Line(-1.0))
+        v.key(.Down, none, .Line(1.0))
+        v.key(.Left, none, .Sideways(-1))
+        v.key(.Right, none, .Sideways(1))
+        v.key(.Home, none, .First)
+        v.key(.End, none, .Last)
+        v.key(.Space, none, .Screen(1.0))
+        v.key(.Space, ui.Mods { shift: true }, .Screen(-1.0))
+    })
+}
+
+fn tool(mut v: ui.View<Msg>, s: State, key: str, label: str, symbol: str, move msg: Msg, on: bool = false) { kit.icon_button(mut v, key, s.t(label), symbol, .Md, if on { .Secondary } else { .Ghost }, s.ctx.look, move msg, on) }
+
+fn tools(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let on = s.shown()
+    let st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.xy(8.0, 8.0) })
+    let small = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), radius: 6.0, bg: .Some(t.bg), hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.07)) })
+    v.row("bar", ui.Box { style: st, gap: 2.0, align: .Center, h: .Fixed { pt: BAR } }) { mut v =>
+        tool(mut v, s, "open", "documents.open", "folder", .Open)
+        if s.contents.len() > 0 { tool(mut v, s, "contents", "documents.contents", "list", .Contents, s.side) }
+        v.text_box("name", if s.path == "" { "" } else { "\u{2068}${xdg.base(s.path)}\u{2069}" }, .Fill, .Fixed { pt: 19.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(8.0, 0.0) }))
+        if !on { return }
+        tool(mut v, s, "previous", "documents.previous", "chevron-up", .Step(-1))
+        let place = s.ctx.tr.f("view.position", [("n", s.ctx.tr.number(s.plan.page() + 1)), ("total", s.ctx.tr.number(s.plan.sizes.len()))])
+        v.button_box("place", place, .Fixed { pt: 96.0 }, .Fixed { pt: 32.0 }, small, .GoTo)
+        v.describe_label("${s.t("documents.go_to")}, $place")
+        tool(mut v, s, "next", "documents.next", "chevron-down", .Step(1))
+        v.spacer("a", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+        if s.w > 620.0 {
+            if s.kind == .Book {
+                tool(mut v, s, "smaller", "documents.smaller", "text-smaller", .Size(-1.0))
+                tool(mut v, s, "larger", "documents.larger", "text-larger", .Size(1.0))
+            }
+            tool(mut v, s, "out", "view.zoom_out", "zoom-out", .Zoom(s.near_zoom(false)))
+            let z = s.ctx.tr.percent((s.plan.z / USUAL).to_f64())
+            v.button_box("actual", z, .Fixed { pt: 48.0 }, .Fixed { pt: 32.0 }, small, .Zoom(1.0))
+            v.describe_label("${s.t("view.actual")}, $z")
+            tool(mut v, s, "in", "view.zoom_in", "zoom-in", .Zoom(s.near_zoom(true)))
+            tool(mut v, s, "fit", if s.plan.fit == .Width { "documents.fit_page" } else { "documents.fit_width" }, "zoom-fit", .Fit(if s.plan.fit == .Width { .Page } else { .Width }))
+            v.spacer("b", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+        }
+        tool(mut v, s, "find", "documents.find", "search", .Find, s.finding)
+        tool(mut v, s, "print", "documents.print", "printer", .Print)
+        tool(mut v, s, "fullscreen", "view.fullscreen", "maximize", .Full)
+    }
+}
+
+fn finder(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(8.0, 6.0) })
+    v.row("finder", ui.Box { style: st, h: .Fixed { pt: FIND }, gap: 4.0, align: .Center }) { mut v =>
+        kit.input(mut v, "what", s.t("edit.find_what"), s.find, look, { move x => Msg.FindText(x) })
+        v.on_key(.Enter, ui.Mods {}, .FindStep(1))
+        v.on_key(.Enter, ui.Mods { shift: true }, .FindStep(-1))
+        let (n, over) = (s.total(), s.look >= s.plan.sizes.len())
+        let sum = if s.find.trim() == "" || (n == 0 && !over) { "" } else if n == 0 { s.t("documents.not_found") } else { s.ctx.tr.f("view.position", [("n", s.ctx.tr.number(s.nth())), ("total", "${s.ctx.tr.number(n)}${if over { "" } else { "…" }}")]) }
+        v.text_box("sum", sum, .Fixed { pt: 130.0 }, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center) }))
+        v.describe_live_polite()
+        tool(mut v, s, "previous", "edit.previous", "up", .FindStep(-1))
+        tool(mut v, s, "next", "edit.next", "down", .FindStep(1))
+        tool(mut v, s, "close", "common.close", "close", .Escape)
+    }
+}
+
+fn side(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    // The last entry that begins before or on the page being read.
+    let here: u64 = 1000000
+    let page = s.plan.page().to_i64()
+    for i in 0..s.contents.len() { if s.contents[i].page >= 0 && s.contents[i].page <= page { here = i } }
+    v.col("side", ui.Box { style: v.style(ui.Style { bg: .Some(t.bg) }), w: .Fixed { pt: SIDE }, h: .Fill }) { mut v =>
+        v.text_box("head", s.t("documents.contents"), .Fill, .Fixed { pt: 44.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(14.0, 12.0) }))
+        v.describe_heading()
+        s.rows.draw(mut v, "list", s.t("documents.contents"), look
+            { i => s.contents[i].title.clone() }
+            { mut v, i =>
+                let e = s.contents[i]
+                v.spacer("in", .Fixed { pt: std.num.min<u64>(e.depth, 6).to_f32() * 14.0 }, .Fixed { pt: 1.0 })
+                v.text_box("name", "\u{2068}${e.title}\u{2069}", .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if i == here { look.accent_text() } else if e.page < 0 { t.muted } else { t.text }), font: ui.Font.sized(13.0, if i == here { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+                if e.page >= 0 { v.text("page", s.ctx.tr.number(e.page.to_u64() + 1), v.style(plain(t.muted, 12.0))) }
+            }
+            { move a => Msg.Rows(move a) })
+    }
+}
+
+/// What a page says to screen readers.
+fn State.spoken(s: State, page: u64) -> str {
+    let out = s.ctx.tr.f("documents.page", [("n", s.ctx.tr.number(page + 1))])
+    if s.layer(page) is .Some(i) { let l = s.layers[i].1; out.push("\n"); out.push(l.cut(0, 4000)) }
+    out
+}
+
+fn stage(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let (w, h) = (s.plan.w, s.plan.h)
+    let ground = v.style(ui.Style { bg: .Some(if s.full { ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { ui.Color.over_srgb(t.bg, t.text, 0.12) }), clip_children: true, direction: .LeftToRight })
+    v.stack("stage", ui.Box { style: ground, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if !s.shown() { empty(mut v, s, w, h); return }
+        let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+        let spots: Vec<Spot> = []
+        // Pages begin on whole pixels, or they would be blurred.
+        for p in s.plan.spots() { spots.push(Spot { page: p.page, x: std.f32.round(p.x * s.dense) / s.dense, y: std.f32.round(p.y * s.dense) / s.dense, w: p.w, h: p.h }) }
+        for p in spots { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x, p.y, p.w, p.h), fill: white }) }
+        for p in spots {
+            // Padding cannot be negative. Twice the size around a chosen point, and half of that inside, moves a page out at the top or the left.
+            let pad = v.style(ui.Style { pad: ui.Insets { left: std.num.max<f32>(p.x, 0.0), top: std.num.max<f32>(p.y, 0.0), right: 0.0, bottom: 0.0 } })
+            let out = v.style(ui.Style { scale: 2.0, anchor_x: std.num.max<f32>(0.0 - p.x, 0.0) / p.w, anchor_y: std.num.max<f32>(0.0 - p.y, 0.0) / p.h })
+            let back = v.style(ui.Style { scale: 0.5, anchor_x: 0.0, anchor_y: 0.0 })
+            v.col_ix(p.page, ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+                v.col("out", ui.Box { style: out, w: .Hug, h: .Hug }) { mut v =>
+                    v.col("back", ui.Box { style: back, w: .Hug, h: .Hug }) { mut v =>
+                        if s.pics.id(picture(p.page)) is .Some(id) { v.image("page", ui.Size { w: p.w, h: p.h }, id); v.describe_image(s.spoken(p.page)) }
+                        else { v.col("page", ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } }) { mut v => v.describe_image(s.spoken(p.page)) } }
+                    }
+                }
+            }
+        }
+        v.stack("marks", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            let (pick, mark, now) = (ui.Color { a: 0.35, ..look.accent }, ui.Color { r: 1.0, g: 0.85, b: 0.1, a: 0.45 }, ui.Color { r: 1.0, g: 0.5, b: 0.0, a: 0.6 })
+            for p in spots {
+                let .Some(i) = s.layer(p.page) else { continue }
+                let l = s.layers[i].1
+                if s.find.trim() != "" {
+                    let all = l.find(s.find)
+                    for k in 0..all.len() { for b in l.marks(all[k].0, all[k].1) { let _ = v.paint_rect(ui.PaintRect { at: on(p, b, s.plan.z), fill: if s.hit == .Some((p.page, k)) { now } else { mark }, radius: 2.0 }) } }
+                }
+                let (lo, hi) = s.picked(p.page)
+                if lo < hi { for b in l.marks(lo, hi) { let _ = v.paint_rect(ui.PaintRect { at: on(p, b, s.plan.z), fill: pick }) } }
+            }
+            if s.plan.tall() > h + 1.0 {
+                let long = std.num.max<f32>(h * h / s.plan.tall(), 28.0)
+                let y = (h - long) * s.plan.top / (s.plan.tall() - h)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 9.0, y, 6.0, long), fill: ui.Color { r: 0.5, g: 0.5, b: 0.5, a: 0.8 }, radius: 3.0 })
+            }
+            if s.busy { v.col("wait", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(16.0) }), h: .Hug }) { mut v => v.text("text", s.t("documents.opening"), v.style(plain(t.muted, 14.0))) } }
+        }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key)) { move e =>
+            match e.kind {
+                .Down { button, clicks } => if !(button is .Left) { .Pass } else if e.x > w - 12.0 { .Send(.Bar0(e.y / h)) } else { .Send(.Down { x: e.x, y: e.y, clicks }) }
+                .Move => .Send(.Move { x: e.x, y: e.y })
+                .Up { .. } | .Cancel => .Send(.Up)
+                .Wheel { dy, precise, .. } => if e.mods.cmd { .Send(if s.kind == .Book && e.mods.shift { .Size(if dy > 0.0 { -1.0 } else { 1.0 }) } else { .Zoom(if precise { s.plan.z / USUAL * std.num.clamp<f32>(1.0 - dy * 0.005, 0.8, 1.25) } else { s.near_zoom(dy < 0.0) }) }) } else { .Send(.Wheel { dy, precise }) }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn on(p: Spot, b: paper.Box, z: f32) -> ui.Rect { ui.Rect.new(p.x + b.l * z, p.y + b.t * z, (b.r - b.l) * z, (b.b - b.t) * z) }
+
+fn empty(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: std.num.max<f32>(h * 0.5 - 90.0, 8.0), bottom: 0.0 } })
+    v.col("empty", ui.Box { style: pad, w: .Fixed { pt: w }, h: .Hug, gap: 16.0 }) { mut v =>
+        if s.busy { v.text_box("wait", s.t("documents.opening"), .Fill, .Hug, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(16.0, ui.FACE_REGULAR, .Center) })); return }
+        let mid = v.style(ui.Style { pad: ui.Insets { left: (w - 48.0 - 64.0) * 0.5, right: 0.0, top: 0.0, bottom: 0.0 } })
+        v.col("sign", ui.Box { style: mid, h: .Hug }) { mut v => kit.icon(mut v, "mark", if s.wrong != "" { "warning" } else { "file" }, 64.0, if s.wrong != "" { look.danger() } else { look.accent_text() }) }
+        v.text_box("what", if s.wrong != "" && s.ask != .Password { s.wrong.clone() } else { s.t("documents.empty") }, .Fill, .Hug, v.style(ui.Style { color: .Some(if s.wrong != "" { t.text } else { t.muted }), font: ui.Font.aligned(16.0, ui.FACE_REGULAR, .Center) }))
+        v.describe_live_polite()
+    }
+}
+
+fn note(mut v: ui.View<Msg>, s: State, text: str) {
+    let t = s.ctx.look.colors()
+    let font = ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center)
+    let tw = std.num.min<f32>(v.measure_text(text, font) + 32.0, s.w - 24.0)
+    let pad = v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets { left: (s.w - tw) * 0.5, top: s.h - 52.0, right: 0.0, bottom: 0.0 } })
+    v.col("note", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(t.text), radius: 10.0, pad: ui.Insets.xy(16.0, 8.0) })
+        v.col("card", ui.Box { style: card, w: .Fixed { pt: tw }, h: .Fixed { pt: 34.0 } }) { mut v => v.text_box("text", text, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.bg), font })); v.describe_live_polite() }
+    }
+}
+
+fn ends(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v => v.spacer("lead", .Fill, .Fixed { pt: 1.0 }); body(mut v) } }
+
+fn password(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.t("documents.locked"), look, Msg.Escape, { mut v =>
+        v.text("what", s.ctx.tr.f("documents.locked_what", [("name", "\u{2068}${xdg.base(s.path)}\u{2069}")]), v.style(plain(look.colors().text, 14.0)))
+        kit.secret_input(mut v, "secret", s.t("archive.password"), s.secret, look, { move c => Msg.Secret(move c) })
+        v.on_key(.Enter, ui.Mods {}, .Unlock)
+        if s.wrong != "" { v.text("wrong", s.wrong, v.style(plain(look.danger()))); v.describe_live_polite() }
+        ends(mut v) { mut v =>
+            kit.button(mut v, "cancel", s.t("common.cancel"), .{ kind: .Secondary }, look, .Escape)
+            kit.button(mut v, "yes", s.t("documents.open_it"), .{ kind: .Primary, disabled: s.secret.is_empty() }, look, .Unlock)
+        }
+    })
+}
+
+fn print(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    kit.dialog(mut v, "ask", true, s.t("documents.print"), look, Msg.Escape, { mut v =>
+        kit.segments(mut v, "what", [s.t("documents.all_pages"), s.ctx.tr.f("documents.page", [("n", s.ctx.tr.number(s.plan.page() + 1))])], s.what, 380.0, look, { i => Msg.PrintWhat(i) })
+        ends(mut v) { mut v =>
+            kit.button(mut v, "cancel", s.t("common.cancel"), .{ kind: .Secondary }, look, .Escape)
+            kit.button(mut v, "yes", s.t("view.print"), .{ kind: .Primary }, look, .PrintNow)
+        }
+    })
+}
+
+fn go_to(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let n: u64 = std.num.parse_u64(s.number.trim()) catch { _ => 0 }
+    kit.dialog(mut v, "ask", true, s.t("documents.go_to"), look, Msg.Escape, { mut v =>
+        kit.input(mut v, "number", s.ctx.tr.f("documents.number", [("total", s.ctx.tr.number(s.plan.sizes.len()))]), s.number, look, { move x => Msg.GoToText(x) })
+        v.on_key(.Enter, ui.Mods {}, .GoToNow)
+        ends(mut v) { mut v =>
+            kit.button(mut v, "cancel", s.t("common.cancel"), .{ kind: .Secondary }, look, .Escape)
+            kit.button(mut v, "yes", s.t("edit.go"), .{ kind: .Primary, disabled: n < 1 || n > s.plan.sizes.len() }, look, .GoToNow)
+        }
+    })
+}

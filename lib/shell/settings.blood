@@ -9,7 +9,11 @@ pub struct Settings {
     /// A catalog code, or empty to follow the system.
     pub language: str = ""
     pub dark: bool = true
-    pub accent: u32 = 0x3584e4
+    pub accent: u32 = theme.BLOOD
+    /// Themes by folder name, or empty for our own in the accent.
+    pub icon_theme: str = ""
+    pub cursor_theme: str = ""
+    pub cursor_size: u64 = 24
     /// Size of text and controls, 1.0 to 2.0.
     pub scale: f64 = 1.0
     pub wallpaper: str = ""
@@ -30,9 +34,22 @@ pub struct Settings {
     pub screen_reader: bool = false
     pub show_hidden: bool = false
     pub files_grid: bool = false
+    pub files_icons: f32 = 96.0
+    pub files_row_icons: f32 = 20.0
     /// Addresses of servers to be offered again, without passwords.
     pub servers: Vec<str> = []
     pub calc_scientific: bool = false
+    /// The characters copied last, as codes, and the font they are shown in; empty for the usual one.
+    pub recent_characters: Vec<str> = []
+    pub character_font: str = ""
+    pub player_volume: f32 = 0.8
+    /// A place in the browser's list of search engines, and whether it starts with the tabs of the last time.
+    pub web_search: u64 = 0
+    pub web_restore: bool = false
+    /// The text of books, in points.
+    pub book_size: f32 = 11.0
+    /// A place in the list of qualities for downloads.
+    pub player_quality: u64 = 1
     /// `none`, `manual` or `auto`.
     pub proxy_mode: str = "none"
     pub proxy_host: str = ""
@@ -40,6 +57,8 @@ pub struct Settings {
     pub proxy_url: str = ""
     /// What `system.display_args` understands, by the display's name.
     pub displays: Vec<(str, str)> = []
+    /// Programs show their menu bar all the time.
+    pub menu_bar: bool = false
     pub edit_wrap: bool = true
     pub edit_numbers: bool = true
     /// Size of the text in the editor, in points.
@@ -95,6 +114,10 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "appearance")
     if t.get_str("mode") is .Some(v) { s.dark = v != "light" }
     if t.get_str("accent") is .Some(v) && parse_color(v) is .Some(c) { s.accent = c }
+    if t.get_str("icon_theme") is .Some(v) && theme_name(v) { s.icon_theme = v }
+    if t.get_str("cursor_theme") is .Some(v) && theme_name(v) { s.cursor_theme = v }
+    if t.get_int("cursor_size") is .Some(n) && n >= 16 && n <= 96 { s.cursor_size = n.to_u64() }
+    if t.get_bool("menu_bar") is .Some(v) { s.menu_bar = v }
     if number(t, "scale") is .Some(v) { s.scale = std.num.clamp(v, 1.0, 2.0) }
     if t.get_str("wallpaper") is .Some(v) { s.wallpaper = v }
     if t.get_str("wallpaper_color") is .Some(v) && parse_color(v) is .Some(c) { s.wallpaper_color = c }
@@ -122,6 +145,8 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "files")
     if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
     if t.get_bool("grid") is .Some(v) { s.files_grid = v }
+    if number(t, "icon_size") is .Some(v) { s.files_icons = std.num.clamp(v, 48.0, 256.0).to_f32() }
+    if number(t, "row_icon_size") is .Some(v) { s.files_row_icons = std.num.clamp(v, 20.0, 64.0).to_f32() }
     if t.get_array("servers") is .Some(list) { s.servers.clear(); for item in list { if item is .Str { v } { s.servers.push(v.clone()) } } }
     t = table(doc, "proxy")
     if t.get_str("mode") is .Some(v) && (v == "none" || v == "manual" || v == "auto") { s.proxy_mode = v }
@@ -133,6 +158,17 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     }
     t = table(doc, "calculator")
     if t.get_bool("scientific") is .Some(v) { s.calc_scientific = v }
+    t = table(doc, "characters")
+    if t.get_array("recent") is .Some(list) { s.recent_characters.clear(); for item in list { if item is .Str { v } && v.len() <= 6 { s.recent_characters.push(v.clone()) } } }
+    if t.get_str("font") is .Some(v) && v.len() < 200 { s.character_font = v }
+    t = table(doc, "player")
+    if number(t, "volume") is .Some(v) { s.player_volume = std.num.clamp(v, 0.0, 1.0).to_f32() }
+    if t.get_int("quality") is .Some(n) && n >= 0 && n <= 4 { s.player_quality = n.to_u64() }
+    t = table(doc, "web")
+    if t.get_int("search") is .Some(n) && n >= 0 && n <= 5 { s.web_search = n.to_u64() }
+    if t.get_bool("restore") is .Some(b) { s.web_restore = b }
+    t = table(doc, "documents")
+    if number(t, "text_size") is .Some(v) { s.book_size = std.num.clamp(v, 7.0, 28.0).to_f32() }
     t = table(doc, "editor")
     if t.get_bool("wrap") is .Some(v) { s.edit_wrap = v }
     if t.get_bool("line_numbers") is .Some(v) { s.edit_numbers = v }
@@ -147,6 +183,13 @@ fn plain(s: str) -> bool {
     }
     true
 }
+
+/// A folder name that can also go into an environment file as it is.
+fn theme_name(s: str) -> bool { s.len() < 100 && !s.contains("/") && !s.contains("\n") && !s.contains("$$") && !s.starts_with(".") }
+
+/// The folder names of the themes in use.
+pub fn Settings.icons(s: Settings) -> str { if s.icon_theme == "" { theme.name_for(s.accent) } else { s.icon_theme.clone() } }
+pub fn Settings.cursors(s: Settings) -> str { if s.cursor_theme == "" { theme.name_for(s.accent) } else { s.cursor_theme.clone() } }
 
 fn valid_layout(s: str) -> bool { s != "" && s.len() < 40 && plain(s) && !s.contains(",") }
 

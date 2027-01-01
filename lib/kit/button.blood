@@ -183,7 +183,7 @@ fn kit_button_fill_states(bg: ui.Color, fg: ui.Color) -> (Option<ui.Color>, Opti
 
 /// Emits a square icon button (`26`, `32`, or `40` pt) whose `"action"` child owns the
 /// hit target, focus ring, and accessible `label`, with a centered decorative symbol overlay.
-pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, size: ButtonSize, kind: ButtonKind, theme: Palette, move msg: Msg) {
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, size: ButtonSize, kind: ButtonKind, theme: Palette, move msg: Msg, on: bool = false) {
     let (bg, fg, border, border_w) = button_colors(theme, kind)
     let (hover_bg, pressed_bg) = kit_button_fill_states(bg, fg)
     let m = size.metrics()
@@ -203,6 +203,7 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, 
         })
         v.button_box("action", "", .Fill, .Fill, action_st, move msg)
         v.describe_label(label)
+        if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         let overlay_st = v.style(ui.Style { pad: ui.Insets.all(inset) })
         v.col("overlay", ui.Box { style: overlay_st, h: .Fill }) { mut v =>
             v.decorative()
@@ -211,8 +212,8 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, 
     }
 }
 
-/// A button with an icon in front of its label. `spoken` replaces the label for screen readers.
-pub fn labelled_icon_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, spec: ButtonStyle, theme: Palette, move msg: Msg, spoken: str = "") {
+/// A button with an icon, or room for one, in front of its label. `spoken` replaces the label for screen readers, and `on` tells them that it is chosen.
+pub fn labelled_icon_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, spec: ButtonStyle, theme: Palette, move msg: Msg, spoken: str = "", on: bool = false) {
     let (bg, fg, border, border_w) = button_colors(theme, spec.kind)
     let (hover_bg, pressed_bg) = kit_button_fill_states(bg, fg)
     let m = spec.size.metrics()
@@ -226,11 +227,11 @@ pub fn labelled_icon_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, lab
         })
         v.button_box("action", label, if spec.fill { .Fill } else { .Hug }, .Fill, st, move msg)
         if spoken != "" { v.describe_label(spoken) }
-        if spec.disabled { v.describe(ui.DISABLED, "") }
+        if spec.disabled { v.describe(ui.DISABLED, "") } else if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         let over = v.style(ui.Style { pad: ui.Insets { left: m.pad.left, top: (m.h - m.icon_box) * 0.5, right: 0.0, bottom: 0.0 }, opacity: if spec.disabled { DISABLED_OPACITY } else { 1.0 } })
         v.col("overlay", ui.Box { style: over, w: .Hug, h: .Fill }) { mut v =>
             v.decorative()
-            icon(mut v, "icon", symbol, m.icon_box, fg)
+            if symbol != "" { icon(mut v, "icon", symbol, m.icon_box, fg) }
         }
     }
 }

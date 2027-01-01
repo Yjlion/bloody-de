@@ -1,0 +1,291 @@
+/// `bloody-characters`: finds and copies characters that are on no key.
+namespace characters
+
+extern service Fonts {
+    fn families(mut out: [u8]) -> i64 = "bloody_chars_families"
+    fn can(code: u32) -> i32 = "bloody_chars_can"
+    fn emoji(code: u32, px: u32, mut out: [u8]) -> i32 = "bloody_chars_emoji"
+}
+
+enum Msg {
+    Quit
+    Settings
+    Bar(shell.BarAct)
+    Window(ui.WindowInfo)
+    Find(str)
+    /// The keyboard goes to the field.
+    Look
+    Area(kit.RowsAct)
+    Press(u64)
+    Move { key: ui.KeyIn }
+    Wheel { dy: f32, precise: bool }
+    Copy
+    CopyCode
+    Size(i64)
+    Fonts
+    FontText(str)
+    FontRow(kit.RowsAct)
+    Shut
+    Quiet(str)
+}
+
+/// What the list at the side offers: a group by its key, or a block.
+struct Area { name: str, group: str = "", block: u64 = 0, head: bool = false }
+
+/// What one character looks like in the sheet.
+@derive(Copy, Eq)
+enum Face { Text, Emoji, None }
+
+struct State {
+    ctx: shell.Context
+    names: Names
+    w: f32 = 900.0
+    h: f32 = 620.0
+    dense: f32 = 1.0
+    areas: Vec<Area> = []
+    area: u64 = 0
+    side: kit.Rows
+    find: str = ""
+    items: Vec<u32> = []
+    cursor: u64 = 0
+    scroll: f32 = 0.0
+    /// The last press and when it was, to notice the second of two.
+    last: Option<(u64, i64)> = .None
+    size: u64 = 2
+    pics: shell.Pictures
+    faces: Map<u32, Face> = Map.new()
+    choosing: bool = false
+    fonts: Vec<str> = []
+    font_find: str = ""
+    found: Vec<u64> = []
+    font_rows: kit.Rows
+    /// The font the window has been told about.
+    given: str = ""
+    note: str = ""
+    fresh: bool = true
+    drop: bool = false
+}
+
+const SIDE: f32 = 230.0
+const TOP: f32 = 56.0
+const FOOT: f32 = 112.0
+const CELLS: [f32; 5] = [40.0, 48.0, 58.0, 76.0, 100.0]
+/// The groups of session/characters.py that have a name.
+const GROUPS: [str; 8] = ["letters", "punctuation", "currency", "math", "arrows", "shapes", "symbols", "emoji"]
+const PICTURE: u32 = 96
+const OWN_FACE: u8 = 16
+const KEPT: u64 = 60
+/// More emoji than this are not held at once.
+const HELD: u64 = 500
+
+fn main_id() -> ui.Id { ui.Id.root().child("root").child("all").child("main") }
+fn field_id() -> ui.Id { main_id().child("top").child("find") }
+fn sheet_id() -> ui.Id { main_id().child("middle").child("right").child("sheet") }
+
+fn State.cell(s: State) -> f32 { CELLS[s.size] }
+fn State.sheet_w(s: State) -> f32 { std.num.max<f32>(s.w - (if s.w > 640.0 { SIDE } else { 0.0 }), 60.0) }
+fn State.sheet_h(s: State) -> f32 { std.num.max<f32>(s.h - TOP - FOOT, 40.0) }
+fn State.across(s: State) -> u64 { std.num.max<u64>(((s.sheet_w() - 20.0) / s.cell()).to_u64(), 1) }
+fn State.lines(s: State) -> u64 { (s.items.len() + s.across() - 1) / s.across() }
+
+/// The lines of the sheet in view.
+fn State.in_view(s: State) -> (u64, u64) { let first = (s.scroll / s.cell()).to_u64(); (std.num.min<u64>(first, s.lines()), std.num.min<u64>(((s.scroll + s.sheet_h()) / s.cell()).to_u64() + 1, s.lines())) }
+
+fn State.cell_id(s: State, i: u64) -> ui.Id { sheet_id().child("rows").index(0).index(i / s.across()).index(i) }
+
+fn State.limit(mut s: State) { s.scroll = std.num.clamp<f32>(s.scroll, 0.0, std.num.max<f32>(s.lines().to_f32() * s.cell() - s.sheet_h() + 8.0, 0.0)) }
+
+fn State.reveal(mut s: State) {
+    let y = (s.cursor / s.across()).to_f32() * s.cell()
+    if y < s.scroll { s.scroll = y }
+    if y + s.cell() > s.scroll + s.sheet_h() - 8.0 { s.scroll = y + s.cell() - s.sheet_h() + 8.0 }
+    s.limit()
+}
+
+fn State.now(s: State) -> Option<u32> { if s.cursor < s.items.len() { .Some(s.items[s.cursor]) } else { .None } }
+
+fn State.show(mut s: State, move items: Vec<u32>) { s.items = items; s.cursor = 0; s.scroll = 0.0; s.last = .None }
+
+/// The characters that were copied lately.
+fn State.recent(s: State) -> Vec<u32> { let out: Vec<u32> = []; for t in s.ctx.settings.recent_characters { if hex(t) is .Some(c) && s.names.exists(c) { out.push(c) } }; out }
+
+fn State.load(mut s: State) {
+    if s.find.trim() != "" { let all = s.names.find(s.find); s.show(all); return }
+    if s.area >= s.areas.len() { s.show([]); return }
+    let a = s.areas[s.area]
+    if a.group == "recent" { let all = s.recent(); s.show(all); return }
+    if a.group != "" { for (key, codes) in s.names.groups { if key == a.group { let all = codes.clone(); s.show(all); return } } }
+    let (from, to) = (s.names.blocks[a.block].from, s.names.blocks[a.block].to)
+    let all = s.names.between(from, to)
+    s.show(all)
+}
+
+fn State.list_areas(mut s: State) {
+    s.areas.clear()
+    s.areas.push(Area { name: s.ctx.t("chars.recent"), group: "recent" })
+    for (key, _) in s.names.groups { for g in GROUPS { if g == key { s.areas.push(Area { name: s.ctx.t("chars.$key"), group: key.clone() }) } } }
+    s.areas.push(Area { name: s.ctx.t("chars.blocks"), head: true })
+    for i in 0..s.names.blocks.len() { s.areas.push(Area { name: s.names.blocks[i].name.clone(), block: i }) }
+}
+
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(4000), .Quiet(s.note.clone())) }
+
+fn State.take(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    let Some(c) = s.now() else { return }
+    let t = text_of(c)
+    if !ui.engine.host_clipboard_write(s.ctx.host, t) { s.say(s.ctx.t("files.no_clipboard"), mut cmds); return }
+    s.say(s.ctx.tr.f("chars.copied", [("what", if s.names.kind(c) == '.' { t } else { "U+${code_text(c)}" })]), mut cmds)
+    let code = code_text(c)
+    let kept: Vec<str> = [code.clone()]
+    for x in s.ctx.settings.recent_characters { if x != code && kept.len() < KEPT { kept.push(x.clone()) } }
+    let _ = shell.save_value("characters.recent", shell.quoted_list(kept))
+    s.ctx.settings.recent_characters = kept
+}
+
+fn State.filter_fonts(mut s: State) {
+    let want = s.font_find.trim().lower()
+    s.found.clear()
+    for i in 0..s.fonts.len() { if want == "" || s.fonts[i].lower().contains(want) { s.found.push(i) } }
+    let n = s.found.len()
+    s.font_rows.fit(n, std.num.clamp<f32>(s.h - 260.0, 100.0, 330.0))
+}
+
+fn font_list_id() -> ui.Id { ui.Id.root().child("root").child("all").child("fonts").child("center").child("middle").child("panel") }
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, Fonts } {
+    match m {
+        .Quit => cmds.quit()
+        .Settings => { let lang = s.ctx.tr.lang.clone(); if s.ctx.refresh() && s.ctx.tr.lang != lang { s.list_areas() } }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
+        .Window(info) => {
+            if info.scale != s.dense { s.dense = info.scale; s.drop = true }
+            s.w = info.w; s.ctx.bar.tall = info.h
+            if info.focused && s.fresh { s.fresh = false; cmds.focus(field_id()) }
+        }
+        .Find(t) => { s.find = t; s.load() }
+        .Look => cmds.focus(field_id())
+        .Area(a) => match s.side.act(move a) {
+            .Chose(i) => if i < s.areas.len() && !s.areas[i].head { s.area = i; s.find = ""; s.load() }
+            .Moved => cmds.focus(s.side.id_of(main_id().child("middle").child("side")))
+            .Nothing => {}
+        }
+        .Press(i) => if i < s.items.len() {
+            let now = std.sys.Clock.wall().ns
+            let twice = s.last is .Some((k, ns)) && k == i && now - ns < 400000000
+            s.last = if twice { .None } else { .Some((i, now)) }
+            s.cursor = i
+            cmds.focus(s.cell_id(i))
+            if twice { s.take(mut cmds) }
+        }
+        .Move { key } => if s.items.len() > 0 {
+            let n = s.items.len()
+            let (c, across) = (s.cursor, s.across())
+            let page = std.num.max<u64>((s.sheet_h() / s.cell()).to_u64(), 1) * across
+            let ahead = if s.ctx.tr.rtl { key is .Left } else { key is .Right }
+            s.cursor = match key {
+                .Left | .Right => if ahead { std.num.min<u64>(c + 1, n - 1) } else if c > 0 { c - 1 } else { 0 }
+                .Up => if c >= across { c - across } else { c }
+                .Down => if c + across < n { c + across } else if c / across < (n - 1) / across { n - 1 } else { c }
+                .PageUp => if c >= page { c - page } else { 0 }
+                .PageDown => std.num.min<u64>(c + page, n - 1)
+                .Home => 0, .End => n - 1, _ => c
+            }
+            s.reveal()
+            cmds.focus(s.cell_id(s.cursor))
+        }
+        .Wheel { dy, precise } => { s.scroll += if precise { dy } else if dy > 0.0 { s.cell() * 1.5 } else { 0.0 - s.cell() * 1.5 }; s.limit() }
+        .Copy => s.take(mut cmds)
+        .CopyCode => if s.now() is .Some(c) { let t = "U+${code_text(c)}"; if ui.engine.host_clipboard_write(s.ctx.host, t) { s.say(s.ctx.tr.f("chars.copied", [("what", t)]), mut cmds) } }
+        .Size(by) => { s.size = if by == 0 { 2 } else { std.num.clamp<i64>(s.size.to_i64() + by, 0, CELLS.len().to_i64() - 1).to_u64() }; s.reveal() }
+        .Fonts => {
+            if s.fonts.len() == 0 {
+                let buf = Vec.filled(200000, 0u8)
+                let n = Fonts.families(mut buf.items.slice_mut(0, buf.len()))
+                s.fonts.push("")
+                if n > 0 { for f in std.text.from_utf8_lossy(buf.slice(0, std.num.min<u64>(n.to_u64(), buf.len()))).split("\n") { if f != "" { s.fonts.push(f.clone()) } } }
+            }
+            s.choosing = true
+            s.font_find = ""
+            s.font_rows.to_top()
+            cmds.focus(font_list_id().child("find"))
+        }
+        .FontText(t) => { s.font_find = t; s.font_rows.to_top() }
+        .FontRow(a) => match s.font_rows.act(move a) {
+            .Chose(i) => if i < s.found.len() {
+                s.ctx.settings.character_font = s.fonts[s.found[i]].clone()
+                let _ = shell.save_text("characters.font", s.ctx.settings.character_font)
+                s.choosing = false
+                cmds.focus(main_id().child("top").child("font"))
+            }
+            .Moved => cmds.focus(s.font_rows.id_of(font_list_id().child("list")))
+            .Nothing => {}
+        }
+        .Shut => { if s.choosing { s.choosing = false; cmds.focus(main_id().child("top").child("font")) } else if s.find != "" { s.find = ""; s.load(); cmds.focus(field_id()) } }
+        .Quiet(old) => if s.note == old { s.note = "" }
+    }
+    s.h = s.ctx.bar.room()
+    s.limit()
+    s.filter_fonts()
+    let n = s.areas.len()
+    s.side.fit(n, std.num.max<f32>(s.h - TOP, 40.0))
+}
+
+/// Finds out how the characters in view can be shown, and draws the emoji among them.
+fn State.prepare(mut s: State) needs { Fonts } {
+    if s.pics.count() > HELD { s.drop = true }
+    let (from, to) = s.in_view()
+    let codes: Vec<u32> = []
+    if s.now() is .Some(c) { codes.push(c) }
+    for i in from * s.across()..std.num.min<u64>(to * s.across(), s.items.len()) { codes.push(s.items[i]) }
+    for c in codes {
+        let face = s.faces.lookup(c) ?? Face.Text
+        if s.faces.contains(c) && !(face == .Emoji && !s.pics.knows("$c")) { continue }
+        let px = Vec.filled(if c > 0x2000 { PICTURE.to_u64() * PICTURE.to_u64() * 4 } else { 0 }, 0u8)
+        let len = px.len()
+        let can = Fonts.can(c) == 1
+        // Signs that are older than emoji stay letters, which follow the colours of the window.
+        if len > 0 && (!can || s.is_emoji(c)) && Fonts.emoji(c, PICTURE, mut px.items.slice_mut(0, len)) == 1 { s.pics.add("$c", image.Image { w: PICTURE, h: PICTURE, pixels: px }); face = .Emoji } else { face = if can { .Text } else { .None } }
+        let _ = s.faces.put(c, face)
+    }
+}
+
+fn State.is_emoji(s: State, c: u32) -> bool { for (key, codes) in s.names.groups { if key == "emoji" { return codes.contains(c) } }; false }
+
+fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost, Fonts } {
+    let text = std.sys.Fs.read_text("${xdg.app_dir()}/characters.txt") catch { _ => "" }
+    let s = State { ctx: shell.Context.open(), names: read_names(text), side: kit.Rows { step: 32.0 }, font_rows: kit.Rows { step: 34.0 }, pics: shell.Pictures.new() }
+    let args = std.os.args()
+    s.list_areas()
+    // Begin with what was used before, or with something to look at.
+    s.area = if s.recent().len() > 0 { 0 } else { 1 }
+    if args.len() > 0 { s.find = args[0].clone() }
+    s.load()
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Bloody Characters", s.ctx.window(900.0, 620.0, 440.0, 360.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.fd(s.ctx.fd(), .Settings)
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
+        s.prepare()
+        let title = s.ctx.t("chars.title")
+        let font = s.ctx.settings.character_font.clone()
+        let change = font != s.given
+        let waiting = s.drop || s.pics.waiting() || change
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            if change { let family = if font == "" { "sans-serif" } else { font.clone() }; let _ = w.font(OWN_FACE, family, 0) }
+            if s.drop { s.pics.empty(mut w) }
+            s.pics.flush(mut w)
+        })
+        s.given = font
+        s.drop = false
+        if waiting { r.invalidate(ui.app.MAIN) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, Fonts } { run() }; 0 }

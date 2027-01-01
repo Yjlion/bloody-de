@@ -1,0 +1,37 @@
+#!/bin/sh
+# Makes Plymouth show the bloody-de boot screen. "bloody-plymouth-setup --undo" goes back.
+# It changes Plymouth's own settings only; what the boot loader and mkinitcpio need is printed.
+set -eu
+[ "$(id -u)" = 0 ] || { echo "Run this as root: sudo bloody-plymouth-setup" >&2; exit 1; }
+config=/etc/plymouth/plymouthd.conf; old=$config.before-bloody; none=$config.none-before-bloody
+if [ "${1:-}" = --undo ]; then
+    if [ -e "$old" ]; then mv "$old" "$config"; elif [ -e "$none" ]; then rm -f "$config" "$none"; else echo "Nothing to undo."; exit 0; fi
+else
+    # Keep what was there the first time only, so that running this twice loses nothing.
+    if [ ! -e "$old" ] && [ ! -e "$none" ]; then
+        mkdir -p /etc/plymouth
+        if [ -e "$config" ]; then cp -p "$config" "$old"; else : > "$none"; fi
+    fi
+    plymouth-set-default-theme bloody
+fi
+# The boot screen is part of the small system that starts first, so that has to be made again.
+if command -v update-initramfs > /dev/null; then
+    update-initramfs -u -k all
+elif command -v mkinitcpio > /dev/null; then
+    if cat /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf 2> /dev/null | grep -Eq '^[[:space:]]*HOOKS=.*[( ]plymouth[ )]'; then
+        mkinitcpio -P
+    elif [ "${1:-}" != --undo ]; then
+        echo "Still to do: in /etc/mkinitcpio.conf add \"plymouth\" to HOOKS, after \"base udev\" or \"base systemd\"" >&2
+        echo "and before \"encrypt\" or \"sd-encrypt\". Then run: sudo mkinitcpio -P" >&2
+    fi
+elif command -v dracut > /dev/null; then
+    dracut --regenerate-all --force
+fi
+if [ "${1:-}" = --undo ]; then echo "The old boot screen comes back at the next start."; exit 0; fi
+if ! grep -Eq '(^| )splash( |$)' /proc/cmdline; then
+    echo "Still to do: Linux was started without \"splash\", so no boot screen will show. Add \"quiet splash\" to the" >&2
+    echo "kernel's options in your boot loader. With GRUB: GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub, and then" >&2
+    echo "run \"sudo update-grub\" (Debian) or \"sudo grub-mkconfig -o /boot/grub/grub.cfg\" (Arch)." >&2
+    exit 0
+fi
+echo "The bloody-de boot screen appears at the next start."

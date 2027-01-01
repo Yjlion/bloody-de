@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Archives
+Name[es]=Archivos comprimidos
+Name[fr]=Archives
+Name[de]=Archive
+Name[pt_BR]=Arquivos compactados
+Name[ru]=Архивы
+Name[ar]=الأرشيفات
+Name[he]=ארכיונים
+Name[zh_CN]=归档管理器
+Name[ja]=アーカイブ
+Exec=bloody-archive %f
+Icon=bloody-archive
+Categories=Utility;Archiving;Compression;
+Keywords=zip;tar;rar;7z;compress;extract;
+MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-rar-compressed;application/x-tar;application/x-compressed-tar;application/x-bzip-compressed-tar;application/x-bzip2-compressed-tar;application/x-xz-compressed-tar;application/x-lzma-compressed-tar;application/x-zstd-compressed-tar;application/x-lz4-compressed-tar;application/x-tarz;application/gzip;application/x-gzip;application/x-bzip;application/x-bzip2;application/x-xz;application/x-lzma;application/zstd;application/x-lz4;application/x-cpio;application/x-archive;application/x-xar;application/x-lha;application/x-lzh-compressed;application/vnd.ms-cab-compressed;application/x-cd-image;application/vnd.efi.iso;application/x-java-archive;application/vnd.debian.binary-package;application/x-deb;application/x-rpm;

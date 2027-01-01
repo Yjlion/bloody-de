@@ -1,0 +1,121 @@
+/// History, bookmarks and the open tabs, each in a text file with a line for every entry.
+namespace web
+
+struct Visit { uri: str, title: str, when: i64, count: u64 }
+struct Mark { uri: str, title: str }
+
+struct Store {
+    /// Empty in a private window, where nothing is written or read.
+    dir: str = ""
+    /// The newest is the last.
+    visits: Vec<Visit> = []
+    marks: Vec<Mark> = []
+    dirty: bool = false
+}
+
+const KEPT: u64 = 8000
+
+fn clean(t: str) -> str { t.replace("\t", " ").replace("\n", " ").replace("\r", " ") }
+
+fn Store.read(mut s: Store) needs { std.sys.Fs } {
+    if s.dir == "" { return }
+    for l in (std.sys.Fs.read_text("${s.dir}/history") catch { _ => "" }).split("\n") {
+        let w = l.split("\t")
+        if w.len() == 4 { s.visits.push(Visit { when: std.num.parse_i64(w[0]) catch { _ => 0 }, count: std.num.parse_u64(w[1]) catch { _ => 1 }, uri: w[2].clone(), title: w[3].clone() }) }
+    }
+    for l in (std.sys.Fs.read_text("${s.dir}/bookmarks") catch { _ => "" }).split("\n") { let w = l.split("\t"); if w.len() == 2 { s.marks.push(Mark { uri: w[0].clone(), title: w[1].clone() }) } }
+}
+
+fn Store.write(mut s: Store) needs { std.sys.Env, std.sys.Fs } {
+    if s.dir == "" || !s.dirty { return }
+    s.dirty = false
+    let all = ""
+    for x in s.visits { all.push("${x.when}\t${x.count}\t${x.uri}\t${x.title}\n") }
+    s.put("history", all)
+}
+
+fn Store.put(s: Store, name: str, text: str) needs { std.sys.Env, std.sys.Fs } { if s.dir != "" { xdg.write_text("${s.dir}/$name", text) catch { _ => {} } } }
+
+fn Store.write_marks(s: Store) needs { std.sys.Env, std.sys.Fs } { let all = ""; for m in s.marks { all.push("${m.uri}\t${m.title}\n") }; s.put("bookmarks", all) }
+
+/// The tabs, for the next start.
+fn Store.write_tabs(s: Store, uris: [str]) needs { std.sys.Env, std.sys.Fs } { let all = ""; for u in uris { all.push(clean(u)); all.push("\n") }; s.put("tabs", all) }
+fn Store.read_tabs(s: Store) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if s.dir != "" { for l in (std.sys.Fs.read_text("${s.dir}/tabs") catch { _ => "" }).split("\n") { if l != "" && out.len() < 200 { out.push(l.clone()) } } }
+    out
+}
+
+fn Store.visit(mut s: Store, uri: str, title: str, now: i64) {
+    if s.dir == "" || !(uri.starts_with("http://") || uri.starts_with("https://")) || uri.len() > 4000 { return }
+    let count: u64 = 1
+    for i in 0..s.visits.len() { if s.visits[i].uri == uri { let old = s.visits.remove(i) catch { _ => break }; count = old.count + 1; break } }
+    s.visits.push(Visit { uri: clean(uri), title: clean(title), when: now, count })
+    if s.visits.len() > KEPT { let _ = s.visits.remove(0) catch { _ => return } }
+    s.dirty = true
+}
+
+/// A page often gets its title only after it was counted.
+fn Store.rename(mut s: Store, uri: str, title: str) {
+    let n = s.visits.len()
+    for i in 0..std.num.min<u64>(n, 20) { if s.visits[n - 1 - i].uri == uri { if s.visits[n - 1 - i].title != title { s.visits[n - 1 - i].title = clean(title); s.dirty = true }; return } }
+}
+
+fn Store.marked(s: Store, uri: str) -> bool { for m in s.marks { if m.uri == uri { return true } }; false }
+
+/// Whether all words are in the address or the title.
+fn fits(want: str, uri: str, title: str) -> bool {
+    let all = "${uri.lower()} ${title.lower()}"
+    for w in want.lower().split(" ") { if w != "" && !all.contains(w) { return false } }
+    true
+}
+
+/// Places in `visits` for the history page, the newest first.
+fn Store.find(s: Store, want: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = s.visits.len()
+    for i in 0..n { let k = n - 1 - i; if fits(want, s.visits[k].uri, s.visits[k].title) { out.push(k) } }
+    out
+}
+
+/// The pages seen most often.
+fn Store.often(s: Store, most: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..s.visits.len() { if s.visits[i].count > 1 && !s.marked(s.visits[i].uri) { all.push(i) } }
+    all.sort_by({ a, b => if s.visits[a].count > s.visits[b].count { .Less } else if s.visits[a].count < s.visits[b].count { .Greater } else { .Equal } })
+    all.truncate(most)
+    all
+}
+
+/// What may be meant by the beginning of an address: bookmarks first, then pages seen before.
+fn Store.suggest(s: Store, typed: str, most: u64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    if typed.trim() == "" { return out }
+    for m in s.marks { if out.len() < most / 2 && fits(typed, m.uri, m.title) { out.push(Mark { uri: m.uri.clone(), title: m.title.clone() }) } }
+    let all = s.find(typed)
+    let start = typed.trim().lower()
+    // Where the computer's name begins like this, then the others.
+    for first in [true, false] {
+        for k in all {
+            if out.len() >= most { return out }
+            let x = s.visits[k]
+            let h = host_of(x.uri)
+            if (h.starts_with(start) || h.starts_with("www.$start")) != first { continue }
+            let known = false
+            for o in out { if o.uri == x.uri { known = true } }
+            if !known { out.push(Mark { uri: x.uri.clone(), title: x.title.clone() }) }
+        }
+    }
+    out
+}
+
+test "history counts, finds and suggests" {
+    let s = Store { dir: "/x" }
+    s.visit("https://oak.example/a", "Oak\ttree", 5); s.visit("https://www.birch.example/", "Birch", 6); s.visit("https://oak.example/a", "Oak", 7); s.visit("file:///etc/passwd", "no", 8)
+    assert s.visits.len() == 2 && s.visits[1].count == 2 && s.find("").len() == 2 && s.find("oak EXAMPLE") == [1] && s.often(5) == [1]
+    s.rename("https://oak.example/a", "Oaks"); assert s.visits[1].title == "Oaks"
+    s.marks.push(Mark { uri: "https://fir.example/birch", title: "Fir" })
+    let all = s.suggest("bir", 6)
+    assert all.len() == 2 && all[0].title == "Fir" && all[1].title == "Birch"
+    let p = Store {}; p.visit("https://a.example/", "A", 1); assert p.visits.len() == 0
+}

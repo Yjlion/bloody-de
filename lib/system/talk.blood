@@ -2,7 +2,12 @@
 /// Services may ask the user for a password before they answer.
 namespace system
 
-pub struct Talk<W> { priv bus: Option<dbus.Bus> = .None, priv waiting: Vec<(u32, W)> = [] }
+pub struct Talk<W> {
+    priv bus: Option<dbus.Bus> = .None
+    priv waiting: Vec<(u32, W)> = []
+    /// While this is set, services refuse what would need a password.
+    pub quiet: bool = false
+}
 
 pub fn Talk.new<W>() -> Talk<W> { Talk {} }
 
@@ -30,7 +35,7 @@ pub fn Talk.watch<W>(mut t: Talk<W>, rule: str) needs { ipc.Sock } {
 /// Asks for something. A lost connection is closed; `there` tells.
 pub fn Talk.send<W>(mut t: Talk<W>, dest: str, path: str, iface: str, member: str, move body: Vec<dbus.Value>, move why: W) needs { ipc.Sock } {
     let Some(b) = std.mem.replace(mut t.bus, .None) else { return }
-    let id = b.send(dbus.Message { kind: .Call, dest: dest.clone(), path: path.clone(), iface: iface.clone(), member: member.clone(), body: move body, interactive: true }) catch { _ => { b.close(); t.waiting.clear(); return } }
+    let id = b.send(dbus.Message { kind: .Call, dest: dest.clone(), path: path.clone(), iface: iface.clone(), member: member.clone(), body: move body, interactive: !t.quiet }) catch { _ => { b.close(); t.waiting.clear(); return } }
     t.waiting.push((id, move why))
     t.bus = .Some(move b)
 }

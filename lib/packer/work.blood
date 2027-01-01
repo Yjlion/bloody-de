@@ -1,0 +1,156 @@
+/// Work on archives, done by a second copy of the program. `serve` is that copy; `Job` talks to it.
+namespace packer
+
+pub extern service Engine { fn worker(args: [u8]) -> i32 = "bloody_archive_worker" }
+
+/// The first argument of the second copy.
+pub const WORKER: str = "--archive-worker"
+
+/// Does the work named in `args`, without the first. Returns the exit code.
+pub fn serve(args: [str]) -> u8 needs { Engine } { Engine.worker(zeros(args)).to_u8() }
+
+fn zeros(all: [str]) -> Vec<u8> { let b = std.bytes.Bytes.new(); for a in all { b.push_str(a); b.push_byte(0) }; b.into_vec() }
+
+@derive(Copy, Eq)
+pub enum Kind { Folder, File, Link }
+
+pub struct Item { pub number: u64, pub kind: Kind, pub size: u64, pub time: i64, pub path: str }
+
+pub enum News {
+    Entry(Item)
+    /// It would have led out of the folder, and was left out.
+    Refused(str)
+    Missed(str)
+    Progress { done: u64, total: u64, name: str }
+    /// The list is complete.
+    Listed { locked: bool }
+    /// Why is one of password, encrypted, unknown, damaged, space, denied, missing, name.
+    Failed { why: str, text: str }
+    Done(str)
+    /// The helper went away without a word.
+    Gone
+}
+
+pub struct Job { priv conn: Option<ipc.Conn> = .None, priv over: bool = false }
+
+pub fn Job.new() -> Job { Job {} }
+
+pub fn Job.runs(j: Job) -> bool { j.conn is .Some(_) }
+
+/// Readable when there is news.
+pub fn Job.fd(j: Job) -> i32 { if j.conn is .Some(c) { c.fd } else { -1 } }
+
+fn Job.start(mut j: Job, args: [str], password: str, list: [str]) needs { ipc.Sock } {
+    j.stop()
+    let argv: Vec<str> = ["/proc/self/exe", WORKER]
+    for a in args { argv.push(a.clone()) }
+    let c = ipc.Conn.spawn(argv) catch { _ => return }
+    let b = std.bytes.Bytes.new()
+    b.push_str(password)
+    b.push_byte(0)
+    for x in list { b.push_str(x); b.push_byte(0) }
+    b.push_byte(0)
+    c.send(b.view_of()) catch { _ => {} }
+    j.over = false
+    j.conn = .Some(move c)
+}
+
+pub fn Job.list(mut j: Job, file: str, password: str) needs { ipc.Sock } { j.start(["list", file.clone()], password, []) }
+pub fn Job.test(mut j: Job, file: str, password: str) needs { ipc.Sock } { j.start(["test", file.clone()], password, []) }
+
+/// Extracts the entries with these numbers, in order, or all. `strip` is the folder in the archive that they are in.
+pub fn Job.extract(mut j: Job, file: str, dir: str, strip: str, password: str, numbers: [u64]) needs { ipc.Sock } {
+    let list: Vec<str> = []
+    for n in numbers { list.push("$n") }
+    j.start(["extract", file.clone(), dir.clone(), strip.clone()], password, list)
+}
+
+pub fn Job.create(mut j: Job, file: str, format: str, replace: bool, password: str, paths: [str]) needs { ipc.Sock } { j.start(["create", file.clone(), format.clone(), if replace { "replace" } else { "keep" }], password, paths) }
+
+/// Ends the helper, which takes away what it has made so far.
+pub fn Job.stop(mut j: Job) needs { ipc.Sock } { if std.mem.replace(mut j.conn, .None) is .Some(c) { c.close() } }
+
+pub fn Job.news(mut j: Job) -> Vec<News> needs { ipc.Sock } {
+    let out: Vec<News> = []
+    let Some(c) = std.mem.replace(mut j.conn, .None) else { return out }
+    let gone = false
+    // A little at a time, so that a long list leaves time for the window.
+    for _ in 0..16 { let more: bool = c.fill(0) catch { _ => { gone = true; false } }; if !more { break } }
+    let from: u64 = 0
+    for i in 0..c.rx.len() {
+        if c.rx.byte(i) != '\n' { continue }
+        if parse(std.text.from_utf8_lossy(c.rx.view_range(from, i))) is .Some(n) {
+            if n is .Done(_) | .Failed { .. } | .Listed { .. } { j.over = true }
+            out.push(n)
+        }
+        from = i + 1
+    }
+    c.rx.consume(from)
+    if gone { c.close(); if !j.over { out.push(.Gone) } } else { j.conn = .Some(move c) }
+    out
+}
+
+fn num(t: str) -> u64 { std.num.parse_u64(t) catch { _ => 0 } }
+
+fn parse(line: str) -> Option<News> {
+    let w = line.split("\u{1f}")
+    if w.len() < 2 { return .None }
+    match w[0] {
+        "E" => if w.len() == 6 { .Some(.Entry(Item { number: num(w[1]), kind: match w[2] { "d" => .Folder, "l" => .Link, _ => .File }, size: num(w[3]), time: std.num.parse_i64(w[4]) catch { _ => 0 }, path: w[5].clone() })) } else { .None }
+        "B" => .Some(.Refused(w[1].clone()))
+        "M" => .Some(.Missed(w[1].clone()))
+        "P" => if w.len() == 4 { .Some(.Progress { done: num(w[1]), total: num(w[2]), name: w[3].clone() }) } else { .None }
+        "K" => .Some(.Listed { locked: w[1] == "1" })
+        "X" => if w.len() == 3 { .Some(.Failed { why: w[1].clone(), text: w[2].clone() }) } else { .None }
+        "D" => .Some(.Done(w[1].clone()))
+        _ => .None
+    }
+}
+
+/// The numbers of an archive's entries that are one of `paths` or inside of one.
+pub fn numbers_of(items: [Item], paths: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in items { for p in paths { if i.path == p || i.path.starts_with("$p/") { out.push(i.number); break } } }
+    out
+}
+
+/// What is directly inside of `dir` in the archive. Folders need no entry of their own.
+pub fn inside(items: [Item], dir: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let seen: Map<str, u64> = Map.new()
+    let lead = if dir == "" { "" } else { "$dir/" }
+    for i in items {
+        if !i.path.starts_with(lead) || i.path.len() == lead.len() { continue }
+        let rest = i.path[lead.len()..i.path.len()].clone()
+        let cut: u64 = rest.find("/") catch { _ => 0 }
+        let deep = cut > 0
+        let name = if deep { rest[0..cut].clone() } else { rest }
+        let found = Item { number: i.number, kind: if deep { .Folder } else { i.kind }, size: if deep { 0 } else { i.size }, time: if deep { 0 } else { i.time }, path: "$lead$name" }
+        if seen.lookup(name) is .Some(at) {
+            // A folder's own entry, or a later version of the same file.
+            if !deep && at < out.len() { out[at] = move found }
+            continue
+        }
+        let _ = seen.put(name, out.len())
+        out.push(move found)
+    }
+    out
+}
+
+pub const FORMATS: [str; 7] = ["zip", "7z", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "tar"]
+
+test "folders in an archive" {
+    let item: fn(u64, Kind, str) -> Item = { n, kind, path => Item { number: n, kind, size: n, time: 9, path: path.clone() } }
+    let all = [item(0, .File, "a/b/one.txt"), item(1, .Folder, "a"), item(2, .File, "two.txt"), item(3, .File, "ab"), item(4, .File, "a/three")]
+    let top = inside(all, "")
+    assert top.len() == 3 && top[0].path == "a" && top[0].kind == .Folder && top[0].time == 9 && top[1].path == "two.txt"
+    let a = inside(all, "a")
+    assert a.len() == 2 && a[0].path == "a/b" && a[0].kind == .Folder && a[1].path == "a/three"
+    assert numbers_of(all, ["a"]) == [0u64, 1, 4].to_vec() && numbers_of(all, ["two.txt", "a/three"]) == [2u64, 4].to_vec()
+}
+
+test "what the helper says" {
+    assert parse("E\u{1f}7\u{1f}d\u{1f}0\u{1f}-5\u{1f}some dir") is .Some(.Entry(i)) && i.number == 7 && i.kind == .Folder && i.time == -5 && i.path == "some dir"
+    assert parse("X\u{1f}password\u{1f}") is .Some(.Failed { why, .. }) && why == "password"
+    assert parse("") is .None && parse("E\u{1f}1") is .None
+}

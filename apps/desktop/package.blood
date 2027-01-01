@@ -8,6 +8,7 @@ Package {
         Dep { name: "kit" }
         Dep { name: "i18n" }
         Dep { name: "shell" }
+        Dep { name: "folder" }
         Dep { name: "xdg" }
         Dep { name: "wl" }
         Dep { name: "ipc", allow_ffi: true }

@@ -1,0 +1,147 @@
+/// Small readers for what the kernel tells about devices. Everything is below `root`, which is empty outside of tests.
+namespace hardware
+
+fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } { (std.sys.Fs.read_text(path) catch { _ => "" }).split("\n") }
+
+fn read(path: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(path) catch { _ => "" }).trim().clone() }
+
+/// A number, or nothing when it is missing or below zero.
+fn number(text: str) -> Option<u64> { let n: Option<u64> = try std.num.parse_u64(text.trim()); n }
+
+fn read_num(path: str) -> Option<u64> needs { std.sys.Fs } { number(read(path)) }
+
+fn read_signed(path: str) -> Option<i64> needs { std.sys.Fs } { let n: Option<i64> = try std.num.parse_i64(read(path)); n }
+
+/// The value after `key` and `mark` in the first line that has them.
+fn value_of(text: str, key: str, mark: str) -> str {
+    for line in text.split("\n") {
+        if !line.starts_with(key) { continue }
+        let rest = line[key.len()..line.len()].trim().clone()
+        if rest.starts_with(mark) { return rest[mark.len()..rest.len()].trim().replace("\"", "") }
+    }
+    ""
+}
+
+/// The names in a folder, with the numbers in them in order: cpu2 before cpu10.
+fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir) catch { _ => [] } { out.push(e.name.clone()) }
+    out.sort_by(|a: str, b: str| -> std.Ordering { padded(a).cmp(padded(b)) })
+    out
+}
+
+fn padded(t: str) -> str {
+    let (out, run) = ("", "")
+    for i in 0..t.len() + 1 {
+        let b: u8 = if i < t.len() { t.byte(i) } else { 0 }
+        if b >= '0' && b <= '9' { run.push(t[i..i + 1]); continue }
+        if run != "" { for _ in run.len()..8 { out.push("0") }; out.push(run); run = "" }
+        if i < t.len() { std.text.push_scalar(mut out, if b < 128 { b.to_u32() } else { '?' }) }
+    }
+    out
+}
+
+fn has(dir: str, name: str) -> bool needs { std.sys.Fs } { xdg.exists("$dir/$name") }
+
+/// The name of a device in `pci.ids` or `usb.ids`: who made it, and what it is. Both may be empty.
+fn look_up(ids: str, maker: str, device: str) -> (str, str) {
+    if maker.len() != 4 { return ("", "") }
+    let at = ids.find("\n$maker  ") catch { _ => return ("", "") }
+    let end = ids.find_from("\n", at + 1) catch { _ => ids.len() }
+    let who = ids[at + 7..end].trim().clone()
+    while end < ids.len() {
+        let next = ids.find_from("\n", end + 1) catch { _ => ids.len() }
+        let line = ids[end + 1..next].clone()
+        if line.starts_with("\t$device  ") { return (who, line[device.len() + 3..line.len()].trim().clone()) }
+        if line != "" && !line.starts_with("\t") && !line.starts_with("#") { break }
+        end = next
+    }
+    (who, "")
+}
+
+/// What kind of PCI device a class such as `0c0330` is.
+fn look_up_class(ids: str, class: str) -> str {
+    if class.len() < 4 { return "" }
+    let at = ids.find("\nC ${class[0..2].clone()}  ") catch { _ => return "" }
+    let end = ids.find_from("\n", at + 1) catch { _ => ids.len() }
+    let name = ids[at + 6..end].trim().clone()
+    while end < ids.len() {
+        let next = ids.find_from("\n", end + 1) catch { _ => ids.len() }
+        let line = ids[end + 1..next].clone()
+        if line.starts_with("\t${class[2..4].clone()}  ") { return line[5..line.len()].trim().clone() }
+        if !line.starts_with("\t") { break }
+        end = next
+    }
+    name
+}
+
+/// What a display says about itself.
+struct Edid { name: str = "", w: u64 = 0, h: u64 = 0, cm_w: u64 = 0, cm_h: u64 = 0, year: u64 = 0 }
+
+fn read_edid(b: [u8]) -> Option<Edid> {
+    if b.len() < 128 || b[0] != 0 || b[1] != 255 || b[7] != 0 { return .None }
+    let e = Edid { cm_w: b[21].to_u64(), cm_h: b[22].to_u64(), year: 1990 + b[17].to_u64() }
+    for k in 0..4 {
+        let d: u64 = 54 + k * 18
+        if b[d] != 0 || b[d + 1] != 0 {
+            // The first timing is the one the display likes best.
+            if e.w == 0 { e.w = b[d + 2].to_u64() + (b[d + 4].to_u64() >> 4) * 256; e.h = b[d + 5].to_u64() + (b[d + 7].to_u64() >> 4) * 256 }
+        } else if b[d + 3] == 0xFC {
+            let name = ""
+            for i in d + 5..d + 18 { if b[i] == 10 { break }; if b[i] >= 32 && b[i] < 127 { std.text.push_scalar(mut name, b[i].to_u32()) } }
+            e.name = name.trim().clone()
+        }
+    }
+    if e.name == "" {
+        // Three letters stand for the maker.
+        let id = b[8].to_u32() * 256 + b[9].to_u32()
+        for shift in [10u32, 5, 0] { let c = id >> shift & 31; if c >= 1 && c <= 26 { std.text.push_scalar(mut e.name, 'A' - 1 + c) } }
+    }
+    .Some(e)
+}
+
+/// Where a drive is mounted: its number as in `8:1`, its file, and the place.
+struct Mounted { number: str, source: str, place: str, kind: str }
+
+fn read_mounts(text: str) -> Vec<Mounted> {
+    let out: Vec<Mounted> = []
+    for line in text.split("\n") {
+        let gap = line.find(" - ") catch { _ => continue }
+        let (a, b) = (line[0..gap].clone().split(" "), line[gap + 3..line.len()].clone().split(" "))
+        if a.len() < 5 || b.len() < 2 { continue }
+        out.push(Mounted { number: a[2].clone(), source: unescaped(b[1]), place: unescaped(a[4]), kind: b[0].clone() })
+    }
+    out
+}
+
+/// Spaces and a few other characters are written as `\040`.
+fn unescaped(t: str) -> str {
+    let out = t.clone()
+    for (code, sign) in [("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")] { out = out.replace(code, sign) }
+    out
+}
+
+test "names of devices" {
+    let ids = "# a list\n\n046d  Logitech, Inc.\n\tc52b  Unifying Receiver\n\t\tab  nested\n\tc52f  Nano Receiver\n8086  Intel Corporation\n\t10d3  82574L Gigabit Network Connection\nC 03  Display controller\n\t00  VGA compatible controller\n\t\t00  VGA controller\n\t02  3D controller\nC 0c  Serial bus controller\n\t03  USB controller\n"
+    assert look_up(ids, "046d", "c52f") == ("Logitech, Inc.", "Nano Receiver") && look_up(ids, "8086", "ffff") == ("Intel Corporation", "") && look_up(ids, "1234", "c52f") == ("", "")
+    assert look_up_class(ids, "030000") == "VGA compatible controller" && look_up_class(ids, "0c0330") == "USB controller" && look_up_class(ids, "038000") == "Display controller" && look_up_class(ids, "ff0000") == ""
+    assert padded("cpu2") < padded("cpu10") && padded("sda") < padded("sdb")
+}
+
+test "what a display says" {
+    let b = Vec.filled(128, 0u8)
+    for i in 1..7 { b[i] = 255 }
+    b[8] = 0x10; b[9] = 0xAC; b[17] = 31; b[21] = 60; b[22] = 34
+    b[54] = 1; b[56] = 0; b[58] = 0xF0; b[59] = 0x70; b[61] = 0x80
+    assert read_edid(b) is .Some(e) && e.name == "DEL" && e.w == 3840 && e.h == 2160 && e.cm_w == 60 && e.year == 2021
+    b[75] = 0xFC
+    for i in 0..6 { b[77 + i] = "U2720Q".byte(i) }
+    b[83] = 10
+    assert read_edid(b) is .Some(e) && e.name == "U2720Q"
+    assert read_edid(b.slice(0, 100)) is .None
+}
+
+test "where drives are mounted" {
+    let m = read_mounts("29 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n30 29 0:40 /@ /media/my\\040stick rw - btrfs /dev/sdb1 rw\nbroken\n")
+    assert m.len() == 2 && m[0].place == "/" && m[0].number == "8:1" && m[1].place == "/media/my stick" && m[1].source == "/dev/sdb1" && m[1].kind == "btrfs"
+}

@@ -1,0 +1,766 @@
+/// `bloody-web [--private] [ADDRESS...]`: the web browser.
+namespace web
+
+const NAME: str = "org.bloody.Web"
+
+enum Msg {
+    Quit
+    Settings
+    Bar(shell.BarAct)
+    Window(ui.WindowInfo)
+    Engine
+    /// Tries again to give the keyboard to what should have it.
+    Aim
+    Others
+    Near
+    Save
+    New
+    NewPrivate
+    Open(str)
+    Tab { uri: str, front: bool }
+    Shut(u64)
+    ShutNow
+    Show(u64)
+    Turn(i64)
+    Reopen
+    Place(Place)
+    Back
+    Forward
+    Reload(bool)
+    Stop
+    Address
+    Typed(ui.FieldChange)
+    Go
+    Pick(i64)
+    Choose(u64)
+    Star
+    Zoom(f64)
+    Mute
+    Full
+    Escape
+    Page(Act)
+    Edit(str)
+    Copy(str)
+    Fetch(str)
+    Find
+    FindText(str)
+    FindStep(bool)
+    Yes
+    No
+    Answer(str)
+    Option(u64)
+    /// Another entry of the list gets the keyboard.
+    Reach(u64)
+    Word(str)
+    Secret(ui.FieldChange)
+    Trust
+    Plain
+    Dialog(folder.PickAct)
+    OpenFile
+    LoadStop(u64)
+    LoadOpen(u64)
+    LoadShow(u64)
+    LoadClear
+    Rows(kit.RowsAct)
+    Filter(str)
+    Removing
+    Prefs
+    Engines(u64)
+    Restore
+    Forget
+    Shutter
+    Quiet(str)
+}
+
+/// What the pointer and the keyboard do on a page.
+enum Act {
+    Down { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods }
+    Move { x: f32, y: f32, mods: ui.Mods }
+    Up { x: f32, y: f32, button: ui.Button, mods: ui.Mods }
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: ui.Mods }
+    Key { key: ui.KeyIn, up: bool, mods: ui.Mods }
+    Text(str)
+    Composing { text: str, caret: u64 }
+    Focus(bool)
+}
+
+/// What a tab shows if it is not a page.
+@derive(Copy, Eq)
+enum Place { Page, Start, History, Marks, Loads }
+
+/// Something the page wants to know.
+struct Question { id: str, kind: str, text: str, more: str }
+
+struct Tab {
+    id: u64
+    place: Place = .Start
+    uri: str = ""
+    title: str = ""
+    /// The engine has a page for it. Tabs from the last time get one when they are looked at.
+    live: bool = false
+    busy: bool = false
+    done: u64 = 0
+    /// 0 is an open connection, 1 a safe one, 2 one that is trusted although its certificate is not good.
+    safe: u64 = 0
+    back: bool = false
+    forward: bool = false
+    /// Why there is no page: failed, cert or gone, and for which address.
+    wrong: str = ""
+    why: str = ""
+    at: str = ""
+    zoom: f64 = 1.0
+    sound: bool = false
+    mute: bool = false
+    text: str = ""
+    full: bool = false
+    asks: Vec<Question> = []
+    /// The tab it was opened from, where one returns to after closing it.
+    from: u64 = 0
+    /// Counted in the history.
+    told: str = ""
+}
+
+@derive(Copy, Eq)
+enum Stage { Running, Done, Failed, Stopped }
+struct Load { n: str, path: str = "", uri: str = "", got: u64 = 0, all: u64 = 0, stage: Stage = .Running, why: str = "" }
+
+@derive(Copy, Eq)
+enum Ask { None, Prefs, Forget, Outside }
+
+struct State {
+    ctx: shell.Context
+    fd: i32
+    private: bool = false
+    store: Store
+    remote: Option<dbus.Remote> = .None
+    near: system.Avahi
+    tabs: Vec<Tab> = []
+    now: u64 = 0
+    next: u64 = 1
+    /// Why the engine cannot be used.
+    broken: str = ""
+    frame: webkit.Frame = webkit.Frame {}
+    pic: ui.ImageId
+    fresh: bool = false
+    /// The picture belongs to the tab in front.
+    seen: bool = false
+    /// The address field: what was typed, and what may be meant.
+    typing: bool = false
+    typed: str = ""
+    field: ui.TextField = ui.TextField {}
+    hints: Vec<Mark> = []
+    hint: i64 = -1
+    finding: bool = false
+    find: str = ""
+    found: i64 = -1
+    over: str = ""
+    shape: str = ""
+    shaped: bool = false
+    /// The pointer over the page, for menus.
+    px: f32 = 0.0
+    py: f32 = 0.0
+    held: u64 = 0
+    focus: bool = false
+    /// Where the keyboard should go and has not arrived yet.
+    aimed: Option<ui.Id> = .None
+    tries: u64 = 0
+    caret: (f32, f32, f32, f32)
+    composing: bool = false
+    menu: Option<Hit> = .None
+    word: str = ""
+    secret: kit.Secret
+    picker: Option<folder.Picker> = .None
+    /// The picker is for a question of the page, and not for opening a file.
+    picking: bool = false
+    loads: Vec<Load> = []
+    rows: kit.Rows
+    filter: str = ""
+    list: Vec<u64> = []
+    removing: bool = false
+    ask: Ask = .None
+    outside: str = ""
+    shut: Vec<str> = []
+    pics: shell.Pictures
+    note: str = ""
+    w: f32 = 1100.0
+    h: f32 = 760.0
+    dense: f32 = 1.0
+    full: bool = false
+    /// The size the page in front was last given.
+    room: (u64, u64, f32, u64)
+    quit: bool = false
+}
+
+/// What is under the pointer when a menu is asked for.
+struct Hit { link: str, image: str, media: str, edit: bool, some: bool, x: f32, y: f32 }
+
+const TABS: f32 = 40.0
+const TOOLS: f32 = 48.0
+const STRIP: f32 = 48.0
+const ZOOMS: [f64; 15] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0]
+
+fn all_id() -> ui.Id { ui.Id.root().child("root").child("all") }
+fn panel_id() -> ui.Id { all_id().child("ask").child("center").child("middle").child("panel") }
+fn main_id() -> ui.Id { all_id().child("main") }
+fn page_id() -> ui.Id { main_id().child("stage") }
+fn address_id() -> ui.Id { main_id().child("tools").child("address") }
+
+/// Gives the keyboard to a part of the window.
+fn State.turn_to(mut s: State, id: ui.Id, mut cmds: ui.Cmds<Msg>) { s.aimed = .Some(id); s.tries = 20; cmds.focus(id) }
+
+fn State.t(s: State, key: str) -> str { s.ctx.t(key) }
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(5000), .Quiet(s.note.clone())) }
+fn State.tab(s: State) -> Tab { s.tabs[s.now].clone() }
+fn State.key(s: State) -> str { "${s.tabs[s.now].id}" }
+fn State.web_page(s: State) -> bool { s.tabs[s.now].place == .Page && s.tabs[s.now].wrong == "" }
+
+/// A question that stands in a strip above the page; the others need an answer first.
+fn is_strip(kind: str) -> bool { match kind { "camera" | "microphone" | "both" | "screen" | "place" | "cookies" => true, _ => false } }
+fn State.question(s: State, strip: bool) -> Option<Question> { for q in s.tabs[s.now].asks { if is_strip(q.kind) == strip { return .Some(q.clone()) } }; .None }
+
+/// The question that needs an answer next.
+fn State.asked(s: State) -> Question { if s.question(false) is .Some(q) { return q }; s.question(true) ?? Question { id: "", kind: "", text: "", more: "" } }
+
+/// The room for the page: its top and its height.
+fn State.stage(s: State) -> (f32, f32) {
+    let top = if s.full { 0.0 } else { TABS + TOOLS + (if s.finding { STRIP } else { 0.0 }) + (if s.question(true) is .Some(_) { STRIP } else { 0.0 }) }
+    (top, std.num.max<f32>(s.h - top, 60.0))
+}
+
+// ---- Tabs
+
+fn State.add(mut s: State, uri: str, front: bool) needs { webkit.Engine } {
+    let t = Tab { id: s.next, from: if front && s.now < s.tabs.len() { s.tabs[s.now].id } else { 0 } }
+    s.next += 1
+    if uri != "" { t.place = .Page; t.uri = uri.clone(); t.title = short(uri) }
+    let at = if s.tabs.len() == 0 { 0 } else { s.now + 1 }
+    // Tabs opened in the background stand in the order in which they were opened.
+    if !front { while at < s.tabs.len() && !s.tabs[at].live && s.tabs[at].told == "behind" { at += 1 }; t.told = "behind" }
+    s.tabs.insert(at, move t) catch { _ => {} }
+    if !front && at <= s.now && s.tabs.len() > 1 { s.now += 1 }
+    if front || s.tabs.len() == 1 { s.show(at) } else { s.wake(at) }
+}
+
+/// Gives a tab its page.
+fn State.wake(mut s: State, i: u64) needs { webkit.Engine } {
+    if s.tabs[i].live || s.tabs[i].place != .Page || s.broken != "" { return }
+    s.tabs[i].live = true
+    let id = "${s.tabs[i].id}"
+    webkit.send(["open", id.clone()])
+    s.measure(i)
+    if s.tabs[i].zoom != 1.0 { webkit.send(["zoom", id.clone(), "${s.tabs[i].zoom}"]) }
+    webkit.send(["go", id, s.tabs[i].uri.clone()])
+    s.tabs[i].busy = true
+}
+
+fn State.measure(s: State, i: u64) needs { webkit.Engine } { let (_, h) = s.stage(); webkit.send(["size", "${s.tabs[i].id}", "${s.w.to_u64()}", "${h.to_u64()}", "${s.dense}"]) }
+
+fn State.show(mut s: State, i: u64) needs { webkit.Engine } {
+    if s.tabs.len() == 0 { return }
+    if s.now < s.tabs.len() && s.tabs[s.now].live { webkit.send(["focus", s.key(), "0"]); webkit.send(["shown", s.key(), "0"]) }
+    s.now = std.num.min<u64>(i, s.tabs.len() - 1)
+    s.seen = false; s.typing = false; s.hints.clear(); s.hint = -1; s.over = ""; s.shape = ""; s.menu = .None; s.held = 0; s.filter = ""; s.removing = false; s.rows.to_top()
+    s.finding = false; s.find = ""; s.found = -1; s.full = false; s.composing = false
+    s.wake(s.now)
+    if s.tabs[s.now].live { s.room = (0, 0, 0.0, 0); webkit.send(["shown", s.key(), "1"]); webkit.send(["focus", s.key(), if s.focus { "1" } else { "0" }]) }
+}
+
+/// Who looks at other tabs does not want to return any more.
+fn State.stroll(mut s: State) { for i in 0..s.tabs.len() { s.tabs[i].from = 0 } }
+
+/// The keyboard goes to what one wants to use next.
+fn State.aim(mut s: State, mut cmds: ui.Cmds<Msg>) { s.turn_to(if s.tabs[s.now].place == .Start { address_id() } else if s.web_page() { page_id() } else { main_id().child("tabs").child("box${s.tabs[s.now].id}").child("under").child("go") }, mut cmds) }
+
+fn State.at(s: State, id: str) -> Option<u64> { for i in 0..s.tabs.len() { if "${s.tabs[i].id}" == id { return .Some(i) } }; .None }
+
+fn State.close(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine } {
+    if i >= s.tabs.len() { return }
+    let t = s.tabs.remove(i) catch { _ => return }
+    if t.live { webkit.send(["close", "${t.id}"]) }
+    if t.place == .Page && !s.private { s.shut.push(if t.at != "" { t.at.clone() } else { t.uri.clone() }); if s.shut.len() > 30 { let _ = s.shut.remove(0) catch { _ => "" } } }
+    if s.tabs.len() == 0 { s.quit = true; cmds.quit(); return }
+    if i < s.now { s.now -= 1 } else if i == s.now { s.now = std.num.min<u64>(i, s.tabs.len() - 1); let n = s.at("${t.from}") ?? s.now; s.seen = false; s.show(n); s.aim(mut cmds) }
+}
+
+/// Goes to an address in the tab in front.
+fn State.go(mut s: State, uri: str) needs { webkit.Engine } {
+    s.typing = false; s.hints.clear(); s.hint = -1
+    let i = s.now
+    s.tabs[i].place = .Page; s.tabs[i].uri = uri.clone(); s.tabs[i].wrong = ""; s.tabs[i].at = ""
+    if !s.tabs[i].live { s.tabs[i].title = short(uri); s.show(i); return }
+    s.tabs[i].busy = true
+    webkit.send(["go", s.key(), uri.clone()])
+}
+
+fn State.inner(mut s: State, p: Place, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine } {
+    for i in 0..s.tabs.len() { if s.tabs[i].place == p { s.show(i); s.aim(mut cmds); return } }
+    if s.tabs[s.now].place == .Page || s.tabs[s.now].live { s.add("", true) }
+    s.tabs[s.now].place = p
+    s.aim(mut cmds)
+}
+
+fn title_of(s: State, t: Tab) -> str { match t.place { .Start => s.t(if s.private { "web.private" } else { "web.start" }), .History => s.t("web.history"), .Marks => s.t("web.bookmarks"), .Loads => s.t("web.downloads"), .Page => if t.title != "" { t.title.clone() } else { short(t.uri) } } }
+
+// ---- News from the engine
+
+fn arg(f: [str], i: u64) -> str { if i < f.len() { f[i].clone() } else { "" } }
+fn float(t: str) -> f32 { (std.num.parse_f64(t) catch { _ => 0.0 }).to_f32() }
+
+fn State.heard(mut s: State, f: Vec<str>, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    match f[0] {
+        "broken" => { s.broken = arg(f, 1); return }
+        "clip" => { let _ = ui.engine.host_clipboard_write(s.ctx.host, arg(f, 1)); return }
+        "forgot" => { s.say(s.t("web.forgotten"), mut cmds); return }
+        "load-to" => { s.loads.insert(0, Load { n: arg(f, 1), path: arg(f, 2), uri: arg(f, 3) }) catch { _ => {} }; s.say(s.ctx.tr.f("web.downloading", [("name", "\u{2068}${xdg.base(arg(f, 2))}\u{2069}")]), mut cmds); return }
+        "load-got" | "load-done" | "load-failed" => {
+            for i in 0..s.loads.len() {
+                if s.loads[i].n != arg(f, 1) { continue }
+                match f[0] {
+                    "load-got" => { s.loads[i].got = std.num.parse_u64(arg(f, 2)) catch { _ => 0 }; s.loads[i].all = std.num.parse_u64(arg(f, 3)) catch { _ => 0 } }
+                    "load-done" => { s.loads[i].got = std.num.parse_u64(arg(f, 2)) catch { _ => 0 }; s.loads[i].stage = .Done; s.say(s.ctx.tr.f("web.downloaded", [("name", "\u{2068}${xdg.base(s.loads[i].path)}\u{2069}")]), mut cmds) }
+                    _ => { s.loads[i].why = arg(f, 2); s.loads[i].stage = if arg(f, 2) == "" { .Stopped } else { .Failed }; if arg(f, 2) != "" { s.say(s.ctx.tr.f("web.not_downloaded", [("name", "\u{2068}${xdg.base(s.loads[i].path)}\u{2069}")]), mut cmds) } }
+                }
+            }
+            return
+        }
+        _ => {}
+    }
+    let .Some(i) = s.at(arg(f, 1)) else { return }
+    let front = i == s.now
+    match f[0] {
+        "load" => match arg(f, 2) {
+            "start" => { s.tabs[i].busy = true; s.tabs[i].done = 0; s.tabs[i].wrong = ""; s.tabs[i].at = "" }
+            "here" => { s.tabs[i].uri = arg(f, 3); s.tabs[i].text = ""; s.tabs[i].told = "" }
+            "end" => { s.tabs[i].busy = false; if s.tabs[i].wrong == "" { s.count(i) } }
+            _ => {}
+        }
+        "stopped" => { s.tabs[i].busy = false; if arg(f, 2) != "" { s.tabs[i].uri = arg(f, 2) } }
+        "at" => if arg(f, 2) != "" && s.tabs[i].wrong == "" { let moved = !s.tabs[i].busy && s.tabs[i].uri != arg(f, 2); s.tabs[i].uri = arg(f, 2); if moved { s.count(i) } }
+        "title" => { if arg(f, 2) != "" { s.tabs[i].title = arg(f, 2) }; if s.tabs[i].told == s.tabs[i].uri { let (u, t) = (s.tabs[i].uri.clone(), s.tabs[i].title.clone()); s.store.rename(u, t) } }
+        "progress" => s.tabs[i].done = std.num.parse_u64(arg(f, 2)) catch { _ => 0 }
+        "safe" => s.tabs[i].safe = std.num.parse_u64(arg(f, 2)) catch { _ => 0 }
+        "way" => { s.tabs[i].back = arg(f, 2) == "1"; s.tabs[i].forward = arg(f, 3) == "1" }
+        "sound" => s.tabs[i].sound = arg(f, 2) == "1"
+        "text" => s.tabs[i].text = arg(f, 2)
+        "failed" | "cert" => { s.tabs[i].busy = false; s.tabs[i].wrong = f[0].clone(); s.tabs[i].why = arg(f, 3); s.tabs[i].at = arg(f, 2); s.tabs[i].uri = arg(f, 2); s.tabs[i].title = host_of(arg(f, 2)) }
+        "gone" => { s.tabs[i].busy = false; s.tabs[i].wrong = "gone"; s.tabs[i].why = arg(f, 2); s.tabs[i].at = s.tabs[i].uri.clone() }
+        "closed" => s.close(i, mut cmds)
+        "tab" => { s.add(arg(f, 2), arg(f, 3) == "1"); if arg(f, 3) == "1" { s.aim(mut cmds) } }
+        "child" => {
+            let id = std.num.parse_u64(arg(f, 2)) catch { _ => return }
+            s.tabs.insert(i + 1, Tab { id, place: .Page, uri: arg(f, 3), title: short(arg(f, 3)), live: true, busy: true, from: s.tabs[i].id }) catch { _ => {} }
+            if i < s.now { s.now += 1 }
+            s.show(i + 1)
+            s.aim(mut cmds)
+        }
+        "over" => if front { s.over = arg(f, 2); s.shape = arg(f, 3) }
+        "typing" => {}
+        "caret" => { s.caret = (float(arg(f, 2)), float(arg(f, 3)), float(arg(f, 4)), float(arg(f, 5))) }
+        "found" => if front { s.found = std.num.parse_i64(arg(f, 2)) catch { _ => 0 } }
+        "menu" => if front { s.menu = .Some(Hit { link: arg(f, 2), image: arg(f, 3), edit: arg(f, 4) == "1", some: arg(f, 5) == "1", media: arg(f, 6), x: s.px, y: s.py + s.stage().0 })
+            s.held = 0
+            if s.menu is .Some(h) { let all = choices(s, h); s.turn_to(all_id().child("menu").child("menu").child(all[0].0).child("action"), mut cmds) }
+        }
+        "full" => if front && (arg(f, 2) == "1") != s.full { s.full = !s.full; s.tabs[i].full = s.full; cmds.fullscreen() }
+        "outside" => if front { s.outside = arg(f, 2); s.ask = .Outside; s.turn_to(panel_id().child("buttons").child("no"), mut cmds) }
+        "unask" => { let was = s.question(false) is .Some(_); s.tabs[i].asks.clear(); if front && was { s.picker = .None; s.picking = false; s.turn_to(page_id(), mut cmds) } }
+        "ask" => { s.tabs[i].asks.push(Question { id: arg(f, 2), kind: arg(f, 3), text: arg(f, 4), more: arg(f, 5) }); if front { s.pose(mut cmds) } }
+        _ => {}
+    }
+}
+
+/// Gets ready for the first question in front.
+fn State.pose(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(q) = s.question(false) else { return }
+    s.held = 0
+    s.word = if q.kind == "prompt" { q.more.clone() } else { "" }
+    s.secret.wipe()
+    match q.kind {
+        "file" | "files" => {
+            let here = xdg.user_dir(.Download) ?? "${xdg.home()}/Downloads"
+            let kinds: Vec<str> = []
+            for k in q.text.split(" ") { if k.contains("/") { kinds.push(k.clone()) } }
+            s.picker = .Some(folder.Picker.new(if q.kind == "files" { .OpenMany } else { .Open }, if shell.is_dir(here) { here } else { xdg.home() }, all_id().child("dialog"), s.ctx.tr, "", if kinds.len() > 0 { [folder.Filter { name: "", kinds }] } else { [] }))
+            s.picking = true
+        }
+        "option" => { let at: u64 = 0; let all = q.text.split("\n"); for i in 0..all.len() { if all[i].starts_with("*") { at = i } }; s.turn_to(all_id().child("options").child("menu").child("list").index(at).child("go"), mut cmds) }
+        "prompt" | "name" | "again" => s.turn_to(panel_id().child("word"), mut cmds)
+        _ => s.turn_to(panel_id().child("buttons").child("yes"), mut cmds)
+    }
+}
+
+fn State.reply(mut s: State, move said: Option<Vec<str>>, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine, std.sys.Env, std.sys.Fs } {
+    let q = s.asked()
+    if q.id == "" { return }
+    s.reply_to(q, move said, mut cmds)
+}
+
+fn State.reply_to(mut s: State, q: Question, move said: Option<Vec<str>>, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine, std.sys.Env, std.sys.Fs } {
+    let i = s.now
+    for k in 0..s.tabs[i].asks.len() { if s.tabs[i].asks[k].id == q.id { let _ = s.tabs[i].asks.remove(k) catch { _ => break }; break } }
+    if said is .Some(all) { let line: Vec<str> = ["yes", s.key(), q.id.clone()]; for a in all { line.push(a.clone()) }; webkit.send(line) } else { webkit.send(["no", s.key(), q.id.clone()]) }
+    s.secret.wipe(); s.word = ""
+    if s.question(false) is .Some(_) { s.pose(mut cmds) } else { s.turn_to(page_id(), mut cmds) }
+}
+
+fn State.count(mut s: State, i: u64) needs { std.sys.Clock } {
+    let (u, t) = (s.tabs[i].uri.clone(), s.tabs[i].title.clone())
+    if s.tabs[i].told == u { return }
+    s.tabs[i].told = u.clone()
+    s.store.visit(u, t, std.sys.Clock.wall().ns / 1000000000)
+}
+
+// ---- The pointer and the keyboard on a page
+
+fn held(m: ui.Mods, buttons: u64) -> str { "${(if m.cmd { 1u64 } else { 0 }) + (if m.shift { 2 } else { 0 }) + (if m.opt { 4 } else { 0 }) + (if m.ctrl { 8 } else { 0 }) + buttons * 65536}" }
+fn number_of(b: ui.Button) -> u64 { match b { .Left => 1, .Middle => 2, .Right => 3 } }
+
+/// The place of a letter on a US keyboard, as pages that ask for keys and not letters see it.
+fn code_of(ch: u32) -> u64 {
+    let rows: [(str, u64); 4] = [("1234567890-=", 10), ("qwertyuiop[]", 24), ("asdfghjkl;'`", 38), ("zxcvbnm,./", 52)]
+    let shifted: [(str, u64); 4] = [("!@#$$%^&*()_+", 10), ("QWERTYUIOP{}", 24), ("ASDFGHJKL:\"~", 38), ("ZXCVBNM<>?", 52)]
+    for set in [rows, shifted] { for (t, from) in set { let i: u64 = 0; for c in t.chars() { let u: u32 = c; if u == ch { return from + i }; i += 1 } } }
+    if ch == '\\' || ch == '|' { 51 } else if ch == ' ' { 65 } else { 0 }
+}
+
+/// The X11 number of a letter.
+fn sym_of(ch: u32) -> u64 { if (ch >= 32 && ch < 127) || (ch >= 160 && ch < 256) { ch.to_u64() } else { 0x1000000 + ch.to_u64() } }
+
+fn key_of(k: ui.KeyIn) -> (u64, u64) {
+    match k {
+        .Tab => (0xff09, 23), .Enter => (0xff0d, 36), .Escape => (0xff1b, 9), .Backspace => (0xff08, 22), .Space => (32, 65), .Insert => (0xff63, 118), .Delete => (0xffff, 119)
+        .Home => (0xff50, 110), .End => (0xff57, 115), .PageUp => (0xff55, 112), .PageDown => (0xff56, 117), .Left => (0xff51, 113), .Right => (0xff53, 114), .Up => (0xff52, 111), .Down => (0xff54, 116)
+        .F { n } => (0xffbd + n.to_u64(), if n <= 10 { 66 + n.to_u64() } else { 84 + n.to_u64() })
+        .Char { ch } => (sym_of(ch), code_of(ch)), .Hotkey { .. } => (0, 0)
+    }
+}
+
+/// Keys that belong to the browser and not to the page.
+fn yours(k: ui.KeyIn, m: ui.Mods) -> bool {
+    match k {
+        .Char { ch } => m.cmd && !m.opt && (if m.shift { "tnrogd+=".contains(letter(ch)) } else { "tnwrlfghjdqo+=-,0123456789".contains(letter(ch)) })
+        .Tab | .PageUp | .PageDown => m.cmd
+        .Left | .Right => m.opt && !m.cmd
+        .F { n } => n == 5 || n == 6 || n == 10 || n == 11 || n == 3
+        _ => false
+    }
+}
+fn letter(ch: u32) -> str { let t = ""; if std.text.Char.check(ch) is .Some(c) { t.push_char(c) }; t }
+
+fn State.act(mut s: State, move a: Act, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    if let_go(a) is .Some(on) { s.focus = on; if s.tabs[s.now].live { webkit.send(["focus", s.key(), if on { "1" } else { "0" }]) }; return }
+    if !s.tabs[s.now].live { return }
+    let id = s.key()
+    match a {
+        .Focus(_) => {}
+        .Down { x, y, button, clicks, mods } => {
+            s.px = x; s.py = y; s.menu = .None
+            let n = number_of(button)
+            s.held = match n { 1 => 1, 2 => 2, _ => 4 }
+            if s.composing { s.composing = false; webkit.send(["compose", id.clone(), "", "0"]) }
+            webkit.send(["move", id.clone(), "$x", "$y", held(mods, 0)])
+            webkit.send(["press", id, "$n", "1", "$x", "$y", held(mods, s.held), "$clicks"])
+            s.turn_to(page_id(), mut cmds)
+        }
+        .Move { x, y, mods } => { s.px = x; s.py = y; webkit.send(["move", id, "$x", "$y", held(mods, s.held)]) }
+        .Up { x, y, button, mods } => { s.held = 0; webkit.send(["press", id, "${number_of(button)}", "0", "$x", "$y", held(mods, 0), "0"]) }
+        .Wheel { x, y, dx, dy, precise, mods } => {
+            if mods.cmd { cmds.send(.Zoom(if dy < 0.0 { 1.0 } else { -1.0 })); return }
+            let k: f32 = if precise { 1.0 } else { 100.0 }
+            let step: fn(f32, f32, bool) -> f32 = { d, k, precise => if precise { 0.0 - d } else if d > 0.0 { 0.0 - k } else if d < 0.0 { k } else { 0.0 } }
+            let (wx, wy): (f32, f32) = if mods.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) }
+            webkit.send(["wheel", id, "$x", "$y", "${step(wx, k, precise)}", "${step(wy, k, precise)}", if precise { "1" } else { "0" }, "0"])
+        }
+        .Key { key, up, mods } => {
+            // Pages have a clipboard of their own, so it gets what is in ours before it is needed.
+            if !up && mods.cmd && key is .Char { ch } && ch == 'v' { s.lend() }
+            let (sym, code) = key_of(key)
+            if sym > 0 { webkit.send(["key", id, "$sym", "$code", if up { "0" } else { "1" }, held(mods, 0)]) }
+        }
+        .Text(t) => {
+            let n: u64 = 0
+            let ch: u32 = 0
+            for c in t.chars() { n += 1; let u: u32 = c; ch = u }
+            if n == 1 && !s.composing { for down in ["1", "0"] { webkit.send(["key", id.clone(), "${sym_of(ch)}", "${code_of(ch)}", down.clone(), "0"]) } }
+            else { webkit.send(["write", id, t]) }
+            s.composing = false
+        }
+        .Composing { text, caret } => { s.composing = text != ""; webkit.send(["compose", id, text, "$caret"]) }
+    }
+}
+
+fn let_go(a: Act) -> Option<bool> { if a is .Focus(on) { .Some(on) } else { .None } }
+
+fn State.lend(s: State) needs { webkit.Engine, ui.WindowHost } { if ui.engine.host_clipboard_read(s.ctx.host) is .Some(t) { if t != "" { webkit.send(["clip", t]) } } }
+
+// ---- What happens
+
+fn State.near_zoom(s: State, up: bool) -> f64 {
+    let now = s.tabs[s.now].zoom
+    if up { for z in ZOOMS { if z > now + 0.01 { return z } }; return ZOOMS[ZOOMS.len() - 1] }
+    let best = ZOOMS[0]
+    for z in ZOOMS { if z < now - 0.01 { best = z } }
+    best
+}
+
+/// Another program for an address such as `mailto:`.
+fn State.hand_over(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let scheme = uri.split(":")[0].lower()
+    let all = xdg.load_defaults().apps_for(xdg.all_apps(s.ctx.tr.lang), "x-scheme-handler/$scheme")
+    let good: bool = if all.len() == 0 { false } else { try { all[0].launch([uri.clone()])?; true } catch { _ => false } }
+    if !good { s.say(s.t("documents.no_browser"), mut cmds) }
+}
+
+fn State.tidy(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if std.mem.replace(mut s.picker, .None) is .Some(d) {
+        let p = move d
+        p.resize(s.w, s.h)
+        p.list.prepare(s.ctx.tr, shell.local_now().date)
+        if p.wants is .Some(id) { s.turn_to(id, mut cmds) }
+        p.wants = .None
+        s.picker = .Some(move p)
+    }
+}
+
+fn State.relist(mut s: State) {
+    s.list = match s.tabs[s.now].place {
+        .History => s.store.find(s.filter)
+        .Marks => { let out: Vec<u64> = []; for i in 0..s.store.marks.len() { if fits(s.filter, s.store.marks[i].uri, s.store.marks[i].title) { out.push(i) } }; out }
+        _ => []
+    }
+}
+
+/// An address or an order from another copy of the program.
+fn State.told(mut s: State, line: str, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine, std.sys.Env } {
+    let uri = if line.starts_with("open ") { line[5..line.len()].clone() } else { "" }
+    s.add(if uri == "" { "" } else { given(uri, s.ctx.settings.web_search) }, true)
+    s.aim(mut cmds)
+}
+
+/// An address from a command line, where files come as paths.
+fn given(t: str, engine: u64) -> str needs { std.sys.Env } { target(t, engine, xdg.home()) }
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine, ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    if s.quit { return }
+    // The toolkit forgets where the keyboard should go if news comes before the next picture, and the engine has news all the time.
+    if s.aimed is .Some(id) { if s.tries > 0 { s.tries -= 1; cmds.focus(id) } else { s.aimed = .None } }
+    match m {
+        .Quit => { s.save(); s.quit = true; cmds.quit(); return }
+        .Settings => { let was = s.ctx.look.dark; let _ = s.ctx.refresh(); if was != s.ctx.look.dark { webkit.send(["dark", if s.ctx.look.dark { "1" } else { "0" }]) } }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds); return } }
+        .Window(info) => { s.w = info.w; s.ctx.bar.tall = info.h; if info.scale > 0.0 { s.dense = info.scale } }
+        .Engine => {
+            while webkit.next() is .Some(f) { s.heard(f, mut cmds); if s.quit { return } }
+            if s.tabs[s.now].live && s.frame.fetch(s.tabs[s.now].id) { s.fresh = true; s.seen = true }
+        }
+        .Others => if std.mem.replace(mut s.remote, .None) is .Some(x) {
+            let r = move x
+            let all = r.commands() catch { _ => { r.bus.close(); return } }
+            s.remote = .Some(move r)
+            for l in all { s.told(l, mut cmds) }
+        }
+        .Aim => {}
+        .Near => { let _ = s.near.news() }
+        .Save => s.save()
+        .New => { s.add("", true); s.aim(mut cmds) }
+        .NewPrivate => { let _ = shell.start(["bloody-web", "--private"]) }
+        .Open(u) => { s.menu = .None; s.go(u); s.aim(mut cmds) }
+        .Tab { uri, front } => { s.menu = .None; s.add(uri, front); if front { s.aim(mut cmds) } }
+        .Shut(i) => s.close(i, mut cmds)
+        .ShutNow => { let i = s.now; s.close(i, mut cmds) }
+        .Show(i) => { s.stroll(); s.show(i); s.aim(mut cmds) }
+        .Turn(by) => { let n = s.tabs.len().to_i64(); let i = ((s.now.to_i64() + by + n) % n).to_u64(); s.stroll(); s.show(i); s.aim(mut cmds) }
+        .Reopen => if s.shut.len() > 0 { let u = s.shut.pop() catch { _ => return }; s.add(u, true); s.aim(mut cmds) }
+        .Place(p) => s.inner(p, mut cmds)
+        .Back => { let t = s.tab(); if t.back { s.tabs[s.now].wrong = ""; webkit.send(["back", s.key()]) } }
+        .Forward => { let t = s.tab(); if t.forward { s.tabs[s.now].wrong = ""; webkit.send(["forward", s.key()]) } }
+        .Reload(all) => { let t = s.tab(); if t.wrong != "" { s.go(t.at) } else if t.live { webkit.send(["reload", s.key(), if all { "1" } else { "0" }]) } }
+        .Stop => webkit.send(["stop", s.key()])
+        .Address => { s.field.select_all(); s.turn_to(address_id(), mut cmds) }
+        .Typed(c) => {
+            let was = s.field.value.clone()
+            let _ = s.field.apply_change(c)
+            if s.field.value != was { s.typing = true; s.typed = s.field.value.clone(); s.hint = -1; s.hints = s.store.suggest(s.typed, 7) }
+        }
+        .Go => if s.hint >= 0 && s.hint.to_u64() < s.hints.len() { let u = s.hints[s.hint.to_u64()].uri.clone(); s.go(u); s.aim(mut cmds) } else if s.typing && s.typed.trim() != "" { let u = given(s.typed, s.ctx.settings.web_search); s.go(u); s.aim(mut cmds) }
+        .Pick(by) => if s.hints.len() > 0 { let n = s.hints.len().to_i64() + 1; s.hint = (s.hint + 1 + by + n) % n - 1 }
+        .Choose(i) => if i < s.hints.len() { let u = s.hints[i].uri.clone(); s.go(u); s.aim(mut cmds) }
+        .Star => {
+            let t = s.tab()
+            if t.place != .Page { return }
+            if s.store.marked(t.uri) { let i: u64 = 0; while i < s.store.marks.len() { if s.store.marks[i].uri == t.uri { let _ = s.store.marks.remove(i) catch { _ => break } } else { i += 1 } } }
+            else { s.store.marks.push(Mark { uri: clean(t.uri), title: clean(title_of(s, t)) }) }
+            s.store.write_marks()
+        }
+        .Zoom(way) => { let z = if way == 0.0 { 1.0 } else { s.near_zoom(way > 0.0) }; s.tabs[s.now].zoom = z; if s.tabs[s.now].live { webkit.send(["zoom", s.key(), "$z"]) } }
+        .Mute => { let on = !s.tabs[s.now].mute; s.tabs[s.now].mute = on; webkit.send(["mute", s.key(), if on { "1" } else { "0" }]) }
+        .Full => { if s.tabs[s.now].full { webkit.send(["unfull", s.key()]) } else { s.full = !s.full; cmds.fullscreen() } }
+        .Escape => s.escape(mut cmds)
+        .Page(a) => s.act(move a, mut cmds)
+        .Edit(what) => { s.menu = .None; if what == "Paste" { s.lend() }; webkit.send(["edit", s.key(), what]); s.turn_to(page_id(), mut cmds) }
+        .Copy(t) => { s.menu = .None; if ui.engine.host_clipboard_write(s.ctx.host, t) { s.say(s.t("documents.copied"), mut cmds) } }
+        .Fetch(u) => { s.menu = .None; webkit.send(["save", s.key(), u]) }
+        .Find => if s.web_page() { s.finding = true; s.find = ""; s.found = -1; s.turn_to(main_id().child("finder").child("what"), mut cmds) }
+        .FindText(t) => { s.find = t; s.found = -1; webkit.send(["find", s.key(), s.find.clone()]) }
+        .FindStep(on) => if s.find != "" { webkit.send([if on { "find-next" } else { "find-back" }, s.key()]) }
+        .Yes => {
+            let q = s.asked()
+            match q.kind { "prompt" => { let w = s.word.clone(); s.reply(.Some([w]), mut cmds) }, "name" | "again" => { let (w, p) = (s.word.clone(), s.secret.reveal()); s.reply(.Some([w, p]), mut cmds) }, _ => s.reply(.Some([]), mut cmds) }
+        }
+        .No => s.reply(.None, mut cmds)
+        .Answer(kind) => if s.question(true) is .Some(q) { s.reply_to(q, if kind == "yes" { .Some([]) } else { .None }, mut cmds) }
+        .Option(i) => s.reply(.Some(["$i"]), mut cmds)
+        .Reach(i) => s.turn_to(all_id().child("options").child("menu").child("list").index(i).child("go"), mut cmds)
+        .Word(t) => s.word = t
+        .Secret(c) => s.secret.edit(move c)
+        .Trust => { let t = s.tab(); s.tabs[s.now].wrong = ""; s.tabs[s.now].busy = true; webkit.send(["trust", s.key(), t.at]) }
+        .Plain => { let t = s.tab(); if t.at.starts_with("https://") { s.go("http://${t.at[8..t.at.len()]}") } }
+        .Dialog(a) => if std.mem.replace(mut s.picker, .None) is .Some(d) {
+            let p = move d
+            match p.act(move a, s.ctx.tr, std.sys.Clock.wall().ns) {
+                .Waiting => s.picker = .Some(move p)
+                .Cancelled => { if s.picking { s.picking = false; s.reply(.None, mut cmds) } else { s.aim(mut cmds) } }
+                .Files(all) => { if s.picking { s.picking = false; s.reply(.Some(move all), mut cmds) } else if all.len() > 0 { let u = xdg.to_uri(all[0]); s.go(u); s.aim(mut cmds) } }
+            }
+        }
+        .OpenFile => { let here = xdg.user_dir(.Documents) ?? xdg.home(); s.picking = false; s.picker = .Some(folder.Picker.new(.Open, if shell.is_dir(here) { here } else { xdg.home() }, all_id().child("dialog"), s.ctx.tr, "", [folder.Filter { name: "", kinds: ["text/html", "application/xhtml+xml", "image/*", "text/plain"] }])) }
+        .LoadStop(i) => if i < s.loads.len() { webkit.send(["load-stop", s.loads[i].n.clone()]) }
+        .LoadOpen(i) => if i < s.loads.len() { let p = s.loads[i].path.clone(); if !shell.open_path(p, s.ctx.tr.lang) { s.say(s.t("web.no_program"), mut cmds) } }
+        .LoadShow(i) => if i < s.loads.len() { let _ = shell.start(["bloody-files", s.loads[i].path.clone()]) }
+        .LoadClear => { let i: u64 = 0; while i < s.loads.len() { if s.loads[i].stage == .Running { i += 1 } else { let _ = s.loads.remove(i) catch { _ => break } } } }
+        .Rows(a) => match s.rows.act(move a) {
+            .Chose(i) => if i < s.list.len() {
+                let k = s.list[i]
+                let marks = s.tabs[s.now].place == .Marks
+                if s.removing {
+                    if marks { let _ = s.store.marks.remove(k) catch { _ => return }; s.store.write_marks() } else { let _ = s.store.visits.remove(k) catch { _ => return }; s.store.dirty = true }
+                } else { let u = if marks { s.store.marks[k].uri.clone() } else { s.store.visits[k].uri.clone() }; s.go(u); s.aim(mut cmds) }
+            }
+            .Moved => s.turn_to(s.rows.id_of(main_id().child("stage").child("list")), mut cmds)
+            .Nothing => {}
+        }
+        .Filter(t) => { s.filter = t; s.rows.to_top() }
+        .Removing => s.removing = !s.removing
+        .Prefs => { s.ask = .Prefs; s.turn_to(panel_id().child("buttons").child("yes"), mut cmds) }
+        .Engines(i) => { s.ctx.settings.web_search = i; let _ = shell.save_value("web.search", "$i") }
+        .Restore => { let on = !s.ctx.settings.web_restore; s.ctx.settings.web_restore = on; let _ = shell.save_bool("web.restore", on) }
+        .Forget => if s.ask == .Forget {
+            s.store.visits.clear(); s.store.dirty = true; s.store.write(); s.shut.clear()
+            webkit.send(["forget"])
+            s.ask = .None; s.aim(mut cmds)
+        } else { s.ask = .Forget; s.turn_to(panel_id().child("buttons").child("no"), mut cmds) }
+        .Shutter => { if s.ask == .Outside && s.outside != "" { let u = std.mem.replace(mut s.outside, ""); s.hand_over(u, mut cmds) }; s.ask = .None; s.aim(mut cmds) }
+        .Quiet(old) => if s.note == old { s.note = "" }
+    }
+    if s.quit { return }
+    s.ctx.bar.away = s.full
+    s.h = s.ctx.bar.room()
+    let (_, h) = s.stage()
+    let want = (s.w.to_u64(), h.to_u64(), s.dense, s.tabs[s.now].id)
+    if s.tabs[s.now].live && want != s.room { s.room = want; s.measure(s.now) }
+    let t = s.tab()
+    if !s.typing { let now = if t.place != .Page { "" } else if t.at != "" { t.at.clone() } else { t.uri.clone() }; if s.field.value != now { s.field = ui.TextField {}; let _ = s.field.commit(now, 0) } }
+    s.relist()
+    s.rows.fit(s.list.len(), h - 72.0)
+    if s.store.dirty { cmds.after(std.time.millis(4000), .Save) }
+    s.tidy(mut cmds)
+    if s.aimed is .Some(_) { cmds.after(std.time.millis(50), .Aim) }
+}
+
+fn State.escape(mut s: State, mut cmds: ui.Cmds<Msg>) needs { webkit.Engine, std.sys.Env, std.sys.Fs } {
+    if s.ask != .None { s.ask = .None; s.outside = ""; s.aim(mut cmds) }
+    else if s.menu is .Some(_) { s.menu = .None; s.turn_to(page_id(), mut cmds) }
+    else if s.question(false) is .Some(_) { s.reply(.None, mut cmds) }
+    else if s.finding { s.finding = false; webkit.send(["find", s.key(), ""]); s.turn_to(page_id(), mut cmds) }
+    else if s.typing || s.hints.len() > 0 { s.typing = false; s.hints.clear(); s.hint = -1; s.aim(mut cmds) }
+    else if s.tabs[s.now].full { webkit.send(["unfull", s.key()]) }
+    else if s.full { s.full = false; cmds.fullscreen() }
+}
+
+fn State.save(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    s.store.write()
+    let all: Vec<str> = []
+    for t in s.tabs { if t.place == .Page && t.uri != "" { all.push(t.uri.clone()) } }
+    s.store.write_tabs(all)
+}
+
+/// Whether pages can be kept away from the rest of the system. The engine ends the whole program if it finds out by itself that they cannot.
+fn can_lock() -> bool needs { std.sys.Process } {
+    let how: Vec<str> = ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"]
+    let out = std.sys.Process.run_status(std.sys.Command { program: "bwrap", args: how, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 5_000_000_000 }) catch { _ => return false }
+    out.status == .Code { code: 0 }
+}
+
+fn run(targets: [str], private: bool) needs { webkit.Engine, ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } {
+    let dir = if private { "" } else { "${xdg.data_home()}/bloody-de/web" }
+    let s = State { ctx: shell.Context.open(), fd: webkit.start(), private, store: Store { dir }, near: system.Avahi.new(), pic: ui.ImageId.none(), secret: kit.Secret.new(), rows: kit.Rows { step: 52.0 }, pics: shell.Pictures.new(), caret: (0.0, 0.0, 0.0, 0.0), room: (0, 0, 0.0, 0) }
+    // The first page starts in the size the window gets. WebKit can leave a hole when it is changed during the first picture.
+    s.ctx.bar.tall = s.h
+    if !private { s.remote = dbus.Remote.open(NAME) catch { _ => .None } }
+    s.store.read()
+    if !can_lock() { s.broken = s.t("web.no_lock") }
+    webkit.send(["begin", s.store.dir.clone(), if private { "" } else { "${xdg.cache_home()}/bloody-de/web" }, xdg.user_dir(.Download) ?? "${xdg.home()}/Downloads", if s.ctx.look.dark { "1" } else { "0" }])
+    if s.ctx.settings.web_restore && !private { for u in s.store.read_tabs() { s.tabs.push(Tab { id: s.next, place: .Page, uri: u.clone(), title: short(u) }); s.next += 1 } }
+    for t in targets { let u = given(t, s.ctx.settings.web_search); if s.tabs.len() > 0 { s.now = s.tabs.len() - 1 }; s.add(u, true) }
+    if s.tabs.len() == 0 { s.add("", true) } else if targets.len() == 0 { s.show(0) }
+    if system.has_avahi() { s.near.open(); s.near.look(["_http._tcp", "_https._tcp"]) }
+    let first = true
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Bloody Web", s.ctx.window(1100.0, 760.0, 420.0, 320.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.on_close(.Quit)
+            sh.fd(s.ctx.fd(), .Settings)
+            if s.fd >= 0 { sh.fd(s.fd, .Engine) }
+            if s.remote is .Some(x) { sh.fd(x.fd(), .Others) }
+            if s.near.fd() >= 0 { sh.fd(s.near.fd(), .Near) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => { if first { first = false; s.aim(mut cmds) }; update(mut s, move m, mut cmds) } }) {
+        if s.quit { continue }
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
+        if s.aimed is .Some(id) && r.focus_of(ui.app.MAIN) == id { s.aimed = .None }
+        let title = "${title_of(s, s.tab())} – ${s.t(if s.private { "web.private" } else { "web.title" })}"
+        let change = s.fresh || s.pics.waiting()
+        let _ = r.with_window(ui.app.MAIN, { mut w =>
+            s.ctx.dress(mut w, title)
+            if s.fresh { s.pic = w.replace_image(s.pic, s.frame.px, s.frame.w, s.frame.h); s.fresh = false }
+            s.pics.flush(mut w)
+            if s.web_page() && (s.shape != "" || s.shaped) { s.shaped = s.shape != ""; let _ = w.set_cursor(match s.shape { "text" => .Text, "link" => .Pointer, _ => .Default }) }
+        })
+        if change { r.invalidate(ui.app.MAIN) }
+    }
+    s.save()
+}
+
+/// A file named from the folder one is in. Another copy of the program may be in a different one.
+fn whole(a: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if a.starts_with("/") || a.contains(":") || !xdg.exists(a) { return a.clone() }
+    let here = std.sys.Env.var("PWD") ?? ""
+    if here == "" { a.clone() } else { std.path.normalize("$here/$a") }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let private = false
+    let targets: Vec<str> = []
+    for a in std.os.args() { if a == "--private" { private = true } else if !a.starts_with("--") { targets.push(whole(a)) } }
+    provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, webkit.Engine } {
+        if !private {
+            // One copy looks after the history and the cookies; it opens what others are asked to.
+            let told = false
+            for t in targets { if dbus.tell(NAME, "open $t") { told = true } else { break } }
+            if told || (targets.len() == 0 && dbus.tell(NAME, "new")) { return 0 }
+        }
+        run(targets, private)
+    }
+    0
+}
+
+test "keys reach pages with their numbers" {
+    assert code_of('a') == 38 && code_of('A') == 38 && code_of('/') == 61 && code_of('0') == 19 && sym_of('a') == 97 && sym_of(0x416) == 0x1000416
+    assert key_of(.F { n: 1 }) == (0xffbe, 67) && key_of(.F { n: 11 }) == (0xffc8, 95) && held(ui.Mods { cmd: true, opt: true }, 1) == "65541"
+    assert yours(.Char { ch: 't' }, ui.Mods { cmd: true }) && !yours(.Char { ch: 'c' }, ui.Mods { cmd: true }) && !yours(.Char { ch: 't' }, ui.Mods {}) && yours(.Tab, ui.Mods { cmd: true }) && !yours(.Tab, ui.Mods {})
+    assert is_strip("camera") && !is_strip("alert")
+}

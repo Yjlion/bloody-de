@@ -3,13 +3,15 @@ namespace files
 
 fn State.place_name(s: State) -> str {
     if s.in_trash() { return s.ctx.t("files.trash") }
+    if s.nearby() { return s.ctx.t("files.near") }
     for p in s.places { if p.path == s.list.dir { return p.name.clone() } }
     xdg.base(s.list.dir)
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let look = s.ctx.look
-    s.ctx.root(mut v, 0.0) { mut v =>
+    let quiet = s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None && !s.only_with
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), quiet, { move a => Msg.Bar(move a) }, { mut v =>
         v.stack("all", ui.Box { h: .Fill }) { mut v =>
             v.col("main", ui.Box { h: .Fill }) { mut v =>
                 if !s.only_with {
@@ -17,14 +19,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.find is .Some(what) { finder(mut v, s, what) }
                     v.row("middle", ui.Box { h: .Fill }) { mut v =>
                         if s.w > 640.0 {
-                            let all: Vec<folder.Place> = []
-                            for p in s.places { all.push(p.clone()) }
-                            all.push(folder.Place { name: s.ctx.t("files.trash"), icon: "trash", path: TRASH })
-                            if s.gv.there() { all.push(folder.Place { name: s.ctx.t("files.connect"), icon: "globe", path: JOIN }) }
-                            folder.draw_places(mut v, "places", all, s.list.dir, SIDE, s.ctx.tr, look, { d, eject => if eject { Msg.Eject(d.clone()) } else { Msg.Go(d.clone()) } })
+                            folder.draw_places(mut v, "places", s.side, s.list.dir, SIDE, s.ctx.tr, look, { d, eject => if eject { Msg.Eject(d.clone()) } else { Msg.Go(d.clone()) } }, s.drag.place)
                             v.describe_label(s.ctx.t("files.places"))
                         }
-                        s.list.draw(mut v, "list", s.ctx.tr, look, s.pics, { move a => Msg.List(move a) })
+                        if s.nearby() { near_list(mut v, s) } else { s.list.draw(mut v, "list", s.ctx.tr, look, s.pics, s.marks, { move a => Msg.List(move a) }) }
                     }
                     if s.slow && s.work.asking is .None { progress(mut v, s) }
                     status(mut v, s)
@@ -35,7 +33,57 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None && s.menu is .None { shortcuts(mut v) }
         if s.menu is .Some(_) || (s.gv.riddle is .None && s.dialog is .None && s.work.asking is .None) { v.key(.Escape, ui.Mods {}, .Shut) }
-    }
+    })
+}
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let (trash, n, here) = (s.in_trash(), s.list.count(), s.in_folder())
+    let (some, one) = (n > 0 && !trash, n == 1 && !trash)
+    m.menu(c.t("menu.file"))
+    m.item(c.t("files.window"), "Ctrl+N", .Do(.Window))
+    m.item(c.t("files.new_folder"), "Ctrl+Shift+N", .Do(.NewFolder), here)
+    m.item(c.t("files.new_file"), "", .Do(.NewFile), here)
+    m.line()
+    m.item(c.t("files.open"), "Enter", .Do(.Open), some)
+    m.item(c.t("files.with"), "", .Do(.With), some)
+    if s.packs { m.item(c.t("archive.extract"), "", .Do(.Unpack), some && s.unpacks()); m.item(c.t("archive.compress"), "", .Do(.Pack), some) }
+    m.item(c.t("files.info"), "Alt+Enter", .Do(.Info), here || n > 0)
+    if s.gv.there() { m.line(); m.item(c.t("files.connect"), "", .Do(.Connect)) }
+    m.item(c.t("files.terminal"), "", .Do(.Terminal), here)
+    m.line()
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("files.undo"), "Ctrl+Z", .Do(.Undo))
+    m.line()
+    m.item(c.t("files.cut"), "Ctrl+X", .Do(.Cut), some)
+    m.item(c.t("files.copy"), "Ctrl+C", .Do(.Copy), some)
+    m.item(c.t("files.paste"), "Ctrl+V", .Do(.Paste), here)
+    m.item(c.t("files.all"), "Ctrl+A", .Do(.All))
+    m.line()
+    m.item(c.t("files.rename"), "F2", .Do(.Rename), one)
+    if trash { m.item(c.t("files.restore"), "", .Do(.Restore), n > 0); m.item(c.t("files.empty_trash"), "", .Do(.Empty), s.list.items.len() > 0) } else { m.item(c.t("files.to_trash"), "Del", .Do(.Trash), some) }
+    m.item(c.t("files.erase"), "Shift+Del", .Do(.Erase), n > 0)
+    m.menu(c.t("menu.view"))
+    m.tick(c.t("files.as_list"), "", !s.list.grid, if s.list.grid { .Grid } else { .Shut })
+    m.tick(c.t("files.as_grid"), "", s.list.grid, if s.list.grid { .Shut } else { .Grid })
+    m.line()
+    m.item(c.t("menu.larger"), "Ctrl+Plus", .List(.Zoom(1)))
+    m.item(c.t("menu.smaller"), "Ctrl+-", .List(.Zoom(-1)))
+    m.item(c.t("menu.normal"), "Ctrl+0", .List(.Zoom(0)))
+    m.line()
+    m.tick(c.t("files.show_hidden"), "Ctrl+H", s.list.hidden, .Hidden)
+    m.item(c.t("menu.reload"), "F5", .Refresh)
+    m.menu(c.t("menu.go"))
+    m.item(c.t("files.back"), "Alt+←", .Back, s.past.len() > 0)
+    m.item(c.t("files.forward"), "Alt+→", .Forward, s.future.len() > 0)
+    m.item(c.t("files.up"), "Alt+↑", .Up, here && s.list.dir != "/")
+    m.line()
+    m.item(c.t("files.home"), "", .Go(s.home.clone()))
+    m.item(c.t("files.path"), "Ctrl+L", .Path)
+    m.item(c.t("files.find"), "Ctrl+F", .Find, here)
+    m
 }
 
 fn shortcuts(mut v: ui.View<Msg>) {
@@ -53,11 +101,14 @@ fn shortcuts(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'h' }, ctrl, .Hidden)
     v.key(.Char { ch: 'w' }, ctrl, .Quit)
     v.key(.Char { ch: 'q' }, ctrl, .Quit)
+    v.key(.Char { ch: '+' }, ctrl, .List(.Zoom(1)))
+    v.key(.Char { ch: '=' }, ctrl, .List(.Zoom(1)))
+    v.key(.Char { ch: '-' }, ctrl, .List(.Zoom(-1)))
+    v.key(.Char { ch: '0' }, ctrl, .List(.Zoom(0)))
     v.key(.Delete, none, .Do(.Trash))
     v.key(.Delete, ui.Mods { shift: true }, .Do(.Erase))
     v.key(.F { n: 2 }, none, .Do(.Rename))
     v.key(.F { n: 5 }, none, .Refresh)
-    v.key(.F { n: 10 }, none, .More)
     v.key(.Enter, alt, .Do(.Info))
     v.key(.Left, alt, .Back)
     v.key(.Right, alt, .Forward)
@@ -79,8 +130,8 @@ fn top(mut v: ui.View<Msg>, s: State) {
         if s.path is .Some(p) {
             kit.input(mut v, "path", s.ctx.t("files.path"), p, look, { move x => Msg.PathText(x) })
             v.on_key(.Enter, ui.Mods {}, .PathGo)
-        } else if s.in_trash() {
-            v.text_box("crumbs", s.ctx.t("files.trash"), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+        } else if !s.in_folder() {
+            v.text_box("crumbs", s.place_name(), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
             v.describe_heading()
         } else {
             folder.draw_crumbs(mut v, "crumbs", s.list.dir, s.ctx.tr, look, s.home, s.w - 280.0, { d => Msg.Go(d.clone()) })
@@ -88,7 +139,7 @@ fn top(mut v: ui.View<Msg>, s: State) {
         v.spacer("b", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         if s.in_trash() { kit.button(mut v, "empty_trash", s.ctx.t("files.empty_trash"), .{ kind: .Secondary }, look, .Do(.Empty)) } else {
             if s.path is .None { tool(mut v, s, "path", "edit", .Path) }
-            tool(mut v, s, "find", "search", .Find)
+            if s.in_folder() { tool(mut v, s, "find", "search", .Find) }
         }
         if s.list.grid { tool(mut v, s, "as_list", "list", .Grid) } else { tool(mut v, s, "as_grid", "grid", .Grid) }
         tool(mut v, s, "more", "more", .More)
@@ -127,7 +178,7 @@ fn status(mut v: ui.View<Msg>, s: State) {
     let t = s.ctx.look.colors()
     let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 6.0) })
     let n = s.list.count()
-    let what = s.ctx.tr.n("files.items", s.list.items.len(), [])
+    let what = s.ctx.tr.n("files.items", if s.nearby() { s.near.net.list.len() } else { s.list.items.len() }, [])
     let place = ""
     if n > 0 {
         let bytes: u64 = 0
@@ -147,6 +198,7 @@ fn status(mut v: ui.View<Msg>, s: State) {
         v.text_box("what", what, .Fixed { pt: std.num.min<f32>(v.measure_text(what, small) + 6.0, s.w * 0.6) }, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.muted), font: small }))
         v.text_box("place", if s.note != "" { s.note.clone() } else { place }, .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.text), font: small }))
         v.describe_live_polite()
+        if s.w > 560.0 { kit.slider(mut v, "size", s.ctx.t("files.icon_size"), s.list.level().to_f32(), kit.SliderSpec { min: 0.0, max: (s.list.levels() - 1).to_f32(), step: 1.0, width: 120.0 }, s.ctx.look, { n => Msg.Level(n.to_u64()) }) }
     }
 }
 
@@ -158,9 +210,12 @@ fn menu(mut v: ui.View<Msg>, s: State, item: bool, x: f32, y: f32) {
     if s.in_trash() {
         if item { items.push(("restore", "undo", .Restore)); items.push(("erase", "trash", .Erase)) } else { items.push(("empty_trash", "trash", .Empty)) }
         items.push(("all", "check", .All))
+    } else if s.nearby() {
+        items.push(("window", "plus", .Window)); items.push(("connect", "globe", .Connect))
     } else if item {
         items.push(("open", "open", .Open)); items.push(("with", "apps", .With))
         items.push(("cut", "cut", .Cut)); items.push(("copy", "copy", .Copy)); items.push(("paste", "paste", .Paste))
+        if s.packs { if s.unpacks() { items.push(("archive.extract", "open", .Unpack)) }; items.push(("archive.compress", "apps", .Pack)) }
         items.push(("rename", "edit", .Rename)); items.push(("to_trash", "trash", .Trash)); items.push(("info", "info", .Info))
     } else {
         items.push(("new_folder", "folder-plus", .NewFolder)); items.push(("new_file", "file", .NewFile))
@@ -168,15 +223,15 @@ fn menu(mut v: ui.View<Msg>, s: State, item: bool, x: f32, y: f32) {
         items.push(("window", "plus", .Window)); if s.gv.there() { items.push(("connect", "globe", .Connect)) }; items.push(("terminal", "terminal", .Terminal)); items.push(("info", "info", .Info))
     }
     let mw: f32 = 240.0
-    let mh = (items.len() + (if item || s.in_trash() { 0 } else { 1 })).to_f32() * 36.0 + 14.0
+    let mh = (items.len() + (if item || !s.in_folder() { 0 } else { 1 })).to_f32() * 36.0 + 14.0
     let left = std.num.clamp<f32>(if v.rtl() { x - mw } else { x }, 4.0, s.w - mw - 4.0)
     // Insets follow the reading direction, so measure from the side text starts on.
     let place = v.style(ui.Style { pad: ui.Insets { left: if v.rtl() { s.w - left - mw } else { left }, right: 0.0, top: std.num.clamp<f32>(y, 4.0, std.num.max<f32>(s.h - mh - 4.0, 4.0)), bottom: 0.0 } })
     v.col("place", ui.Box { style: place, h: .Fill, w: .Fill }) { mut v =>
         let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.surface), color: .Some(t.text), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.18)), pad: ui.Insets.all(6.0) })
         v.col("menu", ui.Box { style: card, w: .Fixed { pt: mw }, h: .Hug, gap: 2.0 }) { mut v =>
-            for (key, icon, what) in items { kit.labelled_icon_button(mut v, key, icon, s.ctx.t("files.$key"), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Do(what)) }
-            if !item && !s.in_trash() { kit.labelled_icon_button(mut v, "hidden", if s.list.hidden { "eye-off" } else { "eye" }, s.ctx.t(if s.list.hidden { "files.hide_hidden" } else { "files.show_hidden" }), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Hidden) }
+            for (key, icon, what) in items { kit.labelled_icon_button(mut v, key, icon, s.ctx.t(if key.contains(".") { key.clone() } else { "files.$key" }), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Do(what)) }
+            if !item && s.in_folder() { kit.labelled_icon_button(mut v, "hidden", if s.list.hidden { "eye-off" } else { "eye" }, s.ctx.t(if s.list.hidden { "files.hide_hidden" } else { "files.show_hidden" }), kit.ButtonStyle { kind: .Ghost, fill: true }, look, .Hidden) }
         }
         v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
     }

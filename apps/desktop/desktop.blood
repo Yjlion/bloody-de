@@ -4,10 +4,10 @@ namespace desktop
 const CELL_W: f32 = 104.0
 const CELL_H: f32 = 98.0
 
-struct Item { path: str, name: str, symbol: str, icon: str = "" }
+struct Item { path: str, name: str, kind: str, icon: str = "" }
 
 enum Msg {
-    Settings, Displays, Folder
+    Settings, Displays, Folder, Icons
     Pick(u64)
     Open(u64)
     /// A right click at a place on the screen, on an item or beside them.
@@ -17,6 +17,11 @@ enum Msg {
     Reveal
     NewFolder
     Run(str)
+    /// The button went down on an item, moved, and was let go.
+    Hold { i: u64, x: f32, y: f32 }
+    Pull { i: u64, x: f32, y: f32, mods: ui.Mods }
+    Release
+    Dragged
 }
 
 struct State {
@@ -28,7 +33,19 @@ struct State {
     picked: Option<u64> = .None
     menu: Option<(Option<u64>, f32, f32)> = .None
     icons: shell.AppIcons
+    kinds: shell.KindIcons
+    /// Where an item is held, and what is dragged over the desktop.
+    grip: Option<(f32, f32)> = .None
+    host: u64 = 0
+    drag_fd: i32 = -1
+    files: Vec<str> = []
+    aim: Option<u64> = .None
+    w: f32 = 0.0
+    h: f32 = 0.0
+    dense: f32 = 1.0
     pics: Vec<shell.Pictures> = []
+    /// The icons shown are of another theme than the one in use.
+    stale: bool = false
     done: bool = false
 }
 
@@ -45,7 +62,7 @@ fn State.read(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
         if e.name.starts_with(".") || e.name.ends_with("~") { continue }
         let path = "${s.folder}/${e.name}"
         let kind = if shell.is_dir(path) { "inode/directory" } else { types.of(e.name) }
-        let item = Item { path, name: e.name.clone(), symbol: shell.symbol_for(kind) }
+        let item = Item { path, name: e.name.clone(), kind }
         if e.name.ends_with(".desktop") {
             let text = std.sys.Fs.read_text(item.path) catch { _ => "" }
             if xdg.parse_app(e.name, item.path, text, s.ctx.tr.lang) is .Some(a) { item.name = a.name.clone(); item.icon = a.icon.clone() }
@@ -56,14 +73,22 @@ fn State.read(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
     s.items.sort_by(|a: Item, b: Item| -> std.Ordering { order(a).cmp(order(b)) })
 }
 
-fn order(i: Item) -> str { "${if i.symbol == "folder" { "0" } else { "1" }}${i.name.lower()}" }
+fn order(i: Item) -> str { "${if i.kind == "inode/directory" { "0" } else { "1" }}${i.name.lower()}" }
 
-fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WaylandHost } {
     match m {
-        .Settings => if s.ctx.refresh() { s.read() }
+        .Settings => if s.ctx.refresh() { s.ctx.settings.share_pointer(); s.read(); s.new_icons() }
+        .Icons => s.new_icons()
         .Displays => { let _ = s.displays.refresh() catch { wl.Error { what } => { std.sys.Stdio.eprintln("bloody-desktop: $what"); s.done = true; false } } }
         .Folder => if s.watch.changed() { s.read() }
         .Pick(i) => { s.picked = .Some(i); s.menu = .None }
+        .Hold { i, x, y } => { s.picked = .Some(i); s.menu = .None; s.grip = .Some((x, y)) }
+        .Pull { i, x, y, mods } => if s.grip is .Some((fx, fy)) && i < s.items.len() && (std.f32.abs(x - fx) > 6.0 || std.f32.abs(y - fy) > 6.0) {
+            s.grip = .None
+            let _ = folder.drag_out(s.host, [s.items[i].path.clone()], s.kinds, [s.items[i].kind.clone()], s.dense, mods)
+        }
+        .Release => s.grip = .None
+        .Dragged => s.dragged()
         .Open(i) => { s.menu = .None; if i < s.items.len() && !shell.open_path(s.items[i].path, s.ctx.tr.lang) { let _ = shell.start(["bloody-files", "--choose-program", s.items[i].path.clone()]) } }
         .Menu { item, x, y } => { s.menu = .Some((item, x, y)); if item is .Some(_) { s.picked = item } }
         .Shut => { s.menu = .None; s.picked = .None }
@@ -96,6 +121,57 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
     if s.done { cmds.quit() }
 }
 
+fn State.new_icons(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    if s.icons.refresh(s.ctx.settings.icons()) { s.stale = true }
+    s.kinds.refresh(s.ctx.settings.icons())
+}
+
+/// How many items a column holds. The panel covers the bottom edge.
+fn column(h: f32) -> u64 { std.num.max<u64>(((h - 70.0) / CELL_H).to_u64(), 1) }
+
+/// The item at a place on the screen.
+fn State.item_at(s: State, x: f32, y: f32) -> Option<u64> {
+    let along = (if s.ctx.tr.rtl { s.w - x } else { x }) - 10.0
+    if along < 0.0 || y < 10.0 { return .None }
+    let row = ((y - 10.0) / CELL_H).to_u64()
+    if row >= column(s.h) { return .None }
+    let i = (along / CELL_W).to_u64() * column(s.h) + row
+    if i < s.items.len() { .Some(i) } else { .None }
+}
+
+/// Files dragged over the desktop go into its folder, or into a folder on it.
+fn State.dragged(mut s: State) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WaylandHost } {
+    let now = ui.drag_state(s.host)
+    s.aim = .None
+    if !now.over && !now.dropped { s.files.clear(); return }
+    if s.files.len() == 0 && now.ready { s.files = folder.files_in(ui.dragged_files(s.host) ?? "") }
+    let to = s.folder.clone()
+    let at: Option<u64> = .None
+    if s.item_at(now.x, now.y) is .Some(i) && s.items[i].kind == "inode/directory" && !s.files.contains(s.items[i].path) { to = s.items[i].path.clone(); at = .Some(i) }
+    let want = folder.wish(s.files, to)
+    if now.over {
+        if !(want is .Nothing) { s.aim = at }
+        ui.drag_reply(s.host, want)
+        return
+    }
+    if !now.ready { return }
+    let files = std.mem.replace(mut s.files, [])
+    let good = files.len() > 0 && !(want is .Nothing) && !(now.action is .Nothing)
+    ui.drag_end(s.host, good)
+    if !good { return }
+    // What takes no time is done here. The file manager does the rest, where it can ask and show how far it is.
+    let left: Vec<str> = []
+    for f in files {
+        let goal = folder.join(to, xdg.base(f))
+        let done: bool = if !(now.action is .Move) || xdg.exists(goal) { false } else { try { std.sys.Fs.rename(f, goal)?; true } catch { _ => false } }
+        if !done { left.push(f.clone()) }
+    }
+    if left.len() == 0 { return }
+    let call: Vec<str> = ["bloody-files", "--into", if now.action is .Move { "move" } else { "copy" }, to]
+    for f in left { call.push(f.clone()) }
+    if !shell.start(call) { std.sys.Stdio.eprintln("bloody-desktop: cannot start bloody-files") }
+}
+
 fn draw(s: State, id: u32, mut v: ui.View<Msg>) {
     let w = v.width()
     let h = v.height()
@@ -105,8 +181,7 @@ fn draw(s: State, id: u32, mut v: ui.View<Msg>) {
         if id.to_u64() < s.pics.len() { let _ = s.pics[id.to_u64()].draw(mut v, "wallpaper", "wallpaper", w, h) }
         if id != 0 { return }
         let pad = v.style(ui.Style { pad: ui.Insets.all(10.0) })
-        // The panel covers the bottom edge.
-        let down = std.num.max<u64>(((h - 70.0) / CELL_H).to_u64(), 1)
+        let down = column(h)
         v.row("columns", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
             for c in 0u64..(s.items.len() + down - 1) / down {
                 v.col_ix(c, ui.Box { w: .Fixed { pt: CELL_W } }) { mut v =>
@@ -124,7 +199,7 @@ fn draw(s: State, id: u32, mut v: ui.View<Msg>) {
 
 fn icon(mut v: ui.View<Msg>, s: State, i: u64, t: ui.Theme) {
     let item = s.items[i]
-    let on = s.picked is .Some(p) && p == i
+    let on = (s.picked is .Some(p) && p == i) || (s.aim is .Some(a) && a == i)
     let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
     let clear = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     v.stack("i-${item.path}", ui.Box { w: .Fixed { pt: CELL_W }, h: .Fixed { pt: CELL_H } }) { mut v =>
@@ -135,16 +210,18 @@ fn icon(mut v: ui.View<Msg>, s: State, i: u64, t: ui.Theme) {
         v.button_box("open", item.name, .Fill, .Fill, st, .Pick(i))
         v.on_key(.Enter, ui.Mods {}, .Open(i))
         v.on_key(.Delete, ui.Mods {}, .Trash(i))
-        v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel)) { move e =>
             match e.kind {
-                .Down { button, clicks } => if button is .Right { .Send(.Menu { item: .Some(i), x: e.rect.x + e.x, y: e.rect.y + e.y }) } else if clicks == 2 { .Send(.Open(i)) } else { .Send(.Pick(i)) }
+                .Down { button, clicks } => if button is .Right { .Send(.Menu { item: .Some(i), x: e.rect.x + e.x, y: e.rect.y + e.y }) } else if clicks == 2 { .Send(.Open(i)) } else { .Send(.Hold { i, x: e.x, y: e.y }) }
+                .Move => if s.grip is .Some(_) { .Send(.Pull { i, x: e.x, y: e.y, mods: e.mods }) } else { .Pass }
+                .Up { .. } | .Cancel => if s.grip is .Some(_) { .Send(.Release) } else { .Pass }
                 _ => .Pass
             }
         }
         let over = v.style(ui.Style { pad: ui.Insets { left: (CELL_W - 44.0) * 0.5, top: 10.0, right: 0.0, bottom: 0.0 } })
         v.col("over", ui.Box { style: over, w: .Hug, h: .Fill }) { mut v =>
             v.decorative()
-            if item.icon != "" && s.pics.len() > 0 { shell.app_icon(mut v, "icon", s.pics[0], item.icon, 44.0, white) } else { kit.icon(mut v, "icon", item.symbol, 44.0, white) }
+            if s.pics.len() == 0 { kit.icon(mut v, "icon", shell.symbol_for(item.kind), 44.0, white) } else if item.icon != "" { shell.app_icon(mut v, "icon", s.pics[0], item.icon, 44.0, white) } else { shell.file_icon(mut v, "icon", s.pics[0], item.kind, 44.0, white) }
         }
     }
 }
@@ -186,7 +263,11 @@ fn entry(mut v: ui.View<Msg>, key: str, icon: str, label: str, look: kit.Palette
 }
 
 fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.WaylandHost } fails { wl.Error } {
-    let s = State { ctx: shell.Context.open(), displays: wl.Outputs.open()?, watch: ipc.Watch.open(), icons: shell.AppIcons.open(88) }
+    let ctx = shell.Context.open()
+    let icons = shell.AppIcons.open(88, ctx.settings.icons())
+    let kinds = shell.KindIcons.open(ctx.settings.icons())
+    let s = State { ctx, displays: wl.Outputs.open()?, watch: ipc.Watch.open(), icons, kinds }
+    s.kinds.resize(88)
     s.read()
     let r = ui.app.Runner.open<u32, Msg>()
     defer r.close()
@@ -205,18 +286,23 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proce
             sh.fd(s.ctx.fd(), .Settings)
             sh.fd(s.displays.fd(), .Displays)
             sh.fd(s.watch.fd, .Folder)
+            sh.fd(s.icons.fd(), .Icons)
+            if s.drag_fd >= 0 { sh.fd(s.drag_fd, .Dragged) }
         },
         { id, s, mut v => draw(s, id, mut v) },
         { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
         let set = s.ctx.settings.clone()
         let look = "${set.wallpaper} ${set.wallpaper_color} ${shell.fit_name(set.wallpaper_fit)}"
+        // The wallpaper is among them, and is painted again.
+        if s.stale && s.pics.len() > 0 && r.with_window(0, { mut w => s.pics[0].empty(mut w) }) { s.stale = false; painted[0] = (0, 0, ""); s.kinds.forget() }
         for i in 0u64..s.displays.count {
             let id = i.to_u32()
             if s.pics.len() <= i { s.pics.push(shell.Pictures.new()); painted.push((0, 0, "")); scales.push(0) }
-            if !r.is_open(id) { s.pics[i] = shell.Pictures.new(); painted[i] = (0, 0, ""); scales[i] = 0; continue }
+            if !r.is_open(id) { if i == 0 { s.host = 0; s.drag_fd = -1; s.kinds.forget() }; s.pics[i] = shell.Pictures.new(); painted[i] = (0, 0, ""); scales[i] = 0; continue }
             let want = (set.scale * 1000.0).to_u64()
             if scales[i] != want && r.with_window(id, { mut w => let _ = w.set_ui_scale(want) }) { scales[i] = want }
             if r.window(id) is .Some(info) && info.w > 0.0 {
+                if i == 0 { s.w = info.w; s.h = info.h; s.dense = info.scale }
                 let pw = (info.w * info.scale + 0.5).to_u32()
                 let ph = (info.h * info.scale + 0.5).to_u32()
                 if painted[i].0 != pw || painted[i].1 != ph || painted[i].2 != look {
@@ -224,7 +310,12 @@ fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proce
                     s.pics[i].add("wallpaper", shell.wallpaper(set, pw, ph))
                 }
             }
-            if i == 0 { for k in 0..s.items.len() { let name = s.items[k].icon.clone(); if name != "" { let _ = s.icons.offer(name, mut s.pics[0]) } } }
+            if i == 0 && s.folder != "" {
+                s.host = r.window_handle(id)
+                let fd = ui.drag_fd(s.host)
+                if fd != s.drag_fd { s.drag_fd = fd; r.wake_now() }
+            }
+            if i == 0 { for k in 0..s.items.len() { let name = s.items[k].icon.clone(); if name != "" { let _ = s.icons.offer(name, mut s.pics[0]) } else { s.kinds.offer(s.items[k].kind, mut s.pics[0]) } } }
             if s.pics[i].waiting() && r.with_window(id, { mut w => s.pics[i].flush(mut w) }) { r.invalidate(id) }
         }
     }

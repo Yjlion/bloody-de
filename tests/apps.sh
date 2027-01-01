@@ -2,6 +2,7 @@
 # Opens each program under tests/headless.sh, uses it, and takes pictures. BIN holds the programs.
 # LOOK=1 with UI_LANG, MODE, ACCENT and TAG only takes pictures.
 set -u
+labwc=${XDG_CONFIG_HOME:-}/labwc
 export XDG_CONFIG_HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) HOME=$(mktemp -d)
 out=${LOGS:-/tmp}; tag=${TAG:-}; code=0
 mkdir -p "$XDG_CONFIG_HOME/bloody-de"
@@ -10,7 +11,7 @@ settings=$XDG_CONFIG_HOME/bloody-de/settings.toml
 fail() { echo "FAIL: $*"; code=1; }
 tree() { python3 tests/a11y.py "$1" > "$out/$1-tree$tag.txt" || fail "$1 accessibility tree"; }
 lacks() { ! python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 still shows $2"; }
-has() { python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null || fail "$1 does not show $2"; }
+has() { for try in 1 2 3; do python3 tests/a11y.py "$1" | grep -F -- "$2" > /dev/null && return; sleep 0.3; done; fail "$1 does not show $2"; }
 shot() { grim "$out/$1$tag.png"; }
 keys() { $PROBE keys "$@"; }
 
@@ -239,6 +240,87 @@ files() {
     "$BIN/bloody-files" --choose-program "$dir/arrived.txt" & p=$!; sleep 1.5; has bloody-files Tester; tree bloody-files; shot files-with; kill $p
 }
 
+# Dragging and copying files: inside the window, and to and from a GTK program.
+drag() {
+    dir=$HOME/work; mkdir -p "$dir/Box" "$dir/Zoo" "$HOME/Documents"; got=$out/drag-gtk.txt; rm -f "$got"
+    printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    for i in 1 2 3 4; do echo "page $i" > "$dir/page $i.txt"; done; echo gtk > "$HOME/from gtk.txt"
+    cat > "$labwc/rc.xml" <<'XML'
+<labwc_config><windowRules>
+<windowRule title="GTK target"><action name="MoveTo" x="900" y="100"/></windowRule>
+<windowRule identifier="*bloody-files*"><action name="MoveTo" x="10" y="30"/><action name="ResizeTo" width="840" height="640"/></windowRule>
+</windowRules></labwc_config>
+XML
+    pkill -HUP labwc; sleep 0.5
+    python3 tests/drag.py "$got" "$HOME/from gtk.txt" & gtk=$!; sleep 1
+    "$BIN/bloody-files" "$dir" & p=$!; sleep 1.5; shot drag-start
+    row() { echo "300,$(python3 tests/a11y.py bloody-files --where 11 57 "$1" | cut -d, -f2)"; }
+    side() { echo "100,$(python3 tests/a11y.py bloody-files --where 11 57 "$1" | cut -d, -f2)"; }
+    # A file onto a folder moves, and undo takes it back.
+    $PROBE pointer 1280x720 +$(row "page 1.txt, 7 bytes") m320,300 m330,310 w200 m$(row "Box, folder") w1500 & d=$!; sleep 2.2; shot drag-over; wait $d
+    $PROBE pointer 1280x720 -$(row "Box, folder") w500; [ -e "$dir/Box/page 1.txt" ] && [ ! -e "$dir/page 1.txt" ] || fail "dragging onto a folder"
+    keys +29 44 -29 w500; [ -e "$dir/page 1.txt" ] || fail "taking a drag back"
+    # Two files onto a place at the side.
+    $PROBE type 'page 2'; keys w100 +42 108 -42 w200; has bloody-files "2 selected"
+    $PROBE pointer 1280x720 +$(row "page 2.txt, 7 bytes") m320,300 m200,250 w100 m$(side Documents) w300 -$(side Documents) w600
+    [ -e "$HOME/Documents/page 2.txt" ] && [ -e "$HOME/Documents/page 3.txt" ] && [ ! -e "$dir/page 2.txt" ] || fail "dragging two files to a place: $(ls "$dir" "$HOME/Documents")"
+    # The trash, and a place that does nothing.
+    $PROBE pointer 1280x720 +$(row "page 4.txt, 7 bytes") m320,300 w100 m$(side Trash) w300 -$(side Trash) w600; [ ! -e "$dir/page 4.txt" ] && [ -e "$XDG_DATA_HOME/Trash/files/page 4.txt" ] || fail "dragging to the trash"
+    $PROBE pointer 1280x720 +$(row "page 1.txt, 7 bytes") m320,300 m400,450 w200 -400,450 w500; [ -e "$dir/page 1.txt" ] && [ ! -e "$dir/page 1 (2).txt" ] || fail "dropping a file where it is"
+    # Ctrl copies.
+    one=$(row "page 1.txt, 7 bytes"); zoo=$(row "Zoo, folder"); keys +29 w2500 -29 & k=$!; sleep 0.5; $PROBE pointer 1280x720 "+$one" m320,300 w100 "m$zoo" w300 "-$zoo" w600; wait $k
+    [ -e "$dir/page 1.txt" ] && [ -e "$dir/Zoo/page 1.txt" ] || fail "copying with Ctrl: $(ls "$dir" "$dir/Zoo")"
+    # To and from the GTK program.
+    $PROBE pointer 1280x720 +$(row "page 1.txt, 7 bytes") m320,300 w100 m880,250 m1000,220 w300 -1000,220 w500; grep "^dropped .*work/page%201.txt" "$got" > /dev/null || fail "GTK got no file"
+    $PROBE pointer 1280x720 +1000,220 m990,240 m960,260 m880,300 w100 m$(row "Box, folder") w400 -$(row "Box, folder") w700; [ "$(cat "$dir/Box/from gtk.txt" 2>/dev/null)" = gtk ] || fail "no file came from GTK"
+    # The clipboard, in both directions.
+    $PROBE pointer 1280x720 $(row "page 1.txt, 7 bytes") w200; keys +29 46 -29 w200; $PROBE pointer 1280x720 1000,110 w300; keys 47 w500; grep "^pasted 'copy.nfile://.*page%201.txt' file://" "$got" > /dev/null || fail "GTK pasted no copied file"
+    $PROBE pointer 1280x720 $(row "page 1.txt, 7 bytes") w200; keys +29 45 -29 w200; $PROBE pointer 1280x720 1000,110 w300; keys 47 w500; grep "^pasted 'cut.nfile://.*page%201.txt' file://" "$got" > /dev/null || fail "GTK pasted no cut file"
+    echo gtk > "$HOME/from gtk.txt"; keys 46 w400; $PROBE pointer 1280x720 400,450 w200; keys +29 47 -29 w900; [ "$(cat "$dir/from gtk.txt" 2>/dev/null)" = gtk ] && [ -e "$HOME/from gtk.txt" ] || fail "pasting a file copied by GTK"
+    mv "$dir/from gtk.txt" "$dir/Zoo/"; $PROBE pointer 1280x720 1000,110 w300; keys 45 w400; $PROBE pointer 1280x720 400,450 w200; keys +29 47 -29 w900; [ "$(cat "$dir/from gtk.txt" 2>/dev/null)" = gtk ] && [ ! -e "$HOME/from gtk.txt" ] || fail "pasting a file cut by GTK"
+    # Two clicks open a folder, also when it was picked before.
+    $PROBE pointer 1280x720 $(row "Zoo, folder") w700 $(row "Zoo, folder") w10 $(row "Zoo, folder") w500; has bloody-files "2 items"; lacks bloody-files "Box, folder"
+    # From the desktop into a window, back to the desktop, and a copy that needs the file manager.
+    mkdir -p "$HOME/Desktop/Shelf"; printf 'XDG_DESKTOP_DIR="$HOME/Desktop"\n' >> "$XDG_CONFIG_HOME/user-dirs.dirs"; echo desk > "$HOME/Desktop/desk.txt"; echo other > "$dir/Zoo/desk.txt"
+    kill $p $gtk; sleep 0.3; sed -i 's/x="10"/x="400"/' "$labwc/rc.xml"; pkill -HUP labwc; sleep 0.3
+    PATH="$(realpath "$BIN"):$PATH" "$BIN/bloody-desktop" & desk=$!; "$BIN/bloody-files" "$dir" & p=$!; sleep 2; shot drag-desk
+    $PROBE pointer 1280x720 +60,150 m70,170 m300,300 w100 m700,600 w300 -700,600 w500; [ -e "$dir/desk.txt" ] && [ ! -e "$HOME/Desktop/desk.txt" ] || fail "dragging from the desktop"
+    $PROBE pointer 1280x720 +700,"$(row "desk.txt, 5 bytes" | cut -d, -f2)" m690,400 w100 m300,300 m60,60 w1500 -60,60 w500 & d=$!; sleep 1.8; shot drag-shelf; wait $d
+    [ -e "$HOME/Desktop/Shelf/desk.txt" ] && [ ! -e "$dir/desk.txt" ] || fail "dragging onto a folder on the desktop"
+    kill $p; sleep 0.3; "$BIN/bloody-files" "$HOME/Desktop/Shelf" & p=$!; sleep 1.2; mkdir "$HOME/Desktop/Shelf/in"; echo first > "$HOME/Desktop/desk.txt"; sleep 0.6
+    $PROBE pointer 1280x720 +700,"$(row "desk.txt, 5 bytes" | cut -d, -f2)" m690,400 w100 m300,300 m60,500 w300 -60,500 w1600; shot drag-ask; kill $p; sleep 0.3; has bloody-files "Already there"; pkill -f 'bloody-files --into'
+    kill $desk; cat "$got"
+}
+
+# Alt or F10 shows the menu bar, the settings can keep it, and the terminal needs that setting.
+menubar() {
+    shown() { has "$1" "Quit"; }
+    hidden() { lacks "$1" "Quit"; }
+    "$BIN/bloody-calc" & p=$!; sleep 1.5; lacks bloody-calc "File"; lacks bloody-calc "asin"
+    keys 56 w300; has bloody-calc "File"; hidden bloody-calc; keys 106 w100 108 w300; shot menu-calc; python3 tests/a11y.py bloody-calc | grep "'Basic'.*focused" > /dev/null || fail "the entry has no keyboard"
+    keys 108 w100 28 w400; has bloody-calc "asin"; lacks bloody-calc "File"
+    # The keyboard is back where it was. Alt with something else does nothing.
+    $PROBE type '6*7'; keys w100 28 w300; has bloody-calc "42"; keys +56 106 -56 w300; lacks bloody-calc "File"
+    keys +56 w100; $PROBE pointer 1280x720 640,300 w100; keys -56 w300; lacks bloody-calc "File"
+    keys 68 w200 1 w300; lacks bloody-calc "File"; keys 68 w200 33 w300; shown bloody-calc; keys 1 w200; hidden bloody-calc; has bloody-calc "File"; keys 1 w300; lacks bloody-calc "File"; kill $p
+    # By name of the entry, with lines and entries that cannot be used in between.
+    echo "one two" > "$HOME/a.txt"; "$BIN/bloody-edit" "$HOME/a.txt" & p=$!; sleep 1.5
+    keys 68 w200 106 w100 108 w300; shot menu-edit; has bloody-edit "Select all"; keys 31 w100 28 w300; $PROBE type 'three'; keys w100 +29 31 -29 w400
+    [ "$(cat "$HOME/a.txt")" = three ] || fail "Select all from the menu: $(cat "$HOME/a.txt")"; kill $p
+    # Kept by the settings: the pointer opens, changes over and chooses.
+    printf '[appearance]\nmenu_bar = true\n' > "$settings"; mkdir -p "$HOME/some/Box"
+    "$BIN/bloody-files" "$HOME/some" & p=$!; sleep 1.5; has bloody-files "File"; shot menu-files-bar
+    at() { python3 tests/a11y.py "$1" --where ${3:-170} ${4:-65} "$2"; }
+    file=$(at bloody-files File); view=$(at bloody-files View); $PROBE pointer 1280x720 "$file" w400; shown bloody-files; shot menu-files
+    $PROBE pointer 1280x720 "m$view" w400; shot menu-files-view; hidden bloody-files; has bloody-files "Show hidden files"
+    $PROBE pointer 1280x720 "$(at bloody-files "Show as a grid")" w400; shot menu-files-grid; lacks bloody-files "Show hidden files"; has bloody-files "File"
+    $PROBE pointer 1280x720 "$file" w300 640,500 w300; hidden bloody-files; kill $p
+    "$BIN/bloody-terminal" -e sh -c 'stty raw -echo; echo ready; dd bs=1 count=5 2>/dev/null | od -An -c > "$HOME/f10"; sleep 30' & p=$!; sleep 1.5; has bloody-terminal "File"; shot menu-term
+    keys 56 w200 68 w400; [ "$(tr -d ' ' < "$HOME/f10")" = '033[21~' ] || fail "F10 in the terminal: $(cat "$HOME/f10")"
+    keys +42 68 -42 w200 108 w300; has bloody-terminal "Close tab"; shot menu-term-open; kill $p
+    printf '' > "$settings"
+}
+
 click() { $PROBE pointer 1280x720 "$(python3 tests/a11y.py bloody-settings --where 180 43 "$1")" w200; }
 who=bloody-settings
 press() { python3 tests/a11y.py $who --press "$@" || fail "pressing $*"; }
@@ -258,6 +340,210 @@ SH
     chmod +x "$sys/bin/pkexec"
     python3 tests/units.py "$sys" system & units=$!; python3 tests/units.py "$sys" own & own=$!
     for i in $(seq 50); do [ -e "$sys/units-system" ] && [ -e "$sys/units-own" ] && break; sleep 0.1; done
+}
+
+characters() {
+    who=bloody-characters
+    "$BIN/$who" & p=$!; sleep 2; shot characters
+    [ -n "${LOOK:-}" ] && { kill $p; return; }
+    tree $who; has $who "Accented letters"
+    # By name, by code, and by pasting one. Copying keeps it in the list of recent ones.
+    $PROBE type 'euro sign'; sleep 0.4; has $who "EURO SIGN"; has $who "U+20AC"; has $who "E2 82 AC"; shot characters-find
+    keys 108 w200 28 w300; has $who "Copied: €"
+    grep -F 'recent = ["20AC"]' "$settings" > /dev/null || fail "the euro sign was not remembered"
+    keys +29 +42 46 -42 -29 w300; has $who "Copied: U+20AC"
+    keys +29 33 -29 +29 30 -29 111 +29 47 -29 w300; python3 tests/a11y.py $who --read "Search by name or code" | grep -F "U+20AC" > /dev/null || fail "the code was not copied"
+    keys +29 33 -29 +29 30 -29; $PROBE type 'u+1f600'; sleep 0.4; has $who "GRINNING FACE"
+    keys +29 30 -29; $PROBE type 'zzqq'; sleep 0.3; has $who "Nothing found"; shot characters-none
+    keys 1 w300; press Emoji; sleep 0.5; shot characters-emoji; press Arrows; sleep 0.3; has $who "LEFTWARDS ARROW"
+    # Sizes, and the arrow keys through a long block.
+    keys +29 13 13 -29 w300; shot characters-large; keys +29 11 -29
+    press "Basic Latin"; sleep 0.3; $PROBE pointer 1280x720 517,148 w200; has $who "EXCLAMATION MARK"; keys 106 106 w300; has $who "label 'NUMBER SIGN'"; keys 107 w300; has $who "label 'TILDE'"
+    # Another font.
+    press "Font: Usual font"; sleep 0.5; $PROBE type mono; sleep 0.3; shot characters-fonts
+    press "Noto Sans Mono"; sleep 0.4; grep -F 'font = "Noto Sans Mono"' "$settings" > /dev/null || fail "the font was not kept"; shot characters-mono
+    kill $p; wait $p 2>/dev/null
+    "$BIN/$who" & p=$!; sleep 2; has $who "U+20AC"; has $who "Font: Noto Sans Mono"; kill $p; who=bloody-settings
+}
+
+# Harmful and damaged archives first, without a window.
+archive() {
+    who=bloody-archive; dir=$(mktemp -d); python3 tests/archive.py make "$dir"
+    if [ -n "${LOOK:-}" ]; then
+        "$BIN/$who" "$dir/holiday.zip" & p=$!; sleep 2; shot archive; kill $p; "$BIN/$who" --compress "$dir/holiday.zip" & p=$!; sleep 2; shot archive-new; kill $p; return
+    fi
+    python3 tests/archive.py check "$BIN/$who" "$dir" || fail "the archiver's helper"
+    "$BIN/$who" "$dir/holiday.zip" & p=$!; sleep 2; shot archive; tree $who; has $who "Photos"; has $who "notes.txt"; has $who "2 items"
+    # Into folders, by the keyboard, and back.
+    keys 108 28 w400; has $who "Beach"; lacks $who "notes.txt"; keys 14 w300; has $who "notes.txt"
+    keys +29 33 -29 w300; $PROBE type 'WO.t'; sleep 0.4; has $who "two.txt"; lacks $who "notes.txt"; shot archive-find; keys 1 w300; has $who "notes.txt"
+    keys +29 20 -29 w800; has $who "The archive is undamaged"
+    # A file opens from a copy.
+    keys 107 107 28 w1500; cat "${XDG_CACHE_HOME:-$HOME/.cache}"/bloody-de/archive/*/notes.txt | grep towels > /dev/null || fail "notes.txt was not taken out to be opened"
+    # One folder of it, to where the dialog begins.
+    keys 102 w200
+    mkdir "$dir/target"; press "Extract…"; sleep 0.6; has $who "Choose where to extract"; $PROBE type targ; sleep 0.3; shot archive-into; press "Extract here"; sleep 1; has $who "Extracted: "
+    [ "$(cat "$dir/target/Photos/list.txt" 2>/dev/null)" = "$(printf 'one\ntwo')" ] || { ls -R "$dir/target"; fail "nothing was extracted"; }
+    [ ! -e "$dir/target/notes.txt" ] || fail "more was extracted than was picked"; has $who "Show in Files"
+    kill $p; wait $p 2>/dev/null
+    # A password, wrong and then right.
+    "$BIN/$who" "$dir/secret.zip" & p=$!; sleep 1.5; keys +29 20 -29 w800; has $who "is protected with a password"; shot archive-password
+    $PROBE type 'wrong'; keys 28 w800; has $who "That was not the right password"; kill $p; wait $p 2>/dev/null
+    "$BIN/$who" "$dir/fake.zip" & p=$!; sleep 1.5; has $who "This is not an archive that can be read"; shot archive-fake; kill $p; wait $p 2>/dev/null
+    # What the file manager starts.
+    mkdir "$dir/here"; cp "$dir/several.tar.gz" "$dir/holiday.zip" "$dir/here"; "$BIN/$who" --extract-here "$dir/here/several.tar.gz" "$dir/here/holiday.zip" & p=$!; wait $p
+    [ -e "$dir/here/several/two" ] && [ -e "$dir/here/holiday/notes.txt" ] || fail "extracting without questions"
+    cp "$dir/evil.tar" "$dir/here"; "$BIN/$who" --extract-here "$dir/here/evil.tar" & p=$!; sleep 2; has $who "Left out, because it would end up outside the folder"; shot archive-refused; press Close; wait $p
+    "$BIN/$who" --compress "$dir/here/several" "$dir/here/holiday.zip" & p=$!; sleep 2; tree $who; has $who "Contents of the archive"; $PROBE type 2; sleep 0.3; shot archive-new
+    press "tar.zst"; sleep 0.3; has $who "Only zip archives can have a password"; press zip; sleep 0.2; press Create; wait $p
+    python3 -c 'import sys, zipfile; n = zipfile.ZipFile(sys.argv[1]).namelist(); sys.exit(n != ["several/", "several/one", "several/two", "holiday.zip"])' "$dir/here/here2.zip" || fail "here2.zip is not as it should be"
+    # From the file manager itself.
+    who=bloody-files; PATH="$BIN:$PATH" "$BIN/$who" "$dir/here/several.tar.gz" & p=$!; sleep 2; $PROBE pointer 1280x720 r440,357 w400; shot archive-files; press "Extract here"; sleep 2; [ -e "$dir/here/several (2)/one" ] || fail "the file manager did not extract"; kill $p
+    who=bloody-settings
+}
+
+player() {
+    who=bloody-player; . tests/player.sh; dir=$(mktemp -d); clips "$dir"
+    "$BIN/$who" "$dir" & p=$!; sleep 3; shot player
+    if [ -n "${LOOK:-}" ]; then
+        keys 57 +29 20 -29 w500; shot player-tracks; keys 1 w200 +29 32 -29 w500; shot player-fetch; keys 1 w200 109 w300 109 w1500; shot player-song; kill $p; return
+    fi
+    mpris() { gdbus call --session --dest org.mpris.MediaPlayer2.bloody --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player "$1"; }
+    says() { mpris "$1" | grep -F -- "$2" > /dev/null || fail "others hear of $1: $(mpris "$1"), not $2"; }
+    tree $who; has $who "The Film"; has $who "1:00"; has $who "3 song"; says PlaybackStatus Playing; says Metadata "'xesam:title': <'The Film'>"
+    # By the keyboard, and by others.
+    keys 57 w400; says PlaybackStatus Paused; keys 106 106 w600; a=$(mpris Position | tr -dc 0-9); [ "${a#64}" -gt 9000000 ] || fail "the arrow keys did not go forward: $a"
+    PATH="$BIN:$PATH" bloody-session media play-pause || fail "the media key"; sleep 0.5; says PlaybackStatus Playing
+    gdbus call --session --dest org.mpris.MediaPlayer2.bloody --object-path /org/mpris/MediaPlayer2 --method org.mpris.MediaPlayer2.Player.Pause > /dev/null; sleep 0.4; says PlaybackStatus Paused
+    keys 50 w200; says Volume "<0.0>"; keys 50 108 108 w900; holds 'volume = 0.7'; keys 27 w300; says Rate "<1.25>"; keys 26 w200
+    # Another sound track, and the subtitles in the film and beside it.
+    press "Sound, subtitles and speed"; sleep 0.4; python3 tests/a11y.py $who | grep "'None'.*selected" > /dev/null || fail "subtitles that nobody asked for"; has $who German; shot player-tracks; press German; sleep 0.5; python3 tests/a11y.py $who | grep "German.*selected" > /dev/null || fail "the other sound track is not chosen"
+    press French; sleep 0.5; keys 1 w200 105 w800; shot player-words; press "Sound, subtitles and speed" None; keys 1 w200 106 w600 105 w800; shot player-wordless
+    cmp -s "$out/player-words$tag.png" "$out/player-wordless$tag.png" && fail "the subtitles made no difference"
+    # Full screen; the controls go away while it plays.
+    keys 87 w500; shot player-full; keys 57 w5600; lacks $who "'Download a video'"; shot player-alone; $PROBE pointer 1280x720 600,300 620,320 w300; has $who "'Download a video'"; keys 1 w400
+    # The list goes on by itself, and something broken is said and passed over.
+    press Next; sleep 1; has $who "2 tall"; shot player-tall; sleep 3.5; says Metadata "'xesam:title': <'The Song'>"; has $who Ana; shot player-song
+    kill $p; wait $p 2>/dev/null; "$BIN/$who" "$dir/broken.mp4" & p=$!; sleep 2; has $who "This cannot be played"; shot player-broken; kill $p; wait $p 2>/dev/null
+    "$BIN/$who" & p=$!; sleep 1.5; has $who "Open a video or some music"; shot player-empty; kill $p; wait $p 2>/dev/null
+
+    # Downloading: the programs first, a damaged one not at all.
+    export YT="$dir/yt"; mkdir -p "$YT" "$HOME/Videos"; web "$YT"; cp "$dir/2 tall.mp4" "$YT/clip.mp4"; helpers=$XDG_DATA_HOME/bloody-de/bin
+    printf 'XDG_VIDEOS_DIR="$HOME/Videos"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    cp "$YT/net/yt-dlp" "$YT/good"; echo '# changed' >> "$YT/net/yt-dlp"
+    [ "$(PATH="$YT/bin:$PATH" "$BIN/$who" --get-helpers | tail -1)" = "bad damaged" ] && [ ! -e "$helpers/yt-dlp" ] && [ ! -e "$helpers/yt-dlp.new" ] || fail "a damaged yt-dlp was kept"
+    cp "$YT/good" "$YT/net/yt-dlp"
+    PATH="$YT/bin:$PATH" "$BIN/$who" & p=$!; sleep 1.5; keys +29 32 -29 w500; has $who "yt-dlp and QuickJS"; $PROBE type 'https://tube.example/bad'; sleep 0.2; shot player-fetch; keys 28 w2500
+    has $who "This video is private"; [ -x "$helpers/yt-dlp" ] && [ -x "$helpers/qjs" ] && [ -s "$helpers/checked" ] || fail "the programs for downloading are not there: $(ls -la "$helpers")"
+    : > "$YT/asked"; keys +29 30 -29; $PROBE type 'https://tube.example/slow'; keys 28 w1500; has $who "A film from far away"; has $who "per second"; shot player-fetching
+    press Cancel; sleep 0.5; ls -A "$HOME/Videos" | grep . && fail "the unfinished download was left behind"; n=$(wc -l < "$YT/late" 2>/dev/null); sleep 2.5; [ "$n" = "$(wc -l < "$YT/late" 2>/dev/null)" ] || fail "the download went on after Cancel"
+    press "720p"; sleep 0.2; holds 'quality = 2'; keys +29 30 -29; $PROBE type 'https://tube.example/fine'; keys 28 w1500; has $who "far away [x1].mp4"; shot player-fetched
+    grep -F "height<=?720" "$YT/args" > /dev/null && grep -F -- "--js-runtimes quickjs:$helpers/qjs" "$YT/args" > /dev/null || fail "yt-dlp was told $(cat "$YT/args")"
+    [ ! -s "$YT/asked" ] || fail "the programs were looked up twice in a day"; press Play; sleep 1; says PlaybackStatus Playing; has $who "far away [x1]"
+    kill $p; wait $p 2>/dev/null; who=bloody-settings
+}
+
+# PDF files, a book and a comic, and damaged ones.
+documents() {
+    who=bloody-documents; d=$(mktemp -d); python3 -I tests/documents.py "$d" || fail "no documents to open"
+    "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2.5; shot documents
+    if [ -n "${LOOK:-}" ]; then
+        keys 67 w500; shot documents-side; keys +29 25 -29 w500; shot documents-print; keys 1 w200; kill $p; "$BIN/$who" "$d/walk.epub" & p=$!; sleep 3; shot documents-book; kill $p
+        "$BIN/$who" "$d/locked.pdf" & p=$!; sleep 1.5; shot documents-locked; kill $p; return
+    fi
+    tree $who; has $who "1 of 5"; has $who "The first page tells of oaks"
+    # Pages, the contents, and back again.
+    keys 109 w600; has $who "2 of 5"; has $who "thousand years"; keys 107 w600; has $who "5 of 5"; keys 102 w500; has $who "1 of 5"
+    keys 67 w400; has $who "The map"; shot documents-side; press "The map"; sleep 0.5; has $who "4 of 5"; shot documents-map; keys +56 105 -56 w400; has $who "1 of 5"; keys 67 w300; lacks $who "The map"
+    keys +29 34 -29 w300; $PROBE type 3; keys 28 w500; has $who "3 of 5"; keys 102 w400
+    # Finding, over all pages.
+    keys +29 33 -29 w300; $PROBE type birch; sleep 1.5; has $who "1 of 7"; keys 28 w400; has $who "2 of 7"; has $who "2 of 5"; shot documents-find; keys +42 28 -42 +42 28 -42 w500; has $who "7 of 7"; has $who "5 of 5"; keys 1 w300 102 w400; lacks $who "7 of 7"
+    # Picking text: a word, from one line to the next, and the whole page.
+    copied() { keys +29 46 -29 w300 +29 33 -29 w200 +29 30 -29 111 +29 47 -29 w400; python3 tests/a11y.py $who --read Find | grep -F -- "$1" > /dev/null || fail "not copied: $1, but $(python3 tests/a11y.py $who --read Find)"; keys 1 w300; }
+    keys +29 11 -29 w800; shot documents-page; $PROBE pointer 1280x720 496,139 496,139 w300; copied Guide; python3 tests/a11y.py $who --read Find 2>/dev/null | grep Trees > /dev/null && fail "more than a word was picked"
+    $PROBE pointer 1280x720 +497,139 m560,160 m520,189 w200 -520,189 w200; shot documents-picked; copied "Trees"; copied "The first"
+    keys +29 30 -29 w200; copied "More on the web."
+    # Links: inside, and an address, which is shown first.
+    $PROBE pointer 1280x720 m480,283 w300; has $who "https://example.org/trees"; $PROBE pointer 1280x720 480,283 w400; has $who "No program is set up"; $PROBE pointer 1280x720 480,235 w500; has $who "3 of 5"; keys +56 105 -56 w400; has $who "1 of 5"
+    # Larger, by keys and by the wheel, and side by side.
+    keys +29 13 -29 w600 +29 13 -29 w800; shot documents-large; keys 108 108 108 w600; shot documents-large; keys +29 2 -29 w500
+    # Where it was is remembered.
+    keys 109 109 w2200; has $who "3 of 5"; kill $p; wait $p 2>/dev/null; "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2; keys 109 w400; keys +29 16 -29 w800; wait $p 2>/dev/null; "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2; has $who "4 of 5"
+    # Printing: a plain PDF file goes to the printer as it is, one page of it by its number.
+    cat > "$d/lp" <<SH
+#!/bin/sh
+echo "\$@" > "$d/printed"; for f; do :; done; cp "\$f" "$d/sheet.pdf"
+SH
+    chmod +x "$d/lp"; kill $p; wait $p 2>/dev/null; PATH="$d:$PATH" "$BIN/$who" "$d/trees.pdf" & p=$!; sleep 2
+    keys +29 25 -29 w500; shot documents-print; press "Page 4"; press Print; sleep 1; has $who "Sent to the printer"; grep -F -- "-P 4 -- $d/trees.pdf" "$d/printed" > /dev/null || fail "lp was told $(cat "$d/printed")"; kill $p; wait $p 2>/dev/null
+    # With a password, which never goes to the printer either.
+    PATH="$d:$PATH" "$BIN/$who" "$d/locked.pdf" & p=$!; sleep 2; has $who "This document has a password"; $PROBE type wrong; keys 28 w1200; has $who "That is not the password"; shot documents-locked; $PROBE type sesame; keys 28 w1500; has $who "1 of 5"; has $who "The first page"
+    keys +29 25 -29 w500; press Print; sleep 1.5; head -c 5 "$d/sheet.pdf" | grep %PDF > /dev/null && ! grep -a Encrypt "$d/sheet.pdf" > /dev/null || fail "the locked document was not printed"; ls "${XDG_RUNTIME_DIR:-/nowhere}" | grep bloody-print && fail "the copy for the printer was left behind"; kill $p; wait $p 2>/dev/null
+    # A book: chapters, a link, larger text.
+    "$BIN/$who" "$d/walk.epub" & p=$!; sleep 3; has $who "Setting out"; has $who "a tree & a café"; shot documents-book; a=$(python3 tests/a11y.py $who | grep -o '1 of [0-9]*' | head -1)
+    keys 67 w400; press "The last word"; sleep 0.8; has $who "that was the lantern"; shot documents-book-end; press "Setting out"; sleep 0.5; press "Larger text"; press "Larger text"; press "Larger text"; sleep 1.5; b=$(python3 tests/a11y.py $who | grep -o '1 of [0-9]*' | head -1)
+    [ "${b#1 of }" -gt "${a#1 of }" ] || fail "larger text needs no more pages: $a, $b"; shot documents-book-large; holds 'text_size = 14.0'; kill $p; wait $p 2>/dev/null
+    # A comic from right to left, with a damaged page.
+    "$BIN/$who" "$d/ink.cbz" & p=$!; sleep 2; has $who "1 of 10"; shot documents-comic; keys 105 w600; has $who "2 of 10"; keys 106 w400; has $who "1 of 10"; keys 68 w300; press View; press "Two pages side by side"; sleep 0.5; keys 109 w700; has $who "2 of 10"; has $who "Page 3"; shot documents-two; keys 109 109 w700; shot documents-hole; kill $p; wait $p 2>/dev/null
+    for f in broken.pdf broken.epub; do "$BIN/$who" "$d/$f" & p=$!; sleep 1.5; has $who "It may be damaged"; kill $p; wait $p 2>/dev/null; done; shot documents-broken
+    "$BIN/$who" "$d/broken.cbz" & p=$!; sleep 1.5; has $who "but not this one"; kill $p; wait $p 2>/dev/null; "$BIN/$who" "$d/cut.cbz" & p=$!; sleep 1.5; has $who "1 of"; kill $p; wait $p 2>/dev/null; "$BIN/$who" "$d/notes.txt" & p=$!; sleep 1.5; has $who "but not this one"; shot documents-unknown; kill $p; wait $p 2>/dev/null
+    "$BIN/$who" & p=$!; sleep 1.5; has $who "Open a PDF file, a book or a comic"; shot documents-empty; kill $p; wait $p 2>/dev/null; pgrep -f paper-worker > /dev/null && fail "a helper stayed behind"
+    who=bloody-settings
+}
+
+# With a real gnome-keyring, whose data is thrown away afterwards.
+passwords() {
+    who=bloody-passwords; export XDG_DATA_HOME=$(mktemp -d)
+    gk=$(printf 'open sesame' | gnome-keyring-daemon --daemonize --login 2>/dev/null); eval "export $(echo "$gk" | tr '\n' ' ')"; gnome-keyring-daemon --start --components=secrets > /dev/null 2>&1; sleep 1
+    printf 'hunter2' | secret-tool store --label='Mail for Ana' service imap account ana || fail "secret-tool could not store"
+    "$BIN/$who" & p=$!; sleep 2.5; shot passwords
+    [ -n "${LOOK:-}" ] && { keys 15 w100 15 w100; press "Mail for Ana"; sleep 0.5; shot passwords; kill $p; return; }
+    tree $who; has $who "Mail for Ana"; has $who "Opened by signing in"
+    press "Mail for Ana"; sleep 0.4; has $who "imap"; lacks $who hunter2; press Show; sleep 0.5; has $who hunter2; press Hide; sleep 0.3; lacks $who hunter2
+    # A new one, seen by other programs.
+    keys +29 49 -29 w500; $PROBE type 'Library'; keys 15; $PROBE type 'ana.b'; keys 15; $PROBE type 'books.example'; keys 15; $PROBE type 'pa55 w0rd'; sleep 0.3; lacks $who 'pa55'; shot passwords-new; keys 28 w1200
+    has $who "Library ana.b"; [ "$(secret-tool lookup username ana.b url books.example)" = 'pa55 w0rd' ] || fail "the new password did not arrive"
+    # Copied for a while.
+    press "Library ana.b"; sleep 0.3; keys +29 +42 46 -42 -29 w500; has $who "The clipboard forgets it"; keys +29 33 -29 +29 47 -29 w400; python3 tests/a11y.py $who --read "Search passwords" | grep -F 'pa55 w0rd' > /dev/null || fail "nothing was copied"; has $who "Nothing found"
+    keys 1 w300; $PROBE type 'books'; sleep 0.4; has $who "Library"; lacks $who "Mail for Ana"; shot passwords-find; keys 1 w300
+    # Changed here, and by another program.
+    press "Library ana.b"; sleep 0.3; keys 60 w800; has $who "Edit the entry"; keys +29 30 -29; $PROBE type 'Town library'; press "Make one up"; sleep 0.3; shot passwords-edit; press Save; sleep 1; has $who "Town library"
+    new=$(secret-tool lookup username ana.b url books.example); [ ${#new} = 20 ] || fail "the made-up password is '$new'"
+    printf 'hunter3' | secret-tool store --label='Mail for Ana' service imap account ana; printf x | secret-tool store --label=Other a b; sleep 1; has $who Other
+    press "Mail for Ana"; press Show; sleep 0.5; has $who hunter3; press Edit; sleep 0.8; has $who "Another program made this entry"; keys 1 w300
+    press Other; sleep 0.3; press "Delete for good"; sleep 0.5; has $who "Delete this password?"; keys 15 28 w1000; secret-tool lookup a b > /dev/null && fail "the entry was not deleted"
+    # Locking, and the store's own question for the password.
+    press "Opened by signing in"; sleep 0.3; press Lock; sleep 1; has $who "This keyring is locked"; lacks $who "Town library"; shot passwords-locked
+    press Unlock; sleep 2; shot passwords-ask; $PROBE type 'open sesame'; keys 28 w1500; has $who "Town library"
+    sleep 20; keys +29 33 -29 +29 30 -29 +29 47 -29 w400; python3 tests/a11y.py $who --read "Search passwords" | grep -F 'pa55' > /dev/null && fail "the clipboard still holds the password"
+    kill $p; wait $p 2>/dev/null; pkill -u "$(id -u)" gnome-keyring-d; who=bloody-settings
+}
+
+# A laptop made of files, and then the real computer, whatever that is.
+hardware() {
+    who=bloody-hardware; pc=$(mktemp -d); python3 tests/hardware.py "$pc"; export BLOODY_HARDWARE=$pc
+    python3 tests/hardware.py "$pc" run & mover=$!
+    "$BIN/$who" & p=$!; sleep 1
+    if [ -n "${LOOK:-}" ]; then for page in ${PAGES:-}; do press "$page"; sleep 1.5; shot "hardware-$page"; done; sleep 6; shot hardware; kill $p $mover; return; fi
+    has $who "Model: LENOVO 21CBS0"; has $who "Example Linux 13"; lacks $who "Default string"; has $who "anas-laptop"; shot hardware; tree $who
+    press Processor; sleep 4; has $who "Example(R) Core(TM) 7 CPU"; has $who "Cores: 2"; has $who "Threads: 4"; has $who "Cache, level 1: 160 kB"; has $who "Cache, level 3: 12 MB"; has $who "Top speed: 4.70 GHz"; has $who "Load: 50%"; has $who "Can run virtual machines: Yes"; shot hardware-processor
+    press Memory; has $who "In use: 25%"; has $who "Swap space: 1.0 GB of 8.2 GB"; shot hardware-memory
+    press Graphics; has $who "Display: DELL U2720Q"; has $who "3840 × 2160"; has $who "60 × 34 cm"; has $who "Driver: i915"; lacks $who "DP-1"; shot hardware-graphics
+    press Drives; has $who "Samsung SSD 980 PRO 512GB (nvme0n1)"; has $who "Solid-state drive"; has $who ", at /'"; has $who "S5GXNX0SECRET"; lacks $who loop0; has $who "Reading: 1"; shot hardware-drives
+    press Network; has $who "Wi-Fi"; has $who "Hardware address: 00:11:22:33:44:55"; has $who "Receiving: 2"; shot hardware-network
+    press "USB devices"; has $who "Logitech USB Receiver"; has $who "Driver: usbhid"; lacks $who "1d6b"
+    press "PCI devices"; has $who "1234:abcd"; has $who "(iwlwifi)"; shot hardware-pci
+    press Battery; has $who "SANYO 5B10W"; has $who "Charge: 81%"; has $who "84%"; has $who "Power: 15.3 W"; shot hardware-battery
+    press Sensors; has $who "Package id 0: 52.5 °C"; has $who "−3.2 °C"; has $who "Fan 1: 2,450 turns"; shot hardware-sensors
+    press System; has $who "Secure Boot: Yes"; has $who "Running for: 2 d 3 h 4 min"; tree $who
+    # Something is unplugged.
+    rm -r "$pc/sys/bus/usb/devices/1-4"; sleep 6; lacks $who "USB devices"
+    press "Copy a report"; has $who "The report was copied"
+    python3 tests/hardware.py "$pc"; "$BIN/$who" --report > "$out/hardware-report.txt"; grep -F "SANYO 5B10W" "$out/hardware-report.txt" > /dev/null || fail "the report lacks the battery"
+    grep -E "SECRET|anas-laptop|00:11|at /" "$out/hardware-report.txt" && fail "the report tells whose computer it is"
+    kill $p $mover; unset BLOODY_HARDWARE
+    "$BIN/$who" --report > "$out/hardware-real.txt"; grep -F "== Processor ==" "$out/hardware-real.txt" > /dev/null || fail "nothing is known about the real computer"
+    who=bloody-settings
 }
 
 settings() {
@@ -284,6 +570,7 @@ settings() {
     press "Airplane mode"; called "Set WirelessEnabled False"; called "Set Powered False"; press "Airplane mode"
     press Bluetooth "Keyboard K3: Pair"; has bloody-settings "'004711'"; shot settings-pair; press Pair; called "pairing confirmed"; called "Connect []"; has bloody-settings "Keyboard K3: Connected"
     press Appearance Dark Green; holds 'mode = "dark"'; holds 'accent = "#3a944a"'; press Light
+    press "Blood red"; holds 'accent = "#b3121d"'; press "Mouse pointer: Bloody, in the accent colour" Adwaita; holds 'cursor_theme = "Adwaita"'; press "Mouse pointer: Adwaita" "Bloody, in the accent colour"; holds 'cursor_theme = ""'
     press Wallpaper sea.svg; grep "^wallpaper = .*/sea.svg" "$settings" > /dev/null || fail "the wallpaper was not kept"
     press Keyboard "Add a layout"; $PROBE type german; sleep 0.3; shot settings-chooser; keys 28 w400; holds 'layouts = ["us", "de"]'; press "German"; holds "current = 1"; press "Remove: English (US)"; holds 'layouts = ["de"]'
     # A display turned the wrong way comes back by itself or with Escape, and stays when somebody says so.
@@ -293,7 +580,10 @@ settings() {
     press "Rotation: 180°" None; sleep 0.5; press Keep
     press Printers Pause; called "PrinterSetEnabled ['Office', False]"; has bloody-settings "Office Laser: Paused"; press Cancel; called "cancel Office-7"
     press "Both sides: None" DuplexNoTumble; called "lpoptions -p Office -o Duplex=DuplexNoTumble"
-    press "Add a printer"; sleep 0.4; press "Hall Printer"; shot settings-printer; keys 28 w600; called "PrinterAdd ['Hall_Printer', 'ipp://hall.local/ipp/print', 'everywhere', 'Hall Printer', '']"; has bloody-settings "Hall Printer"
+    # Avahi knows one that CUPS found too, one that is new, and one that needs a driver.
+    echo '[["Hall Printer","_ipp._tcp","hall.local","10.0.0.7",631,["pdl=image/urf","rp=ipp/print"]],["Attic","_ipp._tcp","attic.local","10.0.0.8",631,["pdl=application/pdf","rp=ipp/print","UUID=77-a"]],["Old","_ipp._tcp","old.local","10.0.0.9",631,["pdl=application/postscript"]]]' > "$sys/near"
+    press "Add a printer"; sleep 0.6; lacks bloody-settings "'Old'"; has bloody-settings "'Attic'"; [ "$(python3 tests/a11y.py bloody-settings | grep -c "button 'Hall Printer'")" = 1 ] || fail "a printer is listed twice"
+    press "Hall Printer"; shot settings-printer; keys 28 w600; called "PrinterAdd ['Hall_Printer', 'ipp://hall.local/ipp/print', 'everywhere', 'Hall Printer', '']"; has bloody-settings "Hall Printer"
     press Remove; has bloody-settings "Remove the printer?"; press Cancel
     press "Lock and power" "Lock the screen after: 10 minutes" "5 minutes"; holds "after_minutes = 5"
     press "Date and time" "Time zone: Europe/Berlin"; $PROBE type tokyo; keys w200 28 w500; called "SetTimezone ['Asia/Tokyo', True]"
@@ -329,6 +619,12 @@ admin() {
     press "Show earlier entries"; sleep 0.8; has bloody-settings "700 entries"
     press "Save to a file"; sleep 0.4; keys +29 30 -29; $PROBE type "$work/kept.log"; keys w100 28 w600; [ "$(grep -c 'Entry number' "$work/kept.log")" = 696 ] || fail "the log was not saved"
     touch "$sys/refuse"; press "System log"; sleep 0.6; has bloody-settings "only be read with an administrator"; shot settings-logs-refused; rm "$sys/refuse"; press "Try again"; sleep 0.8; has bloody-settings "Entry number"
+    # Devices nearby: the firewall lets their answers in, and Avahi can be turned off and on.
+    press Network; sleep 0.8; has bloody-settings "here.local"; has bloody-settings "other devices out in the zone public"; $PROBE pointer 1280x720 s800,500 s800,500 s800,500 s800,500 s800,500 w300; shot settings-near; tree bloody-settings
+    press "Let them in"; sleep 0.5; called "system now addService  ['public', 'mdns', 0]"; called "system kept addService 0 ['mdns']"; lacks bloody-settings "other devices out"
+    near="Find devices in the local network"
+    press "$near"; sleep 0.8; called "system StopUnit ['avahi-daemon.socket', 'replace']"; called "system DisableUnitFiles [['avahi-daemon.socket', 'avahi-daemon.service'], 'False']"; lacks bloody-settings "here.local"
+    press "$near"; sleep 0.8; called "system StartUnit ['avahi-daemon.service', 'replace']"; has bloody-settings "here.local"
     press Firewall; sleep 0.6; has bloody-settings "enp1s0: public"; shot settings-firewall; tree bloody-settings
     press "Let in a service" kdeconnect; sleep 0.5; called "system now addService  ['public', 'kdeconnect', 0]"; called "system kept addService 0 ['kdeconnect']"; press "Remove: ssh"; sleep 0.4; called "system kept removeService 0 ['ssh']"
     press "virbr0: trusted" home; sleep 0.5; called "system now changeZoneOfInterface  ['home', 'virbr0']"; called "system kept removeInterface 2 ['virbr0']"; called "system kept addInterface 1 ['virbr0']"
@@ -397,6 +693,68 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files settings admin packages flatpaks}; do $app; done
+# The pages are in tests/web.py, and what happens on them ends up in $d/log.
+web() {
+    who=bloody-web; d=$(mktemp -d); mkdir -p "$HOME/Downloads"; python3 -I tests/web.py "$d" & server=$!
+    for i in $(seq 50); do python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8800))' 2>/dev/null && break; sleep 0.1; done
+    told() { for i in $(seq 30); do grep -Fx -- "$1" "$d/log" > /dev/null && return; sleep 0.1; done; fail "the page did not notice: $1"; }
+    soon() { for i in $(seq 40); do python3 tests/a11y.py $who | grep -F -- "$1" > /dev/null && return; sleep 0.1; done; has $who "$1"; }
+    reads() { for i in $(seq 30); do python3 tests/a11y.py $who --read "$1" 2>/dev/null | grep -F -- "$2" > /dev/null && return; sleep 0.1; done; fail "$1 does not read $2"; }
+    copied() { keys +29 38 -29 w200 111 +29 47 -29 w300; python3 tests/a11y.py $who --read "Address or search" | grep -F -- "$1" > /dev/null || fail "not copied: $1, but $(python3 tests/a11y.py $who --read "Address or search")"; keys 1 w300; }
+    # A place on the page, whose corner is below the tabs and the address.
+    on() { x=$1; y=$2; shift 2; $PROBE pointer 1280x720 $((x + 90)),$((y + 115)) "$@" w300; }
+    visit() { keys +29 38 -29 w200; $PROBE type "$1"; keys 28 w900; }
+    page=http://localhost:8800
+    "$BIN/$who" $page/ & p=$!; if [ -n "${LOOK:-}" ]; then sleep 4; else soon "Web page: Trees & co"; sleep 1; fi; shot web
+    if [ -n "${LOOK:-}" ]; then
+        on 100 225; sleep 0.5; shot web-ask; keys 1 w300; on 340 275; sleep 0.5; shot web-list; keys 1 w300; on 100 325; sleep 0.5; shot web-strip; on 120 375; sleep 0.5; shot web-note
+        visit https://localhost:8843/; sleep 1; shot web-cert; visit http://localhost:8899/; shot web-failed
+        keys +29 51 -29 w500; shot web-prefs; keys 1 w200 +29 32 -29 w300 +29 35 -29 w500; shot web-history; keys +29 36 -29 w500; shot web-loads; keys +29 20 -29 w500; shot web-start; keys 68 w500; shot web-menu; kill $p $server; return
+    fi
+    reads "Web page: Trees & co" "Birch, oak and birch again."; tree $who
+    # Questions of the page.
+    on 100 225; soon "localhost:8800 says"; has $who "Your favourite tree?"; shot web-ask; keys +29 30 -29 w100; $PROBE type birch; keys 28; told "answer birch"
+    on 340 225; soon "Hello <b>there</b>"; keys 28; told alerted
+    on 560 225; soon "Really?"; press Cancel; told "sure false"; on 560 225; soon "Really?"; press OK; told "sure true"
+    # Typing, and the clipboard both ways.
+    on 100 275; $PROBE type "ash tree"; told "typed ash tree"; keys +29 30 -29 +29 46 -29 w600; copied "ash tree"; keys +29 38 -29 w200; $PROBE type "from outside"; keys +29 30 -29 +29 46 -29 w200 1 w300; on 100 275; keys +29 30 -29 +29 47 -29 w500; told "typed from outside"
+    on 340 275; sleep 0.4; has $who "elm"; shot web-list; keys 108 28 w300; told "chose elm"
+    printf 'a leaf' > "$HOME/Downloads/leaf.txt"; on 510 275; sleep 0.8; has $who leaf.txt; shot web-file; keys 102 w200 28; told "file leaf.txt a leaf"
+    on 100 325; soon "wants to know where you are"; shot web-strip; press "Don’t allow"; told "no place 1"
+    # Scrolling, and keys that pages use.
+    on 300 450 s300,500 s300,500 s300,500; sleep 0.6; grep '^at [1-9]' "$d/log" > /dev/null || fail "the page does not scroll"; on 800 20; keys 60; told "key F2"; keys 102 w500
+    # Full screen belongs to the page until Escape.
+    on 340 325; sleep 1.2; told "full 1280 720"; shot web-full; lacks $who "Address or search"; keys 1 w800; soon "Address or search"
+    # Tabs: links, windows that pages open, closing and opening again.
+    on 300 175; soon "Web page: Second"; has $who "Close Second"; shot web-tabs; keys +29 17 -29 w500; soon "Web page: Trees & co"; keys +29 +42 20 -42 -29 w900; soon "Web page: Second"; keys +29 15 -29 w400; soon "Web page: Trees & co"
+    on 560 325; told "opened true"; soon "Web page: Second"; keys +29 17 -29 w400; soon "Web page: Trees & co"; $PROBE pointer 1280x720 r190,290 w400; has $who "Copy link address"; shot web-context; press "Copy link address"; sleep 0.3; copied "$page/second"
+    on 100 175; soon "Web page: Second"; keys +56 105 -56; soon "Web page: Trees & co"; press Forward; soon "Web page: Second"; press Back; soon "Web page: Trees & co"
+    keys +29 33 -29 w300; $PROBE type birch; soon "Found: 2"; shot web-find; keys 28 w200 1 w200; lacks $who "Found: 2"
+    keys +29 13 -29 w500; has $who "110%"; keys +29 11 -29 w300; lacks $who "110%"
+    # Other programs are asked about, and files go to the downloads under a harmless name.
+    on 300 375; soon "Open another program?"; has $who "mailto:ana@example.org"; shot web-outside; press Cancel
+    on 40 375; soon "Downloaded"; ls "$HOME/Downloads"; [ "$(wc -c < "$HOME/Downloads/lea ves.txt")" = 7000 ] || [ -n "$(find "$HOME" -name '*lea ves.txt' -size 7000c)" ] || fail "the file did not arrive"
+    visit $page/slow; keys +29 36 -29 w600; has $who " of 50 MB"; shot web-loads; press Cancel; told "slow was stopped"; has $who Cancelled; keys +29 17 -29 w400
+    # A name and a password, and a page one may not want to leave.
+    visit $page/locked; soon "Sign in to"; $PROBE type ana; keys 15 w100; $PROBE type wrong; keys 28; soon "was not accepted"; shot web-name; $PROBE type ana; keys 15 w100; $PROBE type sesame; keys 28; soon "Web page: Inside"
+    visit $page/leave; on 100 275; $PROBE type a; visit $page/second; soon "Leave this page?"; press Stay; sleep 0.3; has $who "Web page: Leaving"; visit $page/second; soon "Leave this page?"; press Leave; soon "Web page: Second"
+    # Certificates nobody vouches for, and addresses where nobody is.
+    visit https://localhost:8843/; soon "cannot prove who it is"; shot web-cert; press "Open it anyway"; soon "Web page: Trees & co"; soon "you accepted a bad certificate"
+    visit localhost:8899; soon "cannot be reached"; shot web-failed; visit $page/dark; reads "Web page: Colours" "Likes"
+    # Bookmarks, history and suggestions.
+    visit $page/second; keys +29 32 -29 w300; keys +29 24 -29 w200 1 w300; keys +29 +42 24 -42 -29 w600; has $who Second; shot web-marks; keys +29 35 -29 w600; has $who "Trees & co"; $PROBE pointer 1280x720 300,140 w100; $PROBE type seco; sleep 0.4; shot web-history; press "Remove some"; sleep 0.2; has $who "Remove Second"
+    keys +29 20 -29 w400; has $who "Often visited"; shot web-start; $PROBE type tre; sleep 0.4; shot web-hints; keys 108 28; soon "Web page: Trees & co"
+    # A second start opens a tab here, and the private window is a program of its own that keeps nothing.
+    "$BIN/$who" $page/second; sleep 1.2; has $who "Web page: Second"
+    kill $p; wait $p 2>/dev/null; grep second "$XDG_DATA_HOME/bloody-de/web/history" > /dev/null || fail "the history is not kept"
+    "$BIN/$who" & p=$!; sleep 2; has $who "Often visited"; visit $page/; grep 'GET / .*seen=1' "$d/log" > /dev/null || fail "cookies are not kept"
+    keys +29 51 -29 w400; has $who DuckDuckGo; shot web-prefs; press "Open the tabs from last time"; sleep 0.3; holds 'restore = true'; press "Clear browsing data…"; sleep 0.3; press Clear; soon "was cleared"; keys +29 35 -29 w500; has $who "No pages visited yet"
+    kill $p; wait $p 2>/dev/null; "$BIN/$who" & p=$!; soon "Web page: Trees & co"; kill $p; wait $p 2>/dev/null
+    : > "$d/log"; "$BIN/$who" --private $page/ & p=$!; soon "Web page: Trees & co"; sleep 1; grep seen=1 "$d/log" && fail "the private window has old cookies"; has $who "Private window"; shot web-private; visit $page/leave; kill $p; wait $p 2>/dev/null
+    grep -r /leave "$XDG_DATA_HOME/bloody-de/web" && fail "the private window left something behind"
+    sleep 1; pgrep -f WPEWebProcess > /dev/null && fail "a helper stayed behind"; kill $server; who=bloody-settings
+}
+
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware archive passwords player documents web}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

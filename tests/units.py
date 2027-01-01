@@ -12,6 +12,7 @@ units = {  # name: [description, active, sub, file state]
     "ssh.service": ["OpenBSD Secure Shell server", "active", "running", "enabled"], "broken.service": ["Makes trouble", "failed", "failed", "enabled"],
     "backup.timer": ["Daily backup", "active", "waiting", "enabled"], "dbus.service": ["D-Bus System Message Bus", "active", "running", "static"],
     "cups.service": ["CUPS Scheduler", "inactive", "dead", "disabled"], "firewalld.service": ["Firewall", "active", "running", "enabled"],
+    "avahi-daemon.service": ["mDNS/DNS-SD", "active", "running", "enabled"], "avahi-daemon.socket": ["mDNS/DNS-SD", "active", "running", "enabled"],
 } if WHICH == "system" else {"pipewire.service": ["Multimedia Service", "active", "running", "enabled"], "notes.service": ["Syncs my notes", "inactive", "dead", "disabled"]}
 if WHICH == "system": units.update({f"job-{i}.service": [f"Job number {i}", "inactive", "dead", "static"] for i in range(200)})
 zones = {z: {"services": s, "ports": p} for z, s, p in (("public", ["ssh", "dhcpv6-client"], []), ("home", ["ssh", "mdns", "samba-client"], [("8080", "tcp")]), ("trusted", [], []))}
@@ -42,6 +43,7 @@ def systemd(member, a):
             ok = n != "broken.service" or stop
             units[n][1:3] = ["inactive", "dead"] if stop else ["active", "running"] if ok else ["failed", "failed"]
             if n == "firewalld.service": turn(not stop)
+            if n == "avahi-daemon.service": open(f"{DIR}/avahi-off", "w").close() if stop else os.path.exists(f"{DIR}/avahi-off") and os.remove(f"{DIR}/avahi-off")
             signal("/org/freedesktop/systemd1", MANAGER, "JobRemoved", "uoss", 7, "/org/freedesktop/systemd1/job/7", n, "done" if ok else "failed")
         GLib.timeout_add(200, later)
         return "o", "/org/freedesktop/systemd1/job/7"
@@ -61,7 +63,7 @@ def firewalld(path, iface, member, a):
     if member == "getZoneSettings2":
         if os.path.exists(f"{DIR}/hide"): allowed()
         z = zones[a[0]]
-        return "a{sv}", {"services": dbus.Array(z["services"], signature="s"), "ports": dbus.Array(z["ports"], signature="(ss)"), "target": "default"}
+        return "a{sv}", {"services": dbus.Array(z["services"], signature="s"), "ports": dbus.Array(z["ports"], signature="(ss)"), "target": "ACCEPT" if a[0] == "trusted" else "default"}
     if member == "getZoneByName": return "o", "/org/fedoraproject/FirewallD1/config/zone/" + str(list(zones).index(a[0]))
     note("kept" if config else "now", member, path.rsplit("/", 1)[-1] if config else "", a); allowed()
     if member == "setDefaultZone": fire["default"] = a[0]; signal("/org/fedoraproject/FirewallD1", FIRE, "DefaultZoneChanged", "s", a[0]); return None
