@@ -321,6 +321,9 @@ domain = "Domain"
 password = "Password"
 icon_size = "Size of icons"
 no_clipboard = "The clipboard cannot be used"
+near = "Network"
+near_looking = "Looking for servers in the local network…"
+near_none = "No server in the local network has announced itself yet. New ones appear here by themselves."
 
 [files.cut_done]
 one = "{n} item will be moved when you paste"
@@ -565,6 +568,12 @@ proxy_auto = "Automatic, from an address"
 proxy_url = "Address of the file"
 host = "Server"
 port = "Port"
+own = "This computer"
+own_name = "Name in the local network"
+near = "Find devices in the local network"
+near_about = "Shows servers and printers nearby. While it is on, others can see this computer's name too."
+near_blocked = "The firewall keeps the answers of other devices out in the zone {name}."
+near_allow = "Let them in"
 
 [blue]
 mine = "My devices"

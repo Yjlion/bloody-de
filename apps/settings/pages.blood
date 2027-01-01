@@ -166,7 +166,7 @@ fn sound(mut v: ui.View<Msg>, s: State) {
 }
 
 fn network(mut v: ui.View<Msg>, s: State) {
-    let Some(n) = s.net else { small(mut v, s, "none", s.t("net.no_service")); proxy(mut v, s); return }
+    let Some(n) = s.net else { small(mut v, s, "none", s.t("net.no_service")); near(mut v, s); proxy(mut v, s); return }
     if n.reach == 2 || (n.reach == 3 && n.online()) { small(mut v, s, "reach", s.t(if n.reach == 2 { "net.portal" } else { "net.limited" })) }
     if n.has_wifi() {
         group(mut v, s, "wifi", s.t("net.wifi")) { mut v =>
@@ -201,6 +201,7 @@ fn network(mut v: ui.View<Msg>, s: State) {
         if n.has_wifi() || s.air is .Some(_) { toggle(mut v, s, "air", s.t("net.airplane"), s.airborne(), .Net(.Air)) }
         choice(mut v, s, "advanced", s.t("net.advanced"), "", .Net(.Advanced), "settings")
     }
+    near(mut v, s)
     proxy(mut v, s)
 }
 

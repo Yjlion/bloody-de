@@ -1,0 +1,51 @@
+/// The part of the network page about finding devices, and the printers found that way.
+namespace settings
+
+struct NearPage { net: system.Avahi, there: bool = false }
+
+enum NearMsg { News, Turn, Allow }
+
+fn State.near_do(mut s: State, what: NearMsg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    match what {
+        .News => {
+            let _ = s.near.net.news()
+            if std.mem.replace(mut s.near.net.refused, false) { s.say(s.t("settings.refused"), mut cmds) }
+            let wrong = std.mem.replace(mut s.near.net.wrong, "")
+            if wrong != "" { s.failed(wrong, mut cmds) }
+            s.near_printers()
+        }
+        .Turn => { let on = !s.near.net.on; s.near.net.turn(on) }
+        .Allow => s.fire.list.allow("mdns", true)
+    }
+}
+
+/// Lists the printers of CUPS and after them those that only Avahi knows.
+fn State.near_printers(mut s: State) {
+    let all = s.near.net.list.clone()
+    s.adding({ mut a =>
+        let more = system.near_printers(all, a.cups)
+        a.found = a.cups.clone()
+        for f in more { a.found.push(f.clone()) }
+    })
+}
+
+/// The firewall's rules that matter are those for the connection in use.
+fn State.near_zone(mut s: State) needs { ipc.Sock } {
+    if !(s.page is .Network) || !s.fire.list.on { return }
+    let zone = s.fire.list.zone.clone()
+    if s.net is .Some(n) { for l in n.links { if l.state == 100 { for (face, z) in s.fire.list.active { if face == l.name { zone = z.clone() } }; break } } }
+    if zone != "" && zone != s.fire.list.shown { s.fire.list.show(zone) }
+}
+
+fn near(mut v: ui.View<Msg>, s: State) {
+    let n = s.near.net
+    if !s.near.there || !n.asked { return }
+    group(mut v, s, "own", s.t("net.own")) { mut v =>
+        toggle(mut v, s, "find", s.t("net.near"), n.on, .Near(.Turn))
+        if n.on && n.host != "" { line(mut v, s, "name", s.t("net.own_name"), "\u{2066}${n.host}\u{2069}", { _v => }) }
+        if n.on && s.fire.list.keeps_out("mdns", "5353", "udp") {
+            line(mut v, s, "blocked", s.ctx.tr.f("net.near_blocked", [("name", s.fire.list.shown.clone())]), "", { mut v => button(mut v, s, "allow", s.t("net.near_allow"), .Near(.Allow)) })
+        }
+    }
+    small(mut v, s, "near-about", s.t("net.near_about"))
+}

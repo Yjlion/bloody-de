@@ -42,7 +42,8 @@ enum Ask {
 
 struct Wire { title: str, profile: str, device: str, point: str, active: str, wifi: bool, address: system.Address, wrong: str = "" }
 
-struct Adding { found: Vec<system.Found> = [], looking: bool = true, uri: str = "", name: str = "" }
+/// `found` has those of CUPS and others.
+struct Adding { found: Vec<system.Found> = [], cups: Vec<system.Found> = [], looking: bool = true, uri: str = "", name: str = "" }
 
 /// What an answer from the system bus is about.
 enum Wait { Pair(str), Connect(str), Address { profile: str, device: str }, Found, Printer, Other }
@@ -139,6 +140,7 @@ enum Msg {
     Svc(SvcMsg)
     Log(LogMsg)
     Fire(FireMsg)
+    Near(NearMsg)
 }
 
 struct State {
@@ -197,6 +199,7 @@ struct State {
     svc: SvcPage
     logs: LogPage
     fire: FirePage
+    near: NearPage
 }
 
 /// Kinds of files and addresses with the message for each. The first kind stands for the others.
@@ -479,7 +482,8 @@ fn State.answered(mut s: State, m: dbus.Message, mut cmds: ui.Cmds<Msg>) needs {
         }
         .Address { profile, device } => if bad { s.failed(m.arg(0).text(), mut cmds) } else { s.order(.Use { profile, device, point: "" }, mut cmds) }
         .Found => {
-            s.adding({ mut a => a.looking = false; if !bad { a.found = system.read_found(m) } })
+            s.adding({ mut a => a.looking = false; if !bad { a.cups = system.read_found(m) } })
+            s.near_printers()
             if bad { s.failed(m.arg(0).text(), mut cmds) }
         }
         .Printer => { let what = m.arg(0).text(); if what != "" { s.failed(what, mut cmds) }; s.read_printers() }
@@ -593,10 +597,10 @@ fn State.read_printers(mut s: State) needs { ipc.Sock } { if s.cups { s.printing
 
 fn State.printer_now(s: State) -> Option<system.Printer> { for p in s.printing.printers { if p.name == s.printer { return .Some(p.clone()) } }; .None }
 
-fn State.print_do(mut s: State, what: Print, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Fs, std.sys.Process } {
+fn State.print_do(mut s: State, what: Print, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     match what {
-        .Add => { s.ask = .NewPrinter(Adding {}); s.send(system.find_printers(8), .Found); cmds.focus(panel_id("uri")) }
-        .Again => { s.adding({ mut a => a.looking = true; a.found.clear() }); s.send(system.find_printers(8), .Found) }
+        .Add => { s.ask = .NewPrinter(Adding {}); if s.near.there { s.near.net.open(); s.near.net.look(system.NEAR_PRINTERS) }; s.send(system.find_printers(8), .Found); cmds.focus(panel_id("uri")) }
+        .Again => { s.adding({ mut a => a.looking = true; a.cups.clear() }); s.near_printers(); s.send(system.find_printers(8), .Found) }
         .Go => if s.ask is .NewPrinter(a) && a.uri.contains("://") {
             let label = if a.name.trim() == "" { "Printer" } else { a.name.trim().clone() }
             let uri = a.uri.trim().clone()
@@ -660,12 +664,17 @@ fn State.enter(mut s: State, p: Page) needs { ipc.Sock, std.sys.Clock, std.sys.E
     }
     if left is .Services && !(p is .Services) { s.svc.list.close() }
     if left is .Logs && !(p is .Logs) { s.logs.ask.stop() }
-    if left is .Firewall && !(p is .Firewall) { s.fire.list.close() }
+    if left is .Firewall || left is .Network { s.fire.list.close() }
+    if left is .Network || left is .Printers { s.near.net.close() }
     match p {
         .Services => { let own = s.svc.own; s.svc.list.open(own); s.svc_filter() }
         .Logs => s.log_read()
-        .Firewall => { s.read_services(); s.fire.list.open() }
-        .Network => { s.read_services(); s.scan() }
+        .Firewall => { s.read_services(); s.fire.list.shy = false; s.fire.list.open() }
+        .Network => {
+            s.read_services()
+            s.scan()
+            if s.near.there { s.near.net.open(); if s.fire.there { s.fire.list.shy = true; s.fire.list.open() } }
+        }
         .Bluetooth => s.read_services()
         .Clock => { s.read_services(); s.read_clock(); s.fill_clock() }
         .Screens => s.displays_ask.start(system.displays_command())
@@ -867,6 +876,7 @@ fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, s
         .Svc(m) => s.svc_do(move m, mut cmds)
         .Log(m) => s.log_do(move m, mut cmds)
         .Fire(m) => s.fire_do(move m, mut cmds)
+        .Near(m) => s.near_do(m, mut cmds)
     }
     if s.bus_waiting() { s.news(mut cmds) }
     s.h = s.ctx.bar.room()
@@ -897,6 +907,7 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
         displays_ask: system.Ask.new(), printing_ask: system.Ask.new(), choices_ask: system.Ask.new()
         svc: SvcPage { list: system.Services.new(), rows: kit.Rows {} }, logs: LogPage { q: system.LogQuery {}, rows: kit.Rows { step: 28.0 }, ask: system.Ask.new() }
         fire: FirePage { list: system.Firewall.new(), there: system.has_firewall() }
+        near: NearPage { net: system.Avahi.new(), there: system.has_avahi() }
     }
     let bus: Option<dbus.Bus> = try { .Some(dbus.Bus.system()?) } catch { _ => .None }
     if move bus is .Some(b) {
@@ -924,6 +935,7 @@ fn run(first: str, wifi: str) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.
             if s.choices_ask.fd() >= 0 { sh.fd(s.choices_ask.fd(), .Options) }
             if s.svc.list.fd() >= 0 { sh.fd(s.svc.list.fd(), .Svc(.News)); sh.every("services", std.time.millis(5000), .Svc(.Again)) }
             if s.logs.ask.fd() >= 0 { sh.fd(s.logs.ask.fd(), .Log(.News)) }
+            if s.near.net.fd() >= 0 { sh.fd(s.near.net.fd(), .Near(.News)) }
             if s.fire.list.fd() >= 0 { sh.fd(s.fire.list.fd(), .Fire(.News)) }
             if s.sound is .Some(a) && a.fd() >= 0 { sh.fd(a.fd(), .Audio) }
             if s.ask is .Keep(_) { sh.every("tick", std.time.millis(1000), .Tick) }

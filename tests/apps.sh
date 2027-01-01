@@ -491,7 +491,10 @@ settings() {
     press "Rotation: 180°" None; sleep 0.5; press Keep
     press Printers Pause; called "PrinterSetEnabled ['Office', False]"; has bloody-settings "Office Laser: Paused"; press Cancel; called "cancel Office-7"
     press "Both sides: None" DuplexNoTumble; called "lpoptions -p Office -o Duplex=DuplexNoTumble"
-    press "Add a printer"; sleep 0.4; press "Hall Printer"; shot settings-printer; keys 28 w600; called "PrinterAdd ['Hall_Printer', 'ipp://hall.local/ipp/print', 'everywhere', 'Hall Printer', '']"; has bloody-settings "Hall Printer"
+    # Avahi knows one that CUPS found too, one that is new, and one that needs a driver.
+    echo '[["Hall Printer","_ipp._tcp","hall.local","10.0.0.7",631,["pdl=image/urf","rp=ipp/print"]],["Attic","_ipp._tcp","attic.local","10.0.0.8",631,["pdl=application/pdf","rp=ipp/print","UUID=77-a"]],["Old","_ipp._tcp","old.local","10.0.0.9",631,["pdl=application/postscript"]]]' > "$sys/near"
+    press "Add a printer"; sleep 0.6; lacks bloody-settings "'Old'"; has bloody-settings "'Attic'"; [ "$(python3 tests/a11y.py bloody-settings | grep -c "button 'Hall Printer'")" = 1 ] || fail "a printer is listed twice"
+    press "Hall Printer"; shot settings-printer; keys 28 w600; called "PrinterAdd ['Hall_Printer', 'ipp://hall.local/ipp/print', 'everywhere', 'Hall Printer', '']"; has bloody-settings "Hall Printer"
     press Remove; has bloody-settings "Remove the printer?"; press Cancel
     press "Lock and power" "Lock the screen after: 10 minutes" "5 minutes"; holds "after_minutes = 5"
     press "Date and time" "Time zone: Europe/Berlin"; $PROBE type tokyo; keys w200 28 w500; called "SetTimezone ['Asia/Tokyo', True]"
@@ -527,6 +530,12 @@ admin() {
     press "Show earlier entries"; sleep 0.8; has bloody-settings "700 entries"
     press "Save to a file"; sleep 0.4; keys +29 30 -29; $PROBE type "$work/kept.log"; keys w100 28 w600; [ "$(grep -c 'Entry number' "$work/kept.log")" = 696 ] || fail "the log was not saved"
     touch "$sys/refuse"; press "System log"; sleep 0.6; has bloody-settings "only be read with an administrator"; shot settings-logs-refused; rm "$sys/refuse"; press "Try again"; sleep 0.8; has bloody-settings "Entry number"
+    # Devices nearby: the firewall lets their answers in, and Avahi can be turned off and on.
+    press Network; sleep 0.8; has bloody-settings "here.local"; has bloody-settings "other devices out in the zone public"; $PROBE pointer 1280x720 s800,500 s800,500 s800,500 s800,500 s800,500 w300; shot settings-near; tree bloody-settings
+    press "Let them in"; sleep 0.5; called "system now addService  ['public', 'mdns', 0]"; called "system kept addService 0 ['mdns']"; lacks bloody-settings "other devices out"
+    near="Find devices in the local network"
+    press "$near"; sleep 0.8; called "system StopUnit ['avahi-daemon.socket', 'replace']"; called "system DisableUnitFiles [['avahi-daemon.socket', 'avahi-daemon.service'], 'False']"; lacks bloody-settings "here.local"
+    press "$near"; sleep 0.8; called "system StartUnit ['avahi-daemon.service', 'replace']"; has bloody-settings "here.local"
     press Firewall; sleep 0.6; has bloody-settings "enp1s0: public"; shot settings-firewall; tree bloody-settings
     press "Let in a service" kdeconnect; sleep 0.5; called "system now addService  ['public', 'kdeconnect', 0]"; called "system kept addService 0 ['kdeconnect']"; press "Remove: ssh"; sleep 0.4; called "system kept removeService 0 ['ssh']"
     press "virbr0: trusted" home; sleep 0.5; called "system now changeZoneOfInterface  ['home', 'virbr0']"; called "system kept removeInterface 2 ['virbr0']"; called "system kept addInterface 1 ['virbr0']"

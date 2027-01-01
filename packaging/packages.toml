@@ -129,8 +129,8 @@ arch = ["ncurses"]
 about = "File manager for bloody-de"
 files = ["usr/bin/bloody-files", "usr/share/applications/bloody-files.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-files.svg"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
-debian_opt = ["gvfs", "gvfs-fuse", "gvfs-backends"]
-arch_opt = ["gvfs: drives and servers", "gvfs-smb: Windows shares", "gvfs-mtp: phones", "gvfs-gphoto2: cameras", "gvfs-nfs: NFS servers"]
+debian_opt = ["gvfs", "gvfs-fuse", "gvfs-backends", "avahi-daemon", "libnss-mdns"]
+arch_opt = ["gvfs: drives and servers", "gvfs-smb: Windows shares", "gvfs-mtp: phones", "gvfs-gphoto2: cameras", "gvfs-nfs: NFS servers", "avahi: servers and printers in the local network", "nss-mdns: names such as nas.local"]
 
 [bloody-de-settings]
 about = "Settings of the bloody-de desktop, with network, Bluetooth and printers"

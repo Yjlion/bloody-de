@@ -1,8 +1,10 @@
 #!/usr/bin/python3
 """Plays the system services that the settings and the panel talk to: NetworkManager, BlueZ, timedated and the
 CUPS helper. Usage: system.py DIR; writes DIR/address when ready and DIR/calls while it runs. The printers are in
-DIR/printers, which the lpstat of tests/apps.sh prints. DIR/without lists services to leave out."""
-import os, re, subprocess, sys, dbus, dbus.lowlevel, dbus.mainloop.glib
+DIR/printers, which the lpstat of tests/apps.sh prints. DIR/without lists services to leave out.
+Avahi finds what is in DIR/near, a list in JSON of [name, type, host, address, port, [text, ...]], as it changes.
+It is off while DIR/avahi-off exists."""
+import json, os, re, subprocess, sys, dbus, dbus.lowlevel, dbus.mainloop.glib
 from gi.repository import GLib
 
 DIR = sys.argv[1]
@@ -41,7 +43,7 @@ blue = {
 }
 if "adapter" in without: blue.clear()
 time = {"/org/freedesktop/timedate1": {"org.freedesktop.timedate1": vd(Timezone=S("Europe/Berlin"), NTP=B(True), CanNTP=B(True))}}
-owners = {NM: nm, "org.bluez": blue, "org.freedesktop.timedate1": time, "org.opensuse.CupsPkHelper.Mechanism": {}}
+owners = {NM: nm, "org.bluez": blue, "org.freedesktop.timedate1": time, "org.opensuse.CupsPkHelper.Mechanism": {}, "org.freedesktop.Avahi": {}}
 agent, count = [None], [10]
 
 def plain(x):
@@ -55,7 +57,9 @@ def plain(x):
 def note(*x):
     with open(f"{DIR}/calls", "a") as f: print(*x, file=f)
 def signal(path, iface, member, sig, *args):
-    m = dbus.lowlevel.SignalMessage(path, iface, member); m.append(*args, signature=sig); bus.send_message(m)
+    m = dbus.lowlevel.SignalMessage(path, iface, member)
+    if sig: m.append(*args, signature=sig)
+    bus.send_message(m)
 def change(objects, path, iface, **props):
     objects[path][iface].update(props)
     signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged", "sa{sv}as", iface, vd(**props), [])
@@ -123,12 +127,48 @@ def cups(path, member, a):
     if member == "PrinterSetEnabled": printers(rf"^printer {a[0]} [^\n]*", f"printer {a[0]} " + ("is idle.  enabled since today" if a[1] else "disabled since today -"))
     return "s", ""
 
+AVAHI, browsers, near = "org.freedesktop.Avahi", {}, []
+def item(member, path, x):
+    # Everything is there twice, as with IPv4 and IPv6.
+    for protocol in (0, 1): signal(path, AVAHI + ".ServiceBrowser", member, "iisssu", 2, protocol, x[0], x[1], "local", U(0))
+def look_near():
+    global near
+    off = os.path.exists(f"{DIR}/avahi-off")
+    if off == bool(bus.name_has_owner(AVAHI)) and "avahi" not in without:
+        browsers.clear()
+        if off: bus.release_name(AVAHI)
+        else: bus.request_name(AVAHI)
+    new = json.load(open(f"{DIR}/near")) if os.path.exists(f"{DIR}/near") else []
+    for path, kind in browsers.items():
+        for x in new:
+            if x[1] == kind and x not in near: item("ItemNew", path, x)
+        for x in near:
+            if x[1] == kind and x not in new: item("ItemRemove", path, x)
+    near = new
+    return True
+def avahi(path, member, a):
+    if member == "GetHostNameFqdn": return "s", "here.local"
+    if member == "Free": del browsers[path]
+    if member == "ServiceBrowserNew":
+        count[0] += 1; p = f"/Client0/ServiceBrowser{count[0]}"; browsers[p] = a[2]
+        def later():
+            for x in near:
+                if x[1] == a[2]: item("ItemNew", p, x)
+            signal(p, AVAHI + ".ServiceBrowser", "AllForNow", "")
+        GLib.timeout_add(50, later)
+        return "o", P(p)
+    if member == "ResolveService":
+        x = [x for x in near if x[0] == a[2] and x[1] == a[3]][0]
+        if a[5] == 0 and ":" in x[3]: raise Exception("no such address")
+        return "iissssisqaayu", 2, a[1], x[0], x[1], "local", x[2], 0, x[3], dbus.UInt16(x[4]), dbus.Array([dbus.ByteArray(t.encode()) for t in x[5]], signature="ay"), U(0)
+
 def handle(_, m):
     if not isinstance(m, dbus.lowlevel.MethodCallMessage): return dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED
     path, iface, member, a = m.get_path(), m.get_interface(), m.get_member(), m.get_args_list(byte_arrays=False)
     who = NM if path.startswith(NMP) else "org.bluez" if path.startswith("/org/bluez") else "org.freedesktop.timedate1"
     if path == "/org/freedesktop": who = NM
     if path == "/": who = "org.bluez" if "ObjectManager" in iface else "org.opensuse.CupsPkHelper.Mechanism"
+    if iface.startswith(AVAHI): who = AVAHI
     objects = owners[who]
     try:
         if iface == "org.freedesktop.DBus.Properties":
@@ -138,7 +178,7 @@ def handle(_, m):
             else: out = ("a{sv}", props)
         else:
             if not member.startswith("Get") and member != "ListConnections": note(who, member, plain(a))
-            out = network(path, member, a) if who == NM else bluetooth(path, member, a, m) if who == "org.bluez" else clock(path, member, a) if "timedate" in who else cups(path, member, a)
+            out = network(path, member, a) if who == NM else bluetooth(path, member, a, m) if who == "org.bluez" else avahi(path, member, a) if who == AVAHI else clock(path, member, a) if "timedate" in who else cups(path, member, a)
         if out is False: return dbus.lowlevel.HANDLER_RESULT_HANDLED
         r = dbus.lowlevel.MethodReturnMessage(m)
         if out: r.append(*out[1:], signature=out[0])
@@ -150,6 +190,7 @@ def handle(_, m):
 bus._register_object_path("/", handle, None, True)
 for name in owners:
     if name.split(".")[-1].lower() not in without: bus.request_name(name)
+GLib.timeout_add(200, look_near)
 open(f"{DIR}/address", "w").write(address)
 try: GLib.MainLoop().run()
 finally: daemon.terminate()

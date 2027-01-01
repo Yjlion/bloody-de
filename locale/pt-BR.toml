@@ -322,6 +322,9 @@ domain = "Domínio"
 password = "Senha"
 icon_size = "Tamanho dos ícones"
 no_clipboard = "Não é possível usar a área de transferência"
+near = "Rede"
+near_looking = "Procurando servidores na rede local…"
+near_none = "Nenhum servidor da rede local se anunciou ainda. Os novos aparecem aqui sozinhos."
 
 [files.cut_done]
 one = "{n} item será movido ao colar"
@@ -576,6 +579,12 @@ proxy_auto = "Automático, a partir de um endereço"
 proxy_url = "Endereço do arquivo"
 host = "Servidor"
 port = "Porta"
+own = "Este computador"
+own_name = "Nome na rede local"
+near = "Encontrar dispositivos na rede local"
+near_about = "Mostra servidores e impressoras próximos. Enquanto estiver ligado, outros também veem o nome deste computador."
+near_blocked = "O firewall bloqueia as respostas de outros dispositivos na zona {name}."
+near_allow = "Permitir"
 
 [blue]
 mine = "Meus dispositivos"

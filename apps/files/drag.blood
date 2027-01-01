@@ -21,6 +21,7 @@ fn State.sidebar(s: State) -> Vec<folder.Place> {
     let all: Vec<folder.Place> = []
     for p in s.places { all.push(p.clone()) }
     all.push(folder.Place { name: s.ctx.t("files.trash"), icon: "trash", path: TRASH })
+    if s.gv.there() && s.near.net.on { all.push(folder.Place { name: s.ctx.t("files.near"), icon: "wired", path: NEAR }) }
     if s.gv.there() { all.push(folder.Place { name: s.ctx.t("files.connect"), icon: "globe", path: JOIN }) }
     all
 }
@@ -44,7 +45,7 @@ fn State.aim(mut s: State) needs { std.sys.Fs } {
     for i in 0..std.num.min<u64>(s.side.len(), s.drag.spots.len()) {
         if s.drag.spots[i] is .Some(r) && folder.holds(r, x, y) {
             let path = s.side[i].path.clone()
-            if path == JOIN || path.starts_with(OPENS) { return }
+            if path == JOIN || path == NEAR || path.starts_with(OPENS) { return }
             s.drag.to = path.clone()
             s.drag.place = path
             return
@@ -53,6 +54,7 @@ fn State.aim(mut s: State) needs { std.sys.Fs } {
     let .Some(r) = s.drag.list else { return }
     if !folder.holds(r, x, y) { return }
     if s.in_trash() { s.drag.to = TRASH; return }
+    if s.nearby() { return }
     if s.list.entry_at(if s.ctx.tr.rtl { r.w - (x - r.x) } else { x - r.x }, y - r.y) is .Some(i) && s.list.items[i].dir && !s.drag.files.contains(s.list.items[i].path) {
         s.drag.to = s.list.items[i].path.clone()
         s.list.aim = .Some(i)

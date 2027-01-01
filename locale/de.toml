@@ -320,6 +320,9 @@ domain = "Domäne"
 password = "Passwort"
 icon_size = "Größe der Symbole"
 no_clipboard = "Die Zwischenablage kann nicht benutzt werden"
+near = "Netzwerk"
+near_looking = "Server im lokalen Netzwerk werden gesucht…"
+near_none = "Noch kein Server im lokalen Netzwerk hat sich gemeldet. Neue erscheinen hier von selbst."
 
 [files.cut_done]
 one = "{n} Objekt wird beim Einfügen verschoben"
@@ -564,6 +567,12 @@ proxy_auto = "Automatisch, von einer Adresse"
 proxy_url = "Adresse der Datei"
 host = "Server"
 port = "Port"
+own = "Dieser Computer"
+own_name = "Name im lokalen Netzwerk"
+near = "Geräte im lokalen Netzwerk finden"
+near_about = "Zeigt Server und Drucker in der Nähe. Solange es an ist, sehen auch andere den Namen dieses Computers."
+near_blocked = "Die Firewall hält die Antworten anderer Geräte in der Zone {name} ab."
+near_allow = "Durchlassen"
 
 [blue]
 mine = "Meine Geräte"

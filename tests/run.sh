@@ -29,7 +29,7 @@ check signin tests/headless.sh tests/signin.sh & check session sh tests/session.
 # GVfs shows its folders through FUSE. It closes every possible descriptor before it starts ssh, and Docker allows a billion.
 sed "s|:/cache/home:|:/tmp/ana:|" "$out/passwd" > "$out/passwd-servers"
 export BLOODY_DOCKER_ARGS="--ulimit nofile=1024:524288 --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined -v $root/$out/passwd-servers:/etc/passwd:ro -v $root/tests/data/shadow:/etc/shadow:ro"
-check servers tests/headless.sh tests/servers.sh
+check servers tests/headless.sh tests/servers.sh & { timeout 150 tests/near.sh "$d" > "$out/near.log" 2>&1; echo $? > "$out/near.code"; } & wait
 # The settings show the firewall's page where firewalld is installed.
 export BLOODY_DOCKER_ARGS="-v $root/tests/data/firewalld.service:/usr/lib/systemd/system/firewalld.service:ro"
 check portal tests/headless.sh tests/portal.sh &
@@ -37,7 +37,7 @@ for a in calc view edit terminal files drag; do check $a env APPS=$a tests/headl
 for a in menubar settings admin packages flatpaks characters hardware archive passwords; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
 export BLOODY_DOCKER_ARGS=
 bad=0
-for n in input a11y osk orca dbus ime signin session calc view edit terminal files drag menubar servers settings admin packages flatpaks portal characters hardware archive passwords; do
+for n in input a11y osk orca dbus ime signin session calc view edit terminal files drag menubar servers near settings admin packages flatpaks portal characters hardware archive passwords; do
     if [ "$(cat "$out/$n.code")" = 0 ]; then echo "$d: $n ok"; else echo "$d: $n FAILED"; tail -n 25 "$out/$n.log"; bad=1; fi
 done
 exit $bad

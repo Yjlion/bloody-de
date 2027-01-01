@@ -6,7 +6,7 @@ export XDG_CONFIG_HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) HOME=/tmp/ana; mk
 out=${LOGS:-/tmp}; code=0; work=$(mktemp -d); app=bloody-files
 fail() { echo "FAIL: $*"; code=1; }
 # Each step needs the one before, so the first that is missing ends the test.
-stop() { echo "waiting in $(cat /proc/$p/wchan)"; fail "$@"; shot servers-failed; python3 tests/a11y.py $app | grep "label\|button\|item" | sed 's/ \[.*//'; kill $p $drives $sshd; exit 1; }
+stop() { echo "waiting in $(cat /proc/$p/wchan)"; fail "$@"; shot servers-failed; python3 tests/a11y.py $app | grep "label\|button\|item" | sed 's/ \[.*//'; kill $p $drives $sshd $mock; exit 1; }
 shot() { grim "$out/$1.png"; }
 keys() { $PROBE keys "$@"; }
 sees() { for i in $(seq 40); do python3 tests/a11y.py $app 2>/dev/null | grep -F -- "$1" > /dev/null && return; sleep 0.1; done; stop "$app does not show $1"; }
@@ -15,7 +15,7 @@ press() { python3 tests/a11y.py $app --press "$@" || stop "pressing $*"; }
 mkdir -p "$XDG_CONFIG_HOME/bloody-de" "$XDG_DATA_HOME/gvfs/remote-volume-monitors" "$work/stick"; echo hallo > "$work/stick/strand.txt"
 printf '[region]\nlanguage = "en"\n' > "$XDG_CONFIG_HOME/bloody-de/settings.toml"
 printf '[RemoteVolumeMonitor]\nName=Test\nDBusName=org.bloody.TestVolumeMonitor\n' > "$XDG_DATA_HOME/gvfs/remote-volume-monitors/test.monitor"
-python3 tests/drives.py "$work" & drives=$!
+python3 tests/drives.py "$work" & drives=$!; . tests/system.sh
 # The server.
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 printf 'Port 2222\nHostKey %s/key\nUsePAM no\nPasswordAuthentication yes\nPubkeyAuthentication no\nPidFile none\nStrictModes no\nSubsystem sftp internal-sftp\n' "$work" > "$work/sshd"
@@ -49,9 +49,17 @@ eject=$(python3 tests/a11y.py $app | sed -n "s/.*button '\(Eject [^']*\)'.*/\1/p
 press Reisefotos; sees "Enter a passphrase"; shot servers-drive; $PROBE type falsch; keys w100 28; sees "wrong passphrase"
 press Reisefotos; sees "Enter a passphrase"; sleep 0.3; $PROBE type schlüssel; keys w100 28; sees "strand.txt, 6 bytes"
 press "Eject Reisefotos"; sees "Reisefotos can be unplugged now"; sees "here, "; shot servers-ejected; grep -Fx "eject d1" "$work/calls" > /dev/null || fail "the drive was not ejected"
+# Servers that announce themselves: they come and go, and odd names do no harm.
+press Network; sees "No server in the local network"
+near() { printf '[%s["Werkstatt","_sftp-ssh._tcp","nowhere.invalid","%s",2222,["path=%s","u=ana"]],["Büro","_smb._tcp","buero.local","10.0.0.9",445,[]]]' "${1:-}" "$host" "$far" > "$sys/near.new"; mv "$sys/near.new" "$sys/near"; }
+near '["<b>x\u202e\nfile","_ftp._tcp","-evil/@x","10.0.0.8",21,[]],'; sees "Werkstatt, SFTP"; sees "Büro, SMB"; sees "<b>x  file, FTP"; shot servers-near; python3 tests/a11y.py $app > "$out/servers-near-tree.txt" || fail "the network's accessibility tree"
+near; sleep 0.6; python3 tests/a11y.py $app | grep -F "<b>x" > /dev/null && fail "a server that left is still listed"
+press "Büro, SMB"; sees "name the shared folder too"; keys 1 w300
+press "Werkstatt, SFTP"; sees "password text 'Password'"; sleep 0.3; $PROBE type secret; keys w100 28; sees "eins.txt, 4 bytes"
+keys +56 105 -56; sees "Werkstatt, SFTP"; touch "$sys/avahi-off"; sees "here, "; sleep 0.3; python3 tests/a11y.py $app | grep "button 'Network'" > /dev/null && fail "the network is shown without Avahi"
 # Addresses that are none, and a saved server that is forgotten.
 press "Connect to a server"; $PROBE type "smb://nas"; keys w100 28; sees "name the shared folder too"; keys +29 30 -29; $PROBE type "nonsense"; keys w100 28; sees "not the address of a server"
 press "Forget sftp://$at"; grep -F 'servers = []' "$XDG_CONFIG_HOME/bloody-de/settings.toml" > /dev/null || fail "the server was not forgotten"
-kill $p $drives $sshd
+kill $p $drives $sshd $mock
 [ $code = 0 ] && echo "ok: servers"
 exit $code

@@ -36,6 +36,11 @@ pub struct Firewall {
     pub shown: str = ""
     pub services: Vec<str> = []
     pub ports: Vec<(str, str)> = []
+    /// Whether they have been read, and whether the zone lets in everything anyway.
+    pub seen: bool = false
+    pub trusting: bool = false
+    /// Looks at the rules only if that needs no password.
+    pub shy: bool = false
     /// The rules can only be seen with a password, which nobody gave.
     pub locked: bool = false
     /// Take these.
@@ -64,9 +69,19 @@ pub fn Firewall.refresh(mut f: Firewall) needs { ipc.Sock } {
 }
 
 /// Looks at another zone, or again at the same one if it was locked.
-pub fn Firewall.show(mut f: Firewall, zone: str) needs { ipc.Sock } { f.shown = zone.clone(); f.locked = false; f.read_rules() }
+pub fn Firewall.show(mut f: Firewall, zone: str) needs { ipc.Sock } { f.shown = zone.clone(); f.seen = false; f.locked = false; f.read_rules() }
 
-fn Firewall.read_rules(mut f: Firewall) needs { ipc.Sock } { if f.shown != "" && !f.locked { f.ask(FIRE_ZONE, "getZoneSettings2", [f.shown.clone()], .Rules(f.shown.clone())) } }
+fn Firewall.read_rules(mut f: Firewall) needs { ipc.Sock } {
+    if f.shown == "" || f.locked { return }
+    f.talk.quiet = f.shy
+    f.ask(FIRE_ZONE, "getZoneSettings2", [f.shown.clone()], .Rules(f.shown.clone()))
+    f.talk.quiet = false
+}
+
+/// Whether the zone looked at is known to keep a service out.
+pub fn Firewall.keeps_out(f: Firewall, service: str, port: str, protocol: str) -> bool {
+    f.on && f.seen && !f.trusting && !f.services.contains(service) && !f.ports.contains((port.clone(), protocol.clone()))
+}
 
 fn Firewall.ask(mut f: Firewall, iface: str, member: str, args: [str], move why: FireWant) needs { ipc.Sock } { f.talk.send(FIRE, FIRE_PATH, iface, member, texts(args), move why) }
 
@@ -143,8 +158,10 @@ pub fn Firewall.news(mut f: Firewall) -> bool needs { ipc.Sock } {
             .Active => if !bad { f.active = read_active(m.arg(0)) }
             .Rules(zone) => if zone == f.shown {
                 f.services.clear(); f.ports.clear()
+                f.seen = !bad
                 if bad { f.locked = not_allowed(m); if !f.locked { f.wrong = m.arg(0).text() } } else {
                     if m.arg(0).at("services") is .Some(x) { f.services = strings_of(x.plain()); f.services.sort() }
+                    f.trusting = if m.arg(0).at("target") is .Some(x) { x.plain().text() == "ACCEPT" } else { false }
                     if m.arg(0).at("ports") is .Some(x) { for p in x.plain().items() { let kv = p.items(); if kv.len() == 2 { f.ports.push((kv[0].text(), kv[1].text())) } } }
                 }
             }

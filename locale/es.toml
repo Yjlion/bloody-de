@@ -322,6 +322,9 @@ domain = "Dominio"
 password = "Contraseña"
 icon_size = "Tamaño de los iconos"
 no_clipboard = "No se puede usar el portapapeles"
+near = "Red"
+near_looking = "Buscando servidores en la red local…"
+near_none = "Ningún servidor de la red local se ha anunciado todavía. Los nuevos aparecen aquí solos."
 
 [files.cut_done]
 one = "Se moverá {n} elemento al pegar"
@@ -576,6 +579,12 @@ proxy_auto = "Automático, desde una dirección"
 proxy_url = "Dirección del archivo"
 host = "Servidor"
 port = "Puerto"
+own = "Este equipo"
+own_name = "Nombre en la red local"
+near = "Encontrar dispositivos en la red local"
+near_about = "Muestra servidores e impresoras cercanos. Mientras está activado, otros también pueden ver el nombre de este equipo."
+near_blocked = "El cortafuegos bloquea las respuestas de otros dispositivos en la zona {name}."
+near_allow = "Permitirlas"
 
 [blue]
 mine = "Mis dispositivos"

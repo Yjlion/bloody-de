@@ -322,6 +322,9 @@ domain = "Domaine"
 password = "Mot de passe"
 icon_size = "Taille des icônes"
 no_clipboard = "Le presse-papiers ne peut pas être utilisé"
+near = "Réseau"
+near_looking = "Recherche de serveurs dans le réseau local…"
+near_none = "Aucun serveur du réseau local ne s’est encore annoncé. Les nouveaux apparaissent ici d’eux-mêmes."
 
 [files.cut_done]
 one = "{n} élément sera déplacé lors du collage"
@@ -576,6 +579,12 @@ proxy_auto = "Automatique, depuis une adresse"
 proxy_url = "Adresse du fichier"
 host = "Serveur"
 port = "Port"
+own = "Cet ordinateur"
+own_name = "Nom dans le réseau local"
+near = "Trouver des appareils dans le réseau local"
+near_about = "Affiche les serveurs et imprimantes à proximité. Tant que c’est activé, les autres voient aussi le nom de cet ordinateur."
+near_blocked = "Le pare-feu bloque les réponses des autres appareils dans la zone {name}."
+near_allow = "Les autoriser"
 
 [blue]
 mine = "Mes appareils"

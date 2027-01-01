@@ -1,0 +1,71 @@
+/// The place with servers that were found in the local network.
+namespace files
+
+/// Its path in the side bar, which is no folder.
+const NEAR: str = "network:"
+
+struct Near {
+    net: system.Avahi
+    rows: kit.Rows = kit.Rows {}
+    /// Names such as `nas.local` work here.
+    names: bool = false
+}
+
+fn near_id() -> ui.Id { main_id().child("middle").child("near").child("list") }
+
+fn State.nearby(s: State) -> bool { s.list.dir == NEAR }
+
+/// Whether a folder is shown, and not the trash or the network.
+fn State.in_folder(s: State) -> bool { !s.in_trash() && !s.nearby() }
+
+fn State.near_news(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Env, std.sys.Fs } {
+    let chosen: Option<system.Nearby> = if s.near.rows.cursor < s.near.net.list.len() { .Some(s.near.net.list[s.near.rows.cursor].clone()) } else { .None }
+    if !s.near.net.news() || !s.nearby() { return }
+    if !s.near.net.on { s.past.clear(); s.go(xdg.home(), mut cmds); return }
+    let none = chosen is .None
+    // The cursor stays on its server when others come and go.
+    if chosen is .Some(c) { for i in 0..s.near.net.list.len() { if s.near.net.list[i].name == c.name && s.near.net.list[i].kind == c.kind { s.near.rows.cursor = i } } }
+    s.fit()
+    if none && s.dialog is .None && s.gv.riddle is .None { s.to_list(mut cmds) }
+}
+
+fn State.near_act(mut s: State, move a: kit.RowsAct, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock } {
+    match s.near.rows.act(move a) {
+        .Chose(i) => if i < s.near.net.list.len() {
+            let n = s.near.net.list[i].clone()
+            // Found again by itself, so there is no need to remember it.
+            s.keep = false
+            if n.spec(s.near.names) is .Some(spec) { s.join_to(spec, mut cmds) } else { let at = n.windows(s.near.names); s.join(at, mut cmds) }
+        }
+        .Moved => s.to_list(mut cmds)
+        .Nothing => {}
+    }
+}
+
+fn near_list(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let all = s.near.net.list
+    v.col("near", ui.Box { h: .Fill }) { mut v =>
+        if all.len() == 0 {
+            let pad = v.style(ui.Style { pad: ui.Insets.all(24.0) })
+            v.col("empty", ui.Box { style: pad, h: .Hug, gap: 14.0 }) { mut v =>
+                v.text("what", s.ctx.t(if s.near.net.looking() { "files.near_looking" } else { "files.near_none" }), v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+                v.describe_live_polite()
+                v.row("more", ui.Box { h: .Hug }) { mut v => kit.button(mut v, "connect", s.ctx.t("files.connect"), .{ kind: .Secondary }, look, .Do(.Connect)) }
+            }
+            return
+        }
+        s.near.rows.draw(mut v, "list", s.ctx.t("files.near"), look
+            { i => "${all[i].name}, ${all[i].label()}" }
+            { mut v, i =>
+                let n = all[i]
+                kit.icon(mut v, "mark", "globe", 20.0, look.accent_text())
+                v.col("about", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text_box("name", "\u{2068}${n.name}\u{2069}", .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+                    v.text_box("what", "\u{2066}${n.label()} · ${if n.host != "" { n.host.clone() } else { n.address.clone() }}\u{2069}", .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+                }
+            }
+            { move a => Msg.Near(move a) })
+    }
+}

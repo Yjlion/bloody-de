@@ -318,6 +318,9 @@ domain = "域"
 password = "密码"
 icon_size = "图标大小"
 no_clipboard = "无法使用剪贴板"
+near = "网络"
+near_looking = "正在查找本地网络中的服务器…"
+near_none = "本地网络中还没有服务器公布自己。新的服务器会自动出现在这里。"
 
 [files.cut_done]
 other = "粘贴时将移动 {n} 个项目"
@@ -552,6 +555,12 @@ proxy_auto = "自动,使用配置地址"
 proxy_url = "文件地址"
 host = "服务器"
 port = "端口"
+own = "本机"
+own_name = "在本地网络中的名称"
+near = "查找本地网络中的设备"
+near_about = "显示附近的服务器和打印机。开启时，其他人也能看到本机的名称。"
+near_blocked = "防火墙在区域 {name} 中阻止了其他设备的应答。"
+near_allow = "允许"
 
 [blue]
 mine = "我的设备"
