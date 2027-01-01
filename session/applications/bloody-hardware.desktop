@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Hardware
+Name[es]=Hardware
+Name[fr]=Matériel
+Name[de]=Hardware
+Name[pt_BR]=Hardware
+Name[ru]=Оборудование
+Name[ar]=العتاد
+Name[he]=חומרה
+Name[zh_CN]=硬件
+Name[ja]=ハードウェア
+Exec=bloody-hardware
+Icon=bloody-hardware
+Categories=System;Monitor;
+Keywords=system;information;processor;memory;temperature;usb;pci;

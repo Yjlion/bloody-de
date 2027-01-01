@@ -1,0 +1,195 @@
+/// The window of the hardware viewer.
+namespace hardware
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    m.menu(c.t("menu.file"))
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("hw.copy"), "Ctrl+C", .Copy)
+    m.menu(c.t("menu.view"))
+    for (p, name, _) in PAGES { if s.pages.contains(p) { m.tick(c.t(name), "", p == s.page, .Open(p)) } }
+    m.line()
+    m.item(c.t("menu.reload"), "F5", .Again)
+    m
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), true, { move a => Msg.Bar(move a) }, { mut v =>
+        v.row("main", ui.Box { h: .Fill }) { mut v =>
+            nav(mut v, s)
+            v.col("side", ui.Box { h: .Fill }) { mut v =>
+                page(mut v, s)
+                foot(mut v, s)
+            }
+        }
+        let ctrl = ui.Mods { cmd: true }
+        v.key(.Char { ch: 'q' }, ctrl, .Quit)
+        v.key(.Char { ch: 'w' }, ctrl, .Quit)
+        v.key(.Char { ch: 'c' }, ctrl, .Copy)
+        v.key(.F { n: 5 }, ui.Mods {}, .Again)
+    })
+}
+
+fn nav(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let ground = ui.Color.over_srgb(t.bg, t.text, 0.035)
+    let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets.all(8.0) })
+    let small = s.w < 620.0
+    v.scroll("nav", ui.Box { style: st, w: .Fixed { pt: if small { 54.0 } else { NAV } }, h: .Fill, gap: 2.0 }) { mut v =>
+        for (p, name, symbol) in PAGES {
+            if !s.pages.contains(p) { continue }
+            let on = p == s.page
+            let bg = if on { ui.Color.over_srgb(ground, look.accent, 0.28) } else { ground }
+            v.stack(name, ui.Box { h: .Fixed { pt: 36.0 } }) { mut v =>
+                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.06)), color: .Some(t.text), radius: 6.0, font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets { left: 40.0, right: 8.0, top: 8.0, bottom: 8.0 } })
+                v.button_box("go", if small { "" } else { s.ctx.t(name) }, .Fill, .Fill, face, .Open(p))
+                v.describe_label(s.ctx.t(name))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                v.on_key(.Down, ui.Mods {}, .Step(1))
+                v.on_key(.Up, ui.Mods {}, .Step(-1))
+                let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 9.0) })
+                v.row("mark", ui.Box { style: pad, h: .Fill, align: .Center }) { mut v => v.decorative(); kit.icon(mut v, "icon", symbol, 18.0, if on { look.accent_text() } else { t.muted }) }
+            }
+        }
+        v.describe_label(s.ctx.t("settings.pages"))
+    }
+}
+
+fn State.room(s: State) -> f32 { std.num.max<f32>(s.w - (if s.w < 620.0 { 54.0 } else { NAV }) - 48.0, 100.0) }
+
+fn page(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let tr = s.ctx.tr
+    let st = v.style(ui.Style { pad: ui.Insets.xy(24.0, 18.0) })
+    let (key, title) = { let out = ("", ""); for (p, name, _) in PAGES { if p == s.page { out = (name.clone(), s.ctx.t(name)) } }; out }
+    v.scroll(key, ui.Box { style: st, h: .Fill, gap: 10.0 }) { mut v =>
+        v.text("title", title, v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) }))
+        v.describe_heading()
+        let l = s.live
+        match s.page {
+            .Processor => {
+                graph(mut v, s, [l.load_line.clone()], [s.ctx.t("hw.load")], [tr.percent(if l.loads.len() > 0 { l.loads[0].to_f64() } else { 0.0 })], 1.0)
+                threads(mut v, s)
+            }
+            .Memory => graph(mut v, s, [l.memory_line.clone()], [s.ctx.t("hw.in_use")], [tr.percent(if l.memory_line.len() > 0 { l.memory_line[l.memory_line.len() - 1].to_f64() } else { 0.0 })], 1.0)
+            .Drives => pair(mut v, s, l.disk_lines.0, l.disk_lines.1, "hw.reading", "hw.writing")
+            .Network => pair(mut v, s, l.net_lines.0, l.net_lines.1, "hw.receiving", "hw.sending")
+            _ => {}
+        }
+        for i in 0..s.groups.len() { v.col_ix(i, ui.Box { h: .Hug, gap: 6.0 }) { mut v => group(mut v, s, s.groups[i]) } }
+        if s.groups.len() == 0 { v.text("none", s.ctx.t("hw.nothing"), v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })) }
+    }
+}
+
+fn group(mut v: ui.View<Msg>, s: State, g: Group) {
+    let t = s.ctx.look.colors()
+    if g.title != "" {
+        v.spacer("above", .Fill, .Fixed { pt: 4.0 })
+        v.text("head", g.title, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+        v.describe_heading()
+    }
+    if g.facts.len() == 0 { return }
+    let st = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0, pad: ui.Insets.xy(1.0, 6.0), border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.1)) })
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(16.0, 5.0) })
+    let quiet = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let plain = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let first = std.num.clamp<f32>(s.room() * 0.36, 90.0, 230.0)
+    v.col("facts", ui.Box { style: st, h: .Hug }) { mut v =>
+        for i in 0..g.facts.len() {
+            let f = g.facts[i]
+            v.row_ix(i, ui.Box { style: pad, h: .Hug, gap: 12.0 }) { mut v =>
+                v.text_box("label", f.label, .Fixed { pt: first }, .Hug, quiet)
+                v.text_box("value", f.value, .Fill, .Hug, plain)
+                v.describe_label("${f.label}: ${f.value}")
+            }
+        }
+    }
+}
+
+fn State.newest(s: State, line: [f32]) -> str { s.ctx.tr.f("hw.each_second", [("n", s.ctx.tr.size(if line.len() > 0 { line[line.len() - 1].to_u64() } else { 0 }))]) }
+
+/// Two lines that share a scale of their own.
+fn pair(mut v: ui.View<Msg>, s: State, a: [f32], b: [f32], first: str, second: str) {
+    let top: f32 = 1000.0
+    for x in a { top = std.num.max<f32>(top, x) }
+    for x in b { top = std.num.max<f32>(top, x) }
+    graph(mut v, s, [a.to_vec(), b.to_vec()], [s.ctx.t(first), s.ctx.t(second)], [s.newest(a), s.newest(b)], top * 1.1)
+}
+
+const TALL: f32 = 110.0
+
+fn point(line: [f32], i: u64, w: f32, top: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(w - (line.len() - 1 - i).to_f32() * w / (KEPT - 1).to_f32(), TALL - 2.0 - std.num.clamp<f32>(line[i] / top, 0.0, 1.0) * (TALL - 8.0)) }
+
+/// The last minute, with the newest at the right.
+fn graph(mut v: ui.View<Msg>, s: State, lines: [Vec<f32>], labels: [str], values: [str], top: f32) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let inks = [look.accent_text(), t.text]
+    let w = s.room()
+    let st = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(t.surface, t.text, 0.1)), clip_children: true })
+    v.col("graph", ui.Box { style: st, h: .Fixed { pt: TALL } }) { mut v =>
+        v.canvas_static("lines", ui.Size { w, h: TALL }) { mut c =>
+            for q in 1..4 { let y = TALL * q.to_f32() / 4.0; c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), ui.canvas.StrokeStyle { width: 1.0, ink: t.text.with_alpha(0.03) }) }
+            for k in 0..lines.len() {
+                let n = lines[k].len()
+                if n < 2 { continue }
+                for i in 1..n {
+                    let (a, b) = (point(lines[k], i - 1, w, top), point(lines[k], i, w, top))
+                    if k == 0 {
+                        let ink = look.accent.with_alpha(0.22)
+                        c.tri_solid(a, b, ui.canvas.Pt.new(a.x, TALL), ink, 0)
+                        c.tri_solid(b, ui.canvas.Pt.new(b.x, TALL), ui.canvas.Pt.new(a.x, TALL), ink, 0)
+                    }
+                    c.line(a, b, ui.canvas.StrokeStyle { width: 1.8, ink: inks[k] })
+                }
+            }
+        }
+        let said = ""
+        for k in 0..labels.len() { if k > 0 { said.push(", ") }; said.push("${labels[k]}: ${values[k]}") }
+        v.describe_image(said)
+    }
+    v.row("legend", ui.Box { h: .Hug, gap: 18.0 }) { mut v =>
+        for k in 0..labels.len() {
+            v.row_ix(k, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.col("dot", ui.Box { style: v.style(ui.Style { bg: .Some(inks[k]), radius: 5.0 }), w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 } }) { _v => }
+                v.text("text", "${labels[k]}: ${values[k]}", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+            }
+        }
+    }
+}
+
+/// How busy each thread is, side by side.
+fn threads(mut v: ui.View<Msg>, s: State) {
+    let n = s.live.loads.len()
+    if n < 3 { return }
+    let t = s.ctx.look.colors()
+    let across = std.num.max<u64>((s.room() / 130.0).to_u64(), 1)
+    let wide = (s.room() - (across - 1).to_f32() * 12.0) / across.to_f32()
+    v.col("threads", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        for r in 0..(n - 1 + across - 1) / across {
+            v.row_ix(r, ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                for i in r * across + 1..std.num.min<u64>((r + 1) * across + 1, n) {
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 3.0 }) { mut v =>
+                        let share = s.ctx.tr.percent(s.live.loads[i].to_f64())
+                        v.text_box("text", s.ctx.tr.f("hw.thread", [("n", "$i"), ("load", share)]), .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+                        kit.progress_bar(mut v, "bar", s.live.loads[i], wide, s.ctx.look)
+                        v.decorative()
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn foot(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(24.0, 10.0) })
+    v.row("foot", ui.Box { style: st, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("note", if s.note != "" { s.note.clone() } else { s.ctx.t("hw.copy_note") }, .Fill, .Hug, v.style(ui.Style { color: .Some(if s.note != "" { t.text } else { t.muted }), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+        v.describe_live_polite()
+        kit.labelled_icon_button(mut v, "copy", "copy", s.ctx.t("hw.copy"), .{ kind: .Secondary }, s.ctx.look, .Copy)
+    }
+}

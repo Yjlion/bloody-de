@@ -8,7 +8,7 @@ export BLOODY_IMAGE=bloody-de/$d
 python3 tests/catalogs.py || exit 1
 build/dev.sh sh -c "set -e; mkdir -p $out/bin
 for p in probe smoke; do blood build \$p.main -o $out/\$p; done
-for p in greeter keyboard lock session panel desktop polkit calc view edit terminal files settings packages flatpak portal characters; do blood build \$p.main -o $out/bin/bloody-\$p; done
+for p in greeter keyboard lock session panel desktop polkit calc view edit terminal files settings packages flatpak portal characters hardware; do blood build \$p.main -o $out/bin/bloody-\$p; done
 for p in greeter keyboard lock; do cp $out/bin/bloody-\$p $out/\$p; done" || exit 1
 # What the packages install under /usr/share/bloody-de.
 rm -rf "$out/data"; mkdir -p "$out/data"; cp -r locale session/wallpapers "$out/data/"; cp VERSION "$out/data/version"
@@ -34,10 +34,10 @@ check servers tests/headless.sh tests/servers.sh
 export BLOODY_DOCKER_ARGS="-v $root/tests/data/firewalld.service:/usr/lib/systemd/system/firewalld.service:ro"
 check portal tests/headless.sh tests/portal.sh &
 for a in calc view edit terminal files drag; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
-for a in menubar settings admin packages flatpaks characters; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
+for a in menubar settings admin packages flatpaks characters hardware; do check $a env APPS=$a tests/headless.sh tests/apps.sh & done; wait
 export BLOODY_DOCKER_ARGS=
 bad=0
-for n in input a11y osk orca dbus ime signin session calc view edit terminal files drag menubar servers settings admin packages flatpaks portal characters; do
+for n in input a11y osk orca dbus ime signin session calc view edit terminal files drag menubar servers settings admin packages flatpaks portal characters hardware; do
     if [ "$(cat "$out/$n.code")" = 0 ]; then echo "$d: $n ok"; else echo "$d: $n FAILED"; tail -n 25 "$out/$n.log"; bad=1; fi
 done
 exit $bad

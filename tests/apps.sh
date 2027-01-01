@@ -366,6 +366,33 @@ characters() {
     "$BIN/$who" & p=$!; sleep 2; has $who "U+20AC"; has $who "Font: Noto Sans Mono"; kill $p; who=bloody-settings
 }
 
+# A laptop made of files, and then the real computer, whatever that is.
+hardware() {
+    who=bloody-hardware; pc=$(mktemp -d); python3 tests/hardware.py "$pc"; export BLOODY_HARDWARE=$pc
+    "$BIN/$who" & p=$!; k=1; sleep 1
+    (while sleep 1; do k=$((k + 1)); python3 tests/hardware.py "$pc" $k; done) & mover=$!
+    if [ -n "${LOOK:-}" ]; then for page in ${PAGES:-}; do press "$page"; sleep 1.5; shot "hardware-$page"; done; sleep 6; shot hardware; kill $p $mover; return; fi
+    has $who "Model: LENOVO 21CBS0"; has $who "Example Linux 13"; lacks $who "Default string"; has $who "anas-laptop"; shot hardware; tree $who
+    press Processor; sleep 4; has $who "Example(R) Core(TM) 7 CPU"; has $who "Cores: 2"; has $who "Threads: 4"; has $who "Cache, level 1: 160 kB"; has $who "Cache, level 3: 12 MB"; has $who "Top speed: 4.70 GHz"; has $who "Load: 50%"; has $who "Can run virtual machines: Yes"; shot hardware-processor
+    press Memory; has $who "In use: 25%"; has $who "Swap space: 1.0 GB of 8.2 GB"; shot hardware-memory
+    press Graphics; has $who "Display: DELL U2720Q"; has $who "3840 × 2160"; has $who "60 × 34 cm"; has $who "Driver: i915"; lacks $who "DP-1"; shot hardware-graphics
+    press Drives; has $who "Samsung SSD 980 PRO 512GB (nvme0n1)"; has $who "Solid-state drive"; has $who ", at /'"; has $who "S5GXNX0SECRET"; lacks $who loop0; has $who "Reading: 1"; shot hardware-drives
+    press Network; has $who "Wi-Fi"; has $who "Hardware address: 00:11:22:33:44:55"; has $who "Receiving: 2"; shot hardware-network
+    press "USB devices"; has $who "Logitech USB Receiver"; has $who "Driver: usbhid"; lacks $who "1d6b"
+    press "PCI devices"; has $who "1234:abcd"; has $who "(iwlwifi)"; shot hardware-pci
+    press Battery; has $who "SANYO 5B10W"; has $who "Charge: 81%"; has $who "84%"; has $who "Power: 15.3 W"; shot hardware-battery
+    press Sensors; has $who "Package id 0: 52.5 °C"; has $who "−3.2 °C"; has $who "Fan 1: 2,450 turns"; shot hardware-sensors
+    press System; has $who "Secure Boot: Yes"; has $who "Running for: 2 d 3 h 4 min"; tree $who
+    # Something is unplugged.
+    rm -r "$pc/sys/bus/usb/devices/1-4"; sleep 6; lacks $who "USB devices"
+    press "Copy a report"; has $who "The report was copied"
+    python3 tests/hardware.py "$pc"; "$BIN/$who" --report > "$out/hardware-report.txt"; grep -F "SANYO 5B10W" "$out/hardware-report.txt" > /dev/null || fail "the report lacks the battery"
+    grep -E "SECRET|anas-laptop|00:11|at /" "$out/hardware-report.txt" && fail "the report tells whose computer it is"
+    kill $p $mover; unset BLOODY_HARDWARE
+    "$BIN/$who" --report > "$out/hardware-real.txt"; grep -F "== Processor ==" "$out/hardware-real.txt" > /dev/null || fail "nothing is known about the real computer"
+    who=bloody-settings
+}
+
 settings() {
     . tests/system.sh; mkdir -p "$XDG_CONFIG_HOME/autostart" "$XDG_DATA_HOME/applications"
     printf '[Desktop Entry]\nType=Application\nName=Notes\nExec=true\nMimeType=text/plain;\n' > "$XDG_DATA_HOME/applications/notes.desktop"
@@ -504,6 +531,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters hardware}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

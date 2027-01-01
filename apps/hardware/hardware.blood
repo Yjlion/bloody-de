@@ -1,0 +1,112 @@
+/// `bloody-hardware`: what this computer is made of, and how busy it is.
+namespace hardware
+
+enum Msg {
+    Quit
+    Settings
+    Bar(shell.BarAct)
+    Window(ui.WindowInfo)
+    Tick
+    Open(Page)
+    /// The page after or before this one.
+    Step(i64)
+    Copy
+    Again
+    Quiet(str)
+}
+
+struct State {
+    ctx: shell.Context
+    machine: Machine
+    live: Live
+    w: f32 = 860.0
+    h: f32 = 600.0
+    page: Page = .Computer
+    /// The pages that have something to show.
+    pages: Vec<Page> = []
+    groups: Vec<Group> = []
+    ticks: u64 = 0
+    note: str = ""
+    fresh: bool = true
+}
+
+const NAV: f32 = 200.0
+
+fn State.collect(mut s: State) needs { std.sys.Env, std.sys.Fs, Space } { let p = s.page; s.groups = s.machine.groups(p, s.ctx.tr, s.live) }
+
+/// Batteries, sensors and the like may be missing, and USB devices come and go.
+fn State.list_pages(mut s: State) needs { std.sys.Env, std.sys.Fs, Space } {
+    s.pages.clear()
+    for (p, _, _) in PAGES {
+        let rare = p == .Graphics || p == .Usb || p == .Pci || p == .Battery || p == .Sensors
+        if !rare || s.machine.groups(p, s.ctx.tr, s.live).len() > 0 { s.pages.push(p) }
+    }
+    if !s.pages.contains(s.page) { s.page = .Computer }
+}
+
+/// What changes from one second to the next.
+fn is_lively(p: Page) -> bool { p == .Processor || p == .Memory || p == .Drives || p == .Network || p == .Sensors }
+
+fn page_id(p: Page) -> ui.Id { let name = ""; for (x, n, _) in PAGES { if x == p { name = n.clone() } }; ui.Id.root().child("root").child("main").child("nav").child(name).child("go") }
+
+fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.note = text; cmds.after(std.time.millis(4000), .Quiet(s.note.clone())) }
+
+fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, Space } {
+    match m {
+        .Quit => cmds.quit()
+        .Settings => if s.ctx.refresh() { s.collect() }
+        .Bar(a) => { let all = menus(s); if s.ctx.bar.act(move a, move all, mut cmds) is .Some(x) { update(mut s, move x, mut cmds) } }
+        .Window(info) => {
+            s.w = info.w; s.ctx.bar.tall = info.h
+            if info.focused && s.fresh { s.fresh = false; cmds.focus(page_id(s.page)) }
+        }
+        .Tick => {
+            s.live.look(s.machine.root)
+            s.ticks += 1
+            if s.ticks % 5 == 0 { s.list_pages() }
+            if s.ticks % 5 == 0 || is_lively(s.page) { s.collect() }
+        }
+        .Open(p) => { s.page = p; s.collect() }
+        .Step(by) => {
+            let at: i64 = 0
+            for i in 0..s.pages.len() { if s.pages[i] == s.page { at = i.to_i64() } }
+            s.page = s.pages[std.num.clamp<i64>(at + by, 0, s.pages.len().to_i64() - 1).to_u64()]
+            s.collect()
+            cmds.focus(page_id(s.page))
+        }
+        .Copy => {
+            let text = s.machine.report(s.ctx.tr, s.live)
+            if ui.engine.host_clipboard_write(s.ctx.host, text) { s.say(s.ctx.t("hw.copied"), mut cmds) } else { s.say(s.ctx.t("files.no_clipboard"), mut cmds) }
+        }
+        .Again => { s.list_pages(); s.collect() }
+        .Quiet(old) => if s.note == old { s.note = "" }
+    }
+    s.h = s.ctx.bar.room()
+}
+
+fn run() needs { ipc.Sock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost, Space } {
+    // The tests bring a computer of their own.
+    let s = State { ctx: shell.Context.open(), machine: Machine { root: std.sys.Env.var_non_empty("BLOODY_HARDWARE") ?? "" }, live: Live { net_lines: ([], []), disk_lines: ([], []) } }
+    s.live.look(s.machine.root)
+    s.list_pages()
+    s.collect()
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "--report" { let _ = std.sys.Stdio.write_out(s.machine.report(s.ctx.tr, s.live)) catch { _ => {} }; return }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Bloody Hardware", s.ctx.window(860.0, 600.0, 460.0, 320.0))
+            sh.on_change { info => Msg.Window(info) }
+            sh.fd(s.ctx.fd(), .Settings)
+            sh.every("look", std.time.millis(1000), .Tick)
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        s.ctx.bar.watch(r.focus_of(ui.app.MAIN))
+        let title = s.ctx.t("hw.title")
+        let _ = r.with_window(ui.app.MAIN, { mut w => s.ctx.dress(mut w, title) })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } { provide { ui.WindowHost, ui.WaylandHost, ipc.Sock, Space } { run() }; 0 }

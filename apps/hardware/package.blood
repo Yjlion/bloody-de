@@ -1,0 +1,17 @@
+/// `bloody-hardware`: what this computer is made of, and how busy it is.
+Package {
+    name: "hardware"
+    ffi: Ffi {
+        symbols: ["bloody_hw_*"]
+        linux: Link { c_sources: ["space.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] }
+    }
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "kit" }
+        Dep { name: "i18n" }
+        Dep { name: "xdg" }
+        Dep { name: "shell" }
+        Dep { name: "ipc", allow_ffi: true }
+    ]
+}
