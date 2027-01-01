@@ -8,6 +8,8 @@ pub struct Context {
     /// Programs without a menu bar leave it alone.
     pub bar: MenuBar
     priv watch: ipc.Watch
+    /// The window, for the clipboard.
+    pub host: u64 = 0
     priv dressed: str = ""
 }
 
@@ -65,6 +67,7 @@ pub fn Context.theme(c: Context) -> ui.tokens.Theme { if c.look.dark { .Dark } e
 /// Keeps the title and text size of a program's one window current. Windows open with an English
 /// title because the toolkit takes the program's name from it.
 pub fn Context.dress(mut c: Context, mut w: ui.Window, title: str) needs { ui.WindowHost } {
+    c.host = w.host_handle()
     let want = "${c.settings.scale} $title"
     if want == c.dressed { return }
     let _ = w.set_ui_scale((c.settings.scale * 1000.0).to_u64())

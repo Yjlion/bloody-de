@@ -39,6 +39,9 @@ pub struct Settings {
     /// Addresses of servers to be offered again, without passwords.
     pub servers: Vec<str> = []
     pub calc_scientific: bool = false
+    /// The characters copied last, as codes, and the font they are shown in; empty for the usual one.
+    pub recent_characters: Vec<str> = []
+    pub character_font: str = ""
     /// `none`, `manual` or `auto`.
     pub proxy_mode: str = "none"
     pub proxy_host: str = ""
@@ -147,6 +150,9 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     }
     t = table(doc, "calculator")
     if t.get_bool("scientific") is .Some(v) { s.calc_scientific = v }
+    t = table(doc, "characters")
+    if t.get_array("recent") is .Some(list) { s.recent_characters.clear(); for item in list { if item is .Str { v } && v.len() <= 6 { s.recent_characters.push(v.clone()) } } }
+    if t.get_str("font") is .Some(v) && v.len() < 200 { s.character_font = v }
     t = table(doc, "editor")
     if t.get_bool("wrap") is .Some(v) { s.edit_wrap = v }
     if t.get_bool("line_numbers") is .Some(v) { s.edit_numbers = v }

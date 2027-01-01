@@ -5,7 +5,7 @@
 [bloody-de]
 about = "A Wayland desktop written in the Blood language (complete desktop)"
 files = []
-needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-portal"]
+needs = ["=bloody-de-session", "=bloody-de-panel", "=bloody-de-desktop", "=bloody-de-lock", "=bloody-de-polkit", "=bloody-de-keyboard", "=bloody-de-calc", "=bloody-de-view", "=bloody-de-edit", "=bloody-de-terminal", "=bloody-de-files", "=bloody-de-settings", "=bloody-de-characters", "=bloody-de-portal"]
 debian_opt = ["orca", "at-spi2-core", "speech-dispatcher", "espeak-ng", "fcitx5", "cups", "bloody-de-packages", "bloody-de-flatpak"]
 arch_opt = ["bloody-de-packages: package manager", "bloody-de-flatpak: Flatpak programs", "bloody-de-plymouth: boot screen", "orca: screen reader", "speech-dispatcher: voice for the screen reader", "espeak-ng: voice for the screen reader", "fcitx5-im: Chinese and Japanese input", "cups: printing", "bluez: Bluetooth"]
 debian_suggest = ["bloody-de-greeter", "bloody-de-plymouth", "bluez"]
@@ -76,6 +76,12 @@ needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 [bloody-de-calc]
 about = "Calculator with exact arithmetic for bloody-de"
 files = ["usr/bin/bloody-calc", "usr/share/applications/bloody-calc.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-calc.svg"]
+needs = ["=bloody-de-data", "=bloody-de-wgpu"]
+
+[bloody-de-characters]
+about = "Character map for bloody-de"
+license = "MIT AND Unicode-3.0"
+files = ["usr/bin/bloody-characters", "usr/share/applications/bloody-characters.desktop", "usr/share/icons/hicolor/scalable/apps/bloody-characters.svg", "usr/share/bloody-de/characters.txt", "usr/share/doc/bloody-de-characters/UNICODE-LICENSE"]
 needs = ["=bloody-de-data", "=bloody-de-wgpu"]
 
 [bloody-de-view]

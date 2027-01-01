@@ -342,6 +342,30 @@ SH
     for i in $(seq 50); do [ -e "$sys/units-system" ] && [ -e "$sys/units-own" ] && break; sleep 0.1; done
 }
 
+characters() {
+    who=bloody-characters
+    "$BIN/$who" & p=$!; sleep 2; shot characters
+    [ -n "${LOOK:-}" ] && { kill $p; return; }
+    tree $who; has $who "Accented letters"
+    # By name, by code, and by pasting one. Copying keeps it in the list of recent ones.
+    $PROBE type 'euro sign'; sleep 0.4; has $who "EURO SIGN"; has $who "U+20AC"; has $who "E2 82 AC"; shot characters-find
+    keys 108 w200 28 w300; has $who "Copied: €"
+    grep -F 'recent = ["20AC"]' "$settings" > /dev/null || fail "the euro sign was not remembered"
+    keys +29 +42 46 -42 -29 w300; has $who "Copied: U+20AC"
+    keys +29 33 -29 +29 30 -29 111 +29 47 -29 w300; python3 tests/a11y.py $who --read "Search by name or code" | grep -F "U+20AC" > /dev/null || fail "the code was not copied"
+    keys +29 33 -29 +29 30 -29; $PROBE type 'u+1f600'; sleep 0.4; has $who "GRINNING FACE"
+    keys +29 30 -29; $PROBE type 'zzqq'; sleep 0.3; has $who "Nothing found"; shot characters-none
+    keys 1 w300; press Emoji; sleep 0.5; shot characters-emoji; press Arrows; sleep 0.3; has $who "LEFTWARDS ARROW"
+    # Sizes, and the arrow keys through a long block.
+    keys +29 13 13 -29 w300; shot characters-large; keys +29 11 -29
+    press "Basic Latin"; sleep 0.3; $PROBE pointer 1280x720 517,148 w200; has $who "EXCLAMATION MARK"; keys 106 106 w300; has $who "label 'NUMBER SIGN'"; keys 107 w300; has $who "label 'TILDE'"
+    # Another font.
+    press "Font: Usual font"; sleep 0.5; $PROBE type mono; sleep 0.3; shot characters-fonts
+    press "Noto Sans Mono"; sleep 0.4; grep -F 'font = "Noto Sans Mono"' "$settings" > /dev/null || fail "the font was not kept"; shot characters-mono
+    kill $p; wait $p 2>/dev/null
+    "$BIN/$who" & p=$!; sleep 2; has $who "U+20AC"; has $who "Font: Noto Sans Mono"; kill $p; who=bloody-settings
+}
+
 settings() {
     . tests/system.sh; mkdir -p "$XDG_CONFIG_HOME/autostart" "$XDG_DATA_HOME/applications"
     printf '[Desktop Entry]\nType=Application\nName=Notes\nExec=true\nMimeType=text/plain;\n' > "$XDG_DATA_HOME/applications/notes.desktop"
@@ -480,6 +504,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag menubar settings admin packages flatpaks characters}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

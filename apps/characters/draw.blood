@@ -1,0 +1,189 @@
+/// The window of the character map.
+namespace characters
+
+fn menus(s: State) -> shell.Menus<Msg> {
+    let c = s.ctx
+    let m = shell.Menus.new<Msg>()
+    let some = s.now() is .Some(_)
+    m.menu(c.t("menu.file"))
+    m.item(c.t("menu.quit"), "Ctrl+Q", .Quit)
+    m.menu(c.t("menu.edit"))
+    m.item(c.t("files.copy"), "Ctrl+C", .Copy, some)
+    m.item(c.t("chars.copy_code"), "Ctrl+Shift+C", .CopyCode, some)
+    m.line()
+    m.item(c.t("files.find"), "Ctrl+F", .Look)
+    m.menu(c.t("menu.view"))
+    m.item("${c.t("chars.font")}…", "", .Fonts)
+    m.line()
+    m.item(c.t("menu.larger"), "Ctrl+Plus", .Size(1))
+    m.item(c.t("menu.smaller"), "Ctrl+-", .Size(-1))
+    m.item(c.t("menu.normal"), "Ctrl+0", .Size(0))
+    m
+}
+
+fn State.face(s: State) -> u8 { if s.ctx.settings.character_font == "" { ui.FACE_REGULAR } else { OWN_FACE } }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    s.ctx.framed(mut v, s.ctx.bar, menus(s), !s.choosing, { move a => Msg.Bar(move a) }, { mut v =>
+        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                top(mut v, s)
+                v.row("middle", ui.Box { h: .Fill }) { mut v =>
+                    if s.w > 640.0 { v.col("sidebar", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill }) { mut v => side(mut v, s) } }
+                    v.col("right", ui.Box { h: .Fill }) { mut v => sheet(mut v, s); foot(mut v, s) }
+                }
+            }
+            if s.choosing { fonts(mut v, s) }
+        }
+        let ctrl = ui.Mods { cmd: true }
+        v.key(.Escape, ui.Mods {}, .Shut)
+        v.key(.Char { ch: 'q' }, ctrl, .Quit)
+        v.key(.Char { ch: 'w' }, ctrl, .Quit)
+        if !s.choosing {
+            v.key(.Char { ch: 'c' }, ctrl, .Copy)
+            v.key(.Char { ch: 'c' }, ui.Mods { cmd: true, shift: true }, .CopyCode)
+            v.key(.Char { ch: 'f' }, ctrl, .Look)
+            v.key(.Char { ch: '+' }, ctrl, .Size(1))
+            v.key(.Char { ch: '=' }, ctrl, .Size(1))
+            v.key(.Char { ch: '-' }, ctrl, .Size(-1))
+            v.key(.Char { ch: '0' }, ctrl, .Size(0))
+        }
+    })
+}
+
+fn top(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
+    v.row("top", ui.Box { style: st, h: .Fixed { pt: TOP }, gap: 8.0, align: .Center }) { mut v =>
+        kit.input(mut v, "find", s.ctx.t("chars.find"), s.find, s.ctx.look, { move x => Msg.Find(x) })
+        v.on_key(.Down, ui.Mods {}, .Press(s.cursor))
+        let font = s.ctx.settings.character_font
+        kit.button(mut v, "font", if font == "" { s.ctx.t("chars.usual_font") } else { font.clone() }, .{ kind: .Secondary }, s.ctx.look, .Fonts)
+        v.describe_label("${s.ctx.t("chars.font")}: ${if font == "" { s.ctx.t("chars.usual_font") } else { font.clone() }}")
+    }
+}
+
+fn side(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    s.side.draw(mut v, "side", s.ctx.t("chars.areas"), look
+        { i => s.areas[i].name.clone() }
+        { mut v, i =>
+            let a = s.areas[i]
+            let on = i == s.area && s.find == ""
+            v.text_box("name", a.name, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if a.head { t.muted } else if on { look.accent_text() } else { t.text }), font: ui.Font.sized(if a.head { 12.0 } else { 13.0 }, if on || a.head { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+        }
+        { move a => Msg.Area(move a) })
+}
+
+fn sheet(mut v: ui.View<Msg>, s: State) {
+    let t = s.ctx.look.colors()
+    let st = v.style(ui.Style { bg: .Some(t.bg), clip_children: true, pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0 } })
+    v.col("sheet", ui.Box { style: st, h: .Fixed { pt: s.sheet_h() } }) { mut v =>
+        if s.items.len() == 0 {
+            let why = if s.names.lines.len() == 0 { "chars.no_table" } else if s.find != "" { "chars.none" } else { "chars.none_recent" }
+            v.text_box("none", "${s.ctx.t(why)}${if s.find != "" { "\n${s.ctx.t("chars.find_hint")}" } else { "" }}", .Fill, .Fill, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), pad: ui.Insets { left: 24.0, right: 24.0, top: s.sheet_h() * 0.4, bottom: 0.0 } }))
+            v.describe_live_polite()
+            return
+        }
+        let (first, end) = s.in_view()
+        let across = s.across()
+        v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first: 0, end: 1, anchor: 0, top: first.to_f32() * s.cell() - s.scroll, sticky: .None, count: 1 }) { mut v =>
+            v.col_ix(0, ui.Box { h: .Hug }) { mut v =>
+                for r in first..end {
+                    v.row_ix(r, ui.Box { h: .Fixed { pt: s.cell() } }) { mut v => for i in r * across..std.num.min<u64>((r + 1) * across, s.items.len()) { cell(mut v, s, i) } }
+                }
+            }
+            v.describe_label(if s.find != "" { s.ctx.t("files.find") } else { s.areas[s.area].name.clone() })
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => match e.kind { .Wheel { dy, precise, .. } => .Send(.Wheel { dy, precise }), _ => .Pass } }
+}
+
+/// How a character is written by itself: a mark stands over a circle.
+fn State.shape(s: State, c: u32) -> str { if s.names.kind(c) == '~' { "◌${text_of(c)}" } else { text_of(c) } }
+
+/// Draws a character in a square of `side`.
+fn glyph(mut v: ui.View<Msg>, s: State, key: str, c: u32, side: f32, ink: ui.Color) {
+    let Some(face) = s.faces.lookup(c) else { v.col(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { _v => }; return }
+    if face == .Emoji && s.pics.draw(mut v, key, "$c", side, side) { return }
+    let t = s.ctx.look.colors()
+    if face == .None || s.names.kind(c) == '_' {
+        let size: f32 = std.num.max<f32>(side * 0.2, 9.0)
+        v.text_box(key, code_text(c), .Fixed { pt: side }, .Fixed { pt: side }, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.aligned(size, ui.FACE_REGULAR, .Center), pad: ui.Insets { left: 0.0, right: 0.0, top: (side - size * 1.4) * 0.5, bottom: 0.0 } }))
+        return
+    }
+    let size = side * 0.62
+    v.text_box(key, s.shape(c), .Fixed { pt: side }, .Fixed { pt: side }, v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(size, s.face(), .Center) }))
+}
+
+fn cell(mut v: ui.View<Msg>, s: State, i: u64) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let c = s.items[i]
+    let on = i == s.cursor
+    let side = s.cell()
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        let bg = if on { ui.Color.over_srgb(t.bg, look.accent, 0.35) } else { t.bg }
+        v.col("face", ui.Box { style: v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.08)), radius: 6.0, pad: ui.Insets.all(2.0) }), h: .Fill }) { mut v => v.decorative(); glyph(mut v, s, "is", c, side - 4.0, t.text) }
+    }
+    let names = s.names.all_names(c)
+    v.describe_label(if names.len() > 0 { names[0].clone() } else { code_text(c) })
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    if !on { v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind { .Down { button, .. } => if button is .Left { .Send(.Press(i)) } else { .Pass }, _ => .Pass } }; return }
+    // Only the chosen one takes the keyboard, so Tab leaves the sheet with one press.
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(.Press(i)) } else { .Pass }
+            .Key { key, .. } => if e.mods.cmd || e.mods.opt { .Pass } else { match key { .Enter | .Space => .Send(.Copy), .Left | .Right | .Up | .Down | .Home | .End | .PageUp | .PageDown => .Send(.Move { key }), _ => .Pass } }
+            _ => .Pass
+        }
+    }
+}
+
+/// The chosen character, large, with its names.
+fn foot(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(16.0, 12.0) })
+    v.row("foot", ui.Box { style: st, h: .Fixed { pt: FOOT }, gap: 16.0, align: .Center }) { mut v =>
+        let Some(c) = s.now() else { return }
+        v.col("large", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 84.0 } }) { mut v => v.decorative(); glyph(mut v, s, "is", c, 84.0, t.text) }
+        let names = s.names.all_names(c)
+        let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
+        v.col("about", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+            v.text_box("name", if names.len() > 0 { own(names[0]) } else { "" }, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }))
+            let more = ""
+            for i in 1..names.len() { if more != "" { more.push(", ") }; more.push(names[i].lower()) }
+            if more != "" { v.text_box("more", own(more), .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.muted), font: small })) }
+            v.text_box("codes", own("U+${code_text(c)}   &#$c;   UTF-8 ${bytes_of(c)}"), .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.muted), font: small }))
+            let note = if s.note != "" { s.note.clone() } else if (s.faces.lookup(c) ?? Face.Text) == .None { s.ctx.t("chars.no_glyph") } else { "" }
+            v.text_box("note", note, .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(look.accent_text()), font: small }))
+            v.describe_live_polite()
+        }
+        kit.button(mut v, "copy", s.ctx.t("files.copy"), .{ kind: .Primary }, look, .Copy)
+    }
+}
+
+fn own(t: str) -> str { "\u{2066}$t\u{2069}" }
+
+fn bytes_of(c: u32) -> str { let t = text_of(c); let out = ""; for i in 0..t.len() { if i > 0 { out.push(" ") }; out.push(code_text(t.byte(i).to_u32())[2..4]) }; out }
+
+fn fonts(mut v: ui.View<Msg>, s: State) {
+    let look = s.ctx.look
+    let t = look.colors()
+    kit.dialog(mut v, "fonts", true, s.ctx.t("chars.font"), look, Msg.Shut, { mut v =>
+        kit.input(mut v, "find", s.ctx.t("files.find"), s.font_find, look, { move x => Msg.FontText(x) })
+        s.font_rows.draw(mut v, "list", s.ctx.t("chars.font"), look
+            { i => let f = s.fonts[s.found[i]]; if f == "" { s.ctx.t("chars.usual_font") } else { f.clone() } }
+            { mut v, i =>
+                let f = s.fonts[s.found[i]]
+                let on = f == s.ctx.settings.character_font
+                v.text_box("name", if f == "" { s.ctx.t("chars.usual_font") } else { own(f) }, .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style { color: .Some(if on { look.accent_text() } else { t.text }), font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }))
+                if on { kit.icon(mut v, "mark", "check", 15.0, look.accent_text()) }
+            }
+            { move a => Msg.FontRow(move a) })
+        v.row("buttons", ui.Box { h: .Hug }) { mut v => v.spacer("lead", .Fill, .Fixed { pt: 1.0 }); kit.button(mut v, "close", s.ctx.t("common.close"), .{ kind: .Secondary }, look, .Shut) }
+    })
+}
+
+test "codes as bytes" { assert bytes_of(0x20AC) == "E2 82 AC" && bytes_of('A') == "41" }

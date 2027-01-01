@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Characters
+Name[es]=Caracteres
+Name[fr]=Caractères
+Name[de]=Zeichen
+Name[pt_BR]=Caracteres
+Name[ru]=Символы
+Name[ar]=الأحرف
+Name[he]=תווים
+Name[zh_CN]=字符
+Name[ja]=文字
+Exec=bloody-characters
+Icon=bloody-characters
+Categories=Utility;
+Keywords=emoji;symbols;unicode;special;

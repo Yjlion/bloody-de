@@ -1,6 +1,6 @@
 diff -ruN a/app/runner.blood b/app/runner.blood
 --- a/app/runner.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/app/runner.blood	2026-12-31 22:09:28.179767346 -0500
++++ b/app/runner.blood	2026-12-31 22:23:56.786775378 -0500
 @@ -770,6 +770,18 @@
      }
  }
@@ -35,7 +35,7 @@ diff -ruN a/app/runner.blood b/app/runner.blood
                  } else {
 diff -ruN a/app/spec.blood b/app/spec.blood
 --- a/app/spec.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/app/spec.blood	2026-12-31 22:09:28.179767346 -0500
++++ b/app/spec.blood	2026-12-31 22:23:56.786775378 -0500
 @@ -112,6 +112,8 @@
      pub motion: ui.MotionPref = ui.MotionPref.Full
      pub screen_share_private: bool = false
@@ -47,7 +47,7 @@ diff -ruN a/app/spec.blood b/app/spec.blood
  /// Value equality for `ui.tokens.Theme` (`Theme` does not currently derive `Eq`).
 diff -ruN a/edit_surface.blood b/edit_surface.blood
 --- a/edit_surface.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/edit_surface.blood	2026-12-31 22:09:28.183767502 -0500
++++ b/edit_surface.blood	2026-12-31 22:23:56.790775538 -0500
 @@ -0,0 +1,29 @@
 +/// For text areas that draw their own lines: tells screen readers and input methods what is edited.
 +namespace ui
@@ -80,7 +80,7 @@ diff -ruN a/edit_surface.blood b/edit_surface.blood
 +}
 diff -ruN a/host/abi.blood b/host/abi.blood
 --- a/host/abi.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/host/abi.blood	2026-12-31 22:09:28.179767346 -0500
++++ b/host/abi.blood	2026-12-31 22:23:56.782775220 -0500
 @@ -493,6 +493,7 @@
      /// `HostEvent.t_ns` (`0` when no native host clock is linked or while a scripted `--headless-render` shell is open).
      fn now_ns() -> u64 = "blood_ui_now_ns"
@@ -91,7 +91,7 @@ diff -ruN a/host/abi.blood b/host/abi.blood
      /// main thread returns `ui.engine.CLOSE_WRONG_THREAD` (`UI_CLOSE_WRONG_THREAD`, `1`) without
 diff -ruN a/linux/a11y_linux.c b/linux/a11y_linux.c
 --- a/linux/a11y_linux.c	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/a11y_linux.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/a11y_linux.c	2026-12-31 22:23:56.778775061 -0500
 @@ -1,8 +1,8 @@
 -// Optional AT-SPI D-Bus accessibility adapter for Linux (pkg/ui/linux/a11y_linux.c).
 -// Active only when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1);
@@ -1446,7 +1446,7 @@ diff -ruN a/linux/hb_linux.h b/linux/hb_linux.h
 -#endif
 diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 --- a/linux/runs_linux.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/runs_linux.h	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/runs_linux.h	2026-12-31 22:23:56.778775061 -0500
 @@ -0,0 +1,183 @@
 +// Multilingual shaping shared by drawing (text_linux.c) and measuring (wgpu_linux.c): splits a line
 +// into runs of one direction, script and font, picks fallback fonts per character, and shapes the
@@ -1633,7 +1633,7 @@ diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 +#endif
 diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
 --- a/linux/shell_linux.c	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/shell_linux.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/shell_linux.c	2026-12-31 22:23:56.778775061 -0500
 @@ -3,6 +3,7 @@
  // coalescing event inbox, wake pipe, shared XKB key decoding, scale snapping, headless runner,
  // and public blood_linux_* / blood_ui_* entry points; delegates protocol specifics to
@@ -1754,7 +1754,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
  }
 diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
 --- a/linux/shell_linux.h	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/shell_linux.h	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/shell_linux.h	2026-12-31 22:23:56.778775061 -0500
 @@ -42,7 +42,7 @@
  #include <xkbcommon/xkbcommon-keysyms.h>
  
@@ -1774,7 +1774,7 @@ diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
      bool          is_overlay;
 diff -ruN a/linux/text_linux.c b/linux/text_linux.c
 --- a/linux/text_linux.c	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/text_linux.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/text_linux.c	2026-12-31 22:23:56.778775061 -0500
 @@ -23,7 +23,9 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -1819,7 +1819,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      SizedFont    fonts[FONT_CACHE];
      uint64_t     clock;
      GlyphEntry   glyphs[GLYPH_CAP];
-@@ -123,6 +125,57 @@
+@@ -123,6 +125,62 @@
      ShapeEntry   shapes[SHAPE_CACHE_CAP];
  };
  
@@ -1855,10 +1855,15 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
 +            FcResult res;
 +            FcFontSet *set = FcFontSort(NULL, pat, FcTrue, NULL, &res);
 +            for (int i = 0; set && i < set->nfont && out < 0; i++) {
++                FcPattern *font = set->fonts[i];
++                FcBool pictures = FcFalse;
++                (void)FcPatternGetBool(font, FC_COLOR, 0, &pictures);
++                // Glyphs are drawn in one colour here, so a font made of pictures would only give empty boxes.
++                if (pictures) continue;
 +                FcCharSet *has = NULL;
 +                UiFallbackFile file = { .index = 0 };
-+                if (FcPatternGetCharSet(set->fonts[i], FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, cp)) continue;
-+                if (!ui_fc_copy_file(set->fonts[i], file.path, sizeof file.path, &file.index, NULL)) continue;
++                if (FcPatternGetCharSet(font, FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, cp)) continue;
++                if (!ui_fc_copy_file(font, file.path, sizeof file.path, &file.index, NULL)) continue;
 +                g_fallback[g_fallback_n].file = file;
 +                g_fallback[g_fallback_n].weight = weight;
 +                g_fallback[g_fallback_n].chars = FcCharSetCopy(has);
@@ -1877,7 +1882,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
  static float srgb_to_lin(uint8_t c) {
      float s = (float)c / 255.0f;
      return s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
-@@ -177,10 +230,6 @@
+@@ -177,10 +235,6 @@
      fc_find_family("monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
      fc_find_family("sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
      fc_find_family("monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
@@ -1888,7 +1893,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      if (!t->faces[0].set) {
          fprintf(stderr, "ui text: Fontconfig found no sans-serif face\n");
          ui_text_destroy(t);
-@@ -256,12 +305,17 @@
+@@ -256,12 +310,17 @@
  static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
      // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
      if (!t || size_milli == 0u) return NULL;
@@ -1911,7 +1916,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      }
      float pt = (float)size_milli / 64.0f;
      if (pt < 6.0f) pt = 6.0f;
-@@ -286,7 +340,7 @@
+@@ -286,7 +345,7 @@
      SizedFont *f = &t->fonts[free_ix < FONT_CACHE ? free_ix : cold];
      if (f->used) drop_font(f);
      FT_Face face = NULL;
@@ -1920,7 +1925,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
          FT_Done_Face(face);
          return NULL;
-@@ -421,15 +475,49 @@
+@@ -421,15 +480,49 @@
      return need;
  }
  
@@ -1974,7 +1979,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      bool cacheable = len <= SHAPE_CACHE_MAX_BYTES;
      uint64_t key_hash = 0uLL;
      ShapeEntry *victim = NULL;
-@@ -452,42 +540,11 @@
+@@ -452,42 +545,11 @@
              }
          }
      }
@@ -2022,7 +2027,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      *width_px = w;
      if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS && n == count) {
          size_t glyph_bytes = (size_t)n * sizeof(Shaped);
-@@ -517,6 +574,7 @@
+@@ -517,6 +579,7 @@
      GlyphInst  *out;
      uint32_t    n;
      uint32_t    cap;
@@ -2030,7 +2035,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      // The run's TextRun.shift in pixels and its TextRun.loose: zero for a run at rest.
      float       shift_x, shift_y, loose, zoom, zoom_y;
  } Emit;
-@@ -552,21 +610,24 @@
+@@ -552,21 +615,24 @@
  }
  
  // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
@@ -2059,7 +2064,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      uint32_t keep = n;
      uint32_t ell = 0;
      if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
-@@ -576,13 +637,23 @@
+@@ -576,13 +642,23 @@
          if (ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) ell_adv = (float)f->ft->glyph->advance.x / 64.0f;
          float w = 0.0f;
          keep = 0;
@@ -2085,7 +2090,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      if (keep < n && ell) {
          float pen = ox;
          for (uint32_t i = 0; i < keep; i++) pen += shaped[i].adv;
-@@ -590,9 +661,30 @@
+@@ -590,9 +666,30 @@
      }
  }
  
@@ -2117,7 +2122,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
      float sc = t->scale;
      float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
      float top = tr->rect[1] * sc;
-@@ -617,8 +709,37 @@
+@@ -617,8 +714,37 @@
          while (p1 < len && s[p1] != '\n' && s[p1] != '\r') p1++;
          float pw = 0.0f;
          const Shaped *shaped = NULL;
@@ -2156,7 +2161,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
          do {
              if (line_idx == UINT32_MAX || (em && em->n >= em->cap)) return line_idx;
              if (explicit_pitch) {
-@@ -648,7 +769,7 @@
+@@ -648,7 +774,7 @@
              if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
              if (em) {
                  float ox = box_x;
@@ -2165,7 +2170,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
                  if (al == 1u || al == 2u) {
                      uint32_t trim_start = start, trim_end = end;
                      float lead_w = 0.0f;
-@@ -669,7 +790,7 @@
+@@ -669,7 +795,7 @@
                      ox += ui_align_offset(al, box_w, lw);
                      if (trim_start < end && isfinite(lead_w)) ox -= lead_w;
                  }
@@ -2174,7 +2179,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
              }
              if (!explicit_pitch) base += pitch;
              line_idx++;
-@@ -769,12 +890,9 @@
+@@ -769,12 +895,9 @@
          // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
          if (!clips || !clip_count || *clip_count >= clip_cap) continue;
          if (defer_vclip && em.n >= em.cap) continue;
@@ -2188,7 +2193,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
          const uint8_t *s = text_bytes + tr->byte_off;
          em.zoom = ui_run_scale(tr);
          em.zoom_y = ui_run_scale_y(tr, em.zoom);
-@@ -800,7 +918,7 @@
+@@ -800,7 +923,7 @@
                  f->ascent_px, f->descent_px, f->line_px, f->cap_px);
              if (st == UI_VCLIP_DROP) continue;
              if (st == UI_VCLIP_COUNT && !ui_vclip_apply_count(
@@ -2197,7 +2202,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
          }
          ClipRect want_clip;
          if (!ui_vclip_make_clip(&vp, &want_clip)) continue;
-@@ -819,8 +937,8 @@
+@@ -819,8 +942,8 @@
          };
          uint32_t g_start = em.n;
          uint32_t drawn = 0u;
@@ -2210,7 +2215,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
              continue;
 diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/third_party/ext-session-lock-v1-client-protocol.h
 --- a/linux/third_party/ext-session-lock-v1-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-31 22:23:56.778775061 -0500
 @@ -0,0 +1,684 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2898,7 +2903,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/thir
 +#endif
 diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party/ext-session-lock-v1-protocol.c
 --- a/linux/third_party/ext-session-lock-v1-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-31 22:23:56.778775061 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2999,7 +3004,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party
 +
 diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/third_party/text-input-unstable-v3-client-protocol.h
 --- a/linux/third_party/text-input-unstable-v3-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-31 22:23:56.778775061 -0500
 @@ -0,0 +1,838 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3841,7 +3846,7 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/t
 +#endif
 diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_party/text-input-unstable-v3-protocol.c
 --- a/linux/third_party/text-input-unstable-v3-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-31 22:23:56.778775061 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3942,7 +3947,7 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_pa
 +
 diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
 --- a/linux/ui_linux.h	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/ui_linux.h	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/ui_linux.h	2026-12-31 22:23:56.778775061 -0500
 @@ -157,7 +157,7 @@
  
  // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
@@ -3977,7 +3982,7 @@ diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
  
 diff -ruN a/linux/wayland_files.h b/linux/wayland_files.h
 --- a/linux/wayland_files.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/wayland_files.h	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/wayland_files.h	2026-12-31 22:23:56.778775061 -0500
 @@ -0,0 +1,459 @@
 +// Lists of files on the clipboard and by drag and drop, part of wayland_linux.c.
 +// A list is text: one `file://` address a line. What a drag does is kept as a state, which the program
@@ -4440,7 +4445,7 @@ diff -ruN a/linux/wayland_files.h b/linux/wayland_files.h
 +}
 diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
 --- a/linux/wayland_linux.c	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/wayland_linux.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/wayland_linux.c	2026-12-31 22:23:56.778775061 -0500
 @@ -9,11 +9,16 @@
  #endif
  
@@ -5157,7 +5162,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
  #endif
 diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
 --- a/linux/wayland_stubs.c	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/wayland_stubs.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/wayland_stubs.c	2026-12-31 22:23:56.778775061 -0500
 @@ -13,4 +13,21 @@
      (void)handle;
      return 0;
@@ -5182,7 +5187,7 @@ diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
  #endif
 diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
 --- a/linux/wgpu_linux.c	2026-12-31 21:41:37.000000000 -0500
-+++ b/linux/wgpu_linux.c	2026-12-31 22:09:28.175767191 -0500
++++ b/linux/wgpu_linux.c	2026-12-31 22:23:56.778775061 -0500
 @@ -2243,7 +2243,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
@@ -5366,7 +5371,7 @@ diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
          ui_measure_width_store(
 diff -ruN a/package.blood b/package.blood
 --- a/package.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/package.blood	2026-12-31 22:09:28.175767191 -0500
++++ b/package.blood	2026-12-31 22:23:56.774774903 -0500
 @@ -6,17 +6,16 @@
      caps: []
      test_caps: [.Env, .Fs, .Process, .Stdio]
@@ -5399,7 +5404,7 @@ diff -ruN a/package.blood b/package.blood
              ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
 diff -ruN a/render_plan/package.blood b/render_plan/package.blood
 --- a/render_plan/package.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/render_plan/package.blood	2026-12-31 22:09:28.183767502 -0500
++++ b/render_plan/package.blood	2026-12-31 22:23:56.786775378 -0500
 @@ -2,5 +2,5 @@
  Package {
      name: "ui.render_plan"
@@ -5409,7 +5414,7 @@ diff -ruN a/render_plan/package.blood b/render_plan/package.blood
  }
 diff -ruN a/sem.blood b/sem.blood
 --- a/sem.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/sem.blood	2026-12-31 22:09:28.171767036 -0500
++++ b/sem.blood	2026-12-31 22:23:56.774774903 -0500
 @@ -8,3 +8,5 @@
  pub const DISABLED: u8 = 8u8
  pub const SELECTABLE: u8 = 16u8
@@ -5418,7 +5423,7 @@ diff -ruN a/sem.blood b/sem.blood
 +pub const SECRET: u8 = 64u8
 diff -ruN a/slab/field.blood b/slab/field.blood
 --- a/slab/field.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/slab/field.blood	2026-12-31 22:09:28.171767036 -0500
++++ b/slab/field.blood	2026-12-31 22:23:56.774774903 -0500
 @@ -300,6 +300,10 @@
      shown.ime_cursor = ui.ImeCursor.inactive()
      let carried_scroll = shown.field_scroll
@@ -5452,7 +5457,7 @@ diff -ruN a/slab/field.blood b/slab/field.blood
  @budget(max_heap_allocs: 0)
 diff -ruN a/slab/slab.blood b/slab/slab.blood
 --- a/slab/slab.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/slab/slab.blood	2026-12-31 22:09:28.171767036 -0500
++++ b/slab/slab.blood	2026-12-31 22:23:56.774774903 -0500
 @@ -242,6 +242,8 @@
      live_boxes: Vec<ui.engine.LiveAt> = []
      paints: Vec<ui.engine.PaintAt> = []
@@ -5472,7 +5477,7 @@ diff -ruN a/slab/slab.blood b/slab/slab.blood
      d.canvases.clear()
 diff -ruN a/step.blood b/step.blood
 --- a/step.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/step.blood	2026-12-31 22:09:28.183767502 -0500
++++ b/step.blood	2026-12-31 22:23:56.790775538 -0500
 @@ -1430,6 +1430,10 @@
      h = mix_decl(h, d.tris.len() ^ (d.slides.len() << 32u64))
      h = mix_decl(h, d.live_boxes.len() ^ (d.paints.len() << 32u64))
@@ -5497,7 +5502,7 @@ diff -ruN a/step.blood b/step.blood
      }
 diff -ruN a/ui_host_abi.h b/ui_host_abi.h
 --- a/ui_host_abi.h	2026-12-31 21:41:37.000000000 -0500
-+++ b/ui_host_abi.h	2026-12-31 22:09:28.175767191 -0500
++++ b/ui_host_abi.h	2026-12-31 22:23:56.778775061 -0500
 @@ -123,6 +123,8 @@
  #define UI_KEY_F10        0xF70D
  #define UI_KEY_F11        0xF70E
@@ -5517,7 +5522,7 @@ diff -ruN a/ui_host_abi.h b/ui_host_abi.h
  // EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
 diff -ruN a/wayland.blood b/wayland.blood
 --- a/wayland.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/wayland.blood	2026-12-31 22:09:28.171767036 -0500
++++ b/wayland.blood	2026-12-31 22:23:56.770774745 -0500
 @@ -3,7 +3,8 @@
  
  /// Stacking order, from wallpaper to the topmost overlay.
@@ -5665,7 +5670,7 @@ diff -ruN a/wayland.blood b/wayland.blood
 +}
 diff -ruN a/window/core.blood b/window/core.blood
 --- a/window/core.blood	2026-12-31 21:41:37.000000000 -0500
-+++ b/window/core.blood	2026-12-31 22:09:28.171767036 -0500
++++ b/window/core.blood	2026-12-31 22:23:56.770774745 -0500
 @@ -113,6 +113,7 @@
  pub const HOST_KEY_F10: i32 = 63245
  pub const HOST_KEY_F11: i32 = 63246
