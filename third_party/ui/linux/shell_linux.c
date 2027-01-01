@@ -3,6 +3,7 @@
 // coalescing event inbox, wake pipe, shared XKB key decoding, scale snapping, headless runner,
 // and public blood_linux_* / blood_ui_* entry points; delegates protocol specifics to
 // wayland_linux.c (Wayland xdg-shell + text-input-v3) and x11_linux.c (XCB + RandR).
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "ui_linux.h"
 #include "../ui_ime.h"

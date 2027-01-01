@@ -320,6 +320,8 @@ guest = "Como convidado"
 user = "Nome de usuário"
 domain = "Domínio"
 password = "Senha"
+icon_size = "Tamanho dos ícones"
+no_clipboard = "Não é possível usar a área de transferência"
 
 [files.cut_done]
 one = "{n} item será movido ao colar"

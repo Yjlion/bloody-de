@@ -326,6 +326,8 @@ guest = "كضيف"
 user = "اسم المستخدم"
 domain = "النطاق"
 password = "كلمة المرور"
+icon_size = "حجم الأيقونات"
+no_clipboard = "لا يمكن استخدام الحافظة"
 
 [files.cut_done]
 zero = "لن يُنقل شيء عند اللصق"

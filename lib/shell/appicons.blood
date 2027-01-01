@@ -58,3 +58,85 @@ pub fn AppIcons.offer(mut a: AppIcons, name: str, mut to: Pictures) -> bool need
 pub fn app_icon<Msg>(mut v: ui.View<Msg>, key: str, from: Pictures, name: str, size: f32, ink: ui.Color) {
     if !from.draw(mut v, key, name, size, size) { kit.icon(mut v, key, "app", size, ink); v.decorative() }
 }
+
+/// The icons of kinds of files, for one window. They are all of one size, and can change it.
+pub struct KindIcons {
+    pub icons: AppIcons
+    priv px: u32 = 0
+    priv done: Map<str, bool> = Map.new()
+}
+
+pub fn KindIcons.open(first: str) -> KindIcons needs { ipc.Sock, std.sys.Env, std.sys.Fs } { KindIcons { icons: AppIcons.open(64, first) } }
+
+/// The names an icon theme may have for a kind of file, the best one first.
+fn kind_names(kind: str) -> Vec<str> {
+    if kind == "inode/directory" { return ["folder", "inode-directory"] }
+    let out: Vec<str> = [kind.replace("/", "-")]
+    for (start, name) in [("image/", "image-x-generic"), ("video/", "video-x-generic"), ("audio/", "audio-x-generic"), ("text/", "text-x-generic"), ("font/", "font-x-generic")] { if kind.starts_with(start) { out.push(name.clone()) } }
+    for part in ["zip", "compressed", "archive", "-tar"] { if kind.contains(part) { out.push("package-x-generic"); break } }
+    for (part, name) in [("opendocument.text", "x-office-document"), ("wordprocessing", "x-office-document"), ("spreadsheet", "x-office-spreadsheet"), ("presentation", "x-office-presentation")] { if kind.contains(part) { out.push(name.clone()) } }
+    for name in ["application-octet-stream", "unknown", "text-x-generic"] { out.push(name.clone()) }
+    out
+}
+
+/// Call it after a change of the settings or of the theme's folder.
+pub fn KindIcons.refresh(mut k: KindIcons, first: str) needs { ipc.Sock, std.sys.Env, std.sys.Fs } { if k.icons.refresh(first) { k.done.clear() } }
+
+/// Draws icons for this many pixels from now on. Those already shown stay until they are replaced.
+pub fn KindIcons.resize(mut k: KindIcons, px: u32) { if px != k.px && px > 0 { k.px = px; k.done.clear() } }
+
+/// Call it when the window lost its pictures.
+pub fn KindIcons.forget(mut k: KindIcons) { k.done.clear() }
+
+/// Puts the icon for a kind into `to`, unless it is there.
+pub fn KindIcons.offer(mut k: KindIcons, kind: str, mut to: Pictures) needs { std.sys.Fs } {
+    if k.px == 0 || k.done.lookup_str(kind) is .Some(_) { return }
+    let _ = k.done.put(kind.clone(), true)
+    for name in kind_names(kind) {
+        let Some(path) = k.icons.themes.find(name, k.px.to_u64()) else { continue }
+        if load_picture(path, k.px, k.px) is .Some(img) { to.add(kind, move img); return }
+    }
+}
+
+/// Icons on top of each other, each `step` pixels further down and to the side: the picture of dragged files.
+pub fn KindIcons.pile(k: KindIcons, kinds: [str], px: u32, step: u32) -> Option<image.Image> needs { std.sys.Fs } {
+    if kinds.len() == 0 { return .None }
+    let side = px + step * (kinds.len() - 1).to_u32()
+    let out = image.Image { w: side, h: side, pixels: Vec.filled(side.to_u64() * side.to_u64() * 4, 0) }
+    for n in 0..kinds.len() {
+        // The first one ends up on top.
+        let at = (kinds.len() - 1 - n).to_u32() * step
+        for name in kind_names(kinds[kinds.len() - 1 - n]) {
+            let .Some(path) = k.icons.themes.find(name, px.to_u64()) else { continue }
+            if load_picture(path, px, px) is .Some(img) { lay(mut out, img, at); break }
+        }
+    }
+    .Some(move out)
+}
+
+/// Lays a picture over a partly transparent one.
+fn lay(mut dst: image.Image, src: image.Image, at: u32) {
+    for y in 0u64..src.h.to_u64() {
+        for x in 0u64..src.w.to_u64() {
+            let s = (y * src.w.to_u64() + x) * 4
+            let d = ((y + at.to_u64()) * dst.w.to_u64() + x + at.to_u64()) * 4
+            let a = src.pixels[s + 3].to_u32()
+            let under = dst.pixels[d + 3].to_u32() * (255 - a) / 255
+            if a + under == 0 { continue }
+            for c in 0u64..3u64 { dst.pixels[d + c] = ((src.pixels[s + c].to_u32() * a + dst.pixels[d + c].to_u32() * under) / (a + under)).to_u8() }
+            dst.pixels[d + 3] = (a + under).to_u8()
+        }
+    }
+}
+
+/// Draws the icon for a kind of file, or our symbol if there is none.
+pub fn file_icon<Msg>(mut v: ui.View<Msg>, key: str, from: Pictures, kind: str, size: f32, ink: ui.Color) {
+    if from.draw(mut v, key, kind, size, size) { return }
+    let pad = v.style(ui.Style { pad: ui.Insets.all(std.f32.round(size * 0.12)) })
+    v.col(key, ui.Box { style: pad, w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v => kit.icon(mut v, "symbol", symbol_for(kind), size - std.f32.round(size * 0.12) * 2.0, ink); v.decorative() }
+}
+
+test "icons for kinds of files" {
+    assert kind_names("image/png")[0] == "image-png" && kind_names("image/png")[1] == "image-x-generic"
+    assert kind_names("application/x-compressed-tar").contains("package-x-generic") && kind_names("application/pdf").len() == 4
+}

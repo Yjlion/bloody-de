@@ -2,7 +2,10 @@
 namespace folder
 
 pub enum Act {
-    Press { i: u64, clicks: u32, toggle: bool, range: bool }
+    Press { i: u64, toggle: bool, range: bool, x: f32, y: f32 }
+    /// The pointer moves while the button is down on an entry.
+    Pull { x: f32, y: f32, mods: ui.Mods }
+    Release
     /// A press beside the entries.
     Beside
     Menu { i: Option<u64>, x: f32, y: f32 }
@@ -10,20 +13,66 @@ pub enum Act {
     /// Letters typed to jump to a name.
     Letters(str)
     Wheel { dy: f32, precise: bool }
+    /// Larger or smaller icons, by so many steps; 0 is the usual size.
+    Zoom(i64)
+    /// The wheel with Ctrl.
+    ZoomWheel { dy: f32, precise: bool }
     Order(Sort)
 }
 
 /// What the program has to do about it.
-pub enum Outcome { Nothing, Picked, Open(u64), Menu { i: Option<u64>, x: f32, y: f32 }, Up }
+pub enum Outcome { Nothing, Zoomed, Picked, Open(u64), Menu { i: Option<u64>, x: f32, y: f32 }, Up
+    /// The picked entries are being dragged.
+    Drag(ui.Mods) }
 
-pub const ROW: f32 = 34.0
-pub const CELL_W: f32 = 116.0
-pub const CELL_H: f32 = 122.0
 const HEAD: f32 = 30.0
 
+/// The sizes icons can have, in the grid and in rows, and the usual ones among them.
+pub const GRID_SIZES: [f32; 8] = [48.0, 64.0, 80.0, 96.0, 128.0, 160.0, 208.0, 256.0]
+pub const ROW_SIZES: [f32; 5] = [20.0, 24.0, 32.0, 48.0, 64.0]
+const GRID_USUAL: u64 = 3
+const ROW_USUAL: u64 = 0
+
+/// The width and height of a place in the grid. A picture is as wide as the icons are large, and a little less high.
+fn Listing.cell_w(l: Listing) -> f32 { std.num.max<f32>(l.size + 20.0, 88.0) }
+fn Listing.cell_h(l: Listing) -> f32 { l.picture_h() + 54.0 }
+fn Listing.picture_h(l: Listing) -> f32 { std.f32.round(l.size * 0.71) }
+fn Listing.row_h(l: Listing) -> f32 { std.num.max<f32>(l.row_size + 10.0, 34.0) }
+
+fn nearest(sizes: [f32], size: f32) -> u64 {
+    let best: u64 = 0
+    for i in 0..sizes.len() { if std.f32.abs(sizes[i] - size) < std.f32.abs(sizes[best] - size) { best = i } }
+    best
+}
+
+/// How many sizes the view in use has, and which of them it shows.
+pub fn Listing.levels(l: Listing) -> u64 { if l.grid { GRID_SIZES.len() } else { ROW_SIZES.len() } }
+pub fn Listing.level(l: Listing) -> u64 { if l.grid { nearest(GRID_SIZES, l.size) } else { nearest(ROW_SIZES, l.row_size) } }
+
+/// The size of icons in the view in use.
+pub fn Listing.icon_size(l: Listing) -> f32 { if l.grid { l.size } else { l.row_size } }
+
+/// The size symbols are really drawn at, for loading them.
+pub fn Listing.symbol_size(l: Listing) -> f32 { if l.grid { l.picture_h() } else { l.row_size } }
+
+/// Shows the icons at one of the sizes. What was at the top stays there.
+pub fn Listing.set_level(mut l: Listing, n: u64) {
+    let (first, _) = l.in_view()
+    let shown = l.cursor_shown()
+    if l.grid { l.size = GRID_SIZES[std.num.min<u64>(n, GRID_SIZES.len() - 1)] } else { l.row_size = ROW_SIZES[std.num.min<u64>(n, ROW_SIZES.len() - 1)] }
+    l.scroll = (first / l.across()).to_f32() * l.step()
+    l.limit()
+    if shown { l.reveal() }
+}
+
+fn Listing.cursor_shown(l: Listing) -> bool {
+    let y = (l.cursor / l.across()).to_f32() * l.step()
+    y >= l.scroll - 1.0 && y + l.step() <= l.scroll + l.view_h() + 1.0
+}
+
 /// Entries side by side.
-pub fn Listing.across(l: Listing) -> u64 { if l.grid { std.num.max<u64>(((l.w - 8.0) / CELL_W).to_u64(), 1) } else { 1 } }
-fn Listing.step(l: Listing) -> f32 { if l.grid { CELL_H } else { ROW } }
+pub fn Listing.across(l: Listing) -> u64 { if l.grid { std.num.max<u64>(((l.w - 8.0) / l.cell_w()).to_u64(), 1) } else { 1 } }
+fn Listing.step(l: Listing) -> f32 { if l.grid { l.cell_h() } else { l.row_h() } }
 fn Listing.view_h(l: Listing) -> f32 { std.num.max<f32>(l.h - (if l.grid { 0.0 } else { HEAD }), 10.0) }
 fn Listing.rows(l: Listing) -> u64 { (l.items.len() + l.across() - 1) / l.across() }
 
@@ -64,9 +113,32 @@ fn Listing.typing(l: Listing, now_ns: i64) -> bool { l.typed != "" && now_ns - l
 
 pub fn Listing.act(mut l: Listing, move what: Act, rtl: bool, now_ns: i64) -> Outcome {
     match what {
-        .Press { i, clicks, toggle, range } => {
-            if clicks == 2 && !toggle && !range { return .Open(i) }
+        .Press { i, toggle, range, x, y } => {
+            l.grip = .None
+            l.held = .None
+            if i >= l.items.len() { return .Nothing }
+            // Counted here, because the two presses may reach different parts of the view.
+            let twice = !toggle && !range && l.last is .Some((k, ns)) && k == i && now_ns - ns < 400000000
+            l.last = if twice { .None } else { .Some((i, now_ns)) }
+            if twice { return .Open(i) }
+            l.grip = .Some((x, y))
+            // All that is picked can be dragged by any one of them.
+            if l.items[i].picked && !range { l.held = .Some((i, toggle)); return .Nothing }
             l.pick(i, toggle, range)
+            .Picked
+        }
+        .Pull { x, y, mods } => {
+            let .Some((fx, fy)) = l.grip else { return .Nothing }
+            if std.f32.abs(x - fx) < 6.0 && std.f32.abs(y - fy) < 6.0 { return .Nothing }
+            l.grip = .None
+            l.held = .None
+            l.last = .None
+            if l.count() > 0 { .Drag(mods) } else { .Nothing }
+        }
+        .Release => {
+            l.grip = .None
+            let .Some((i, toggle)) = std.mem.replace(mut l.held, .None) else { return .Nothing }
+            l.pick(i, toggle)
             .Picked
         }
         .Beside => { l.pick_none(); .Picked }
@@ -79,6 +151,19 @@ pub fn Listing.act(mut l: Listing, move what: Act, rtl: bool, now_ns: i64) -> Ou
             l.scroll += if precise { dy } else if dy > 0.0 { l.step() * (if l.grid { 1.0 } else { 3.0 }) } else { 0.0 - l.step() * (if l.grid { 1.0 } else { 3.0 }) }
             l.limit()
             .Nothing
+        }
+        .Zoom(by) => {
+            let now = l.level()
+            l.set_level(if by == 0 { if l.grid { GRID_USUAL } else { ROW_USUAL } } else if by < 0 { now - std.num.min<u64>(now, (0 - by).to_u64()) } else { now + by.to_u64() })
+            .Zoomed
+        }
+        .ZoomWheel { dy, precise } => {
+            // A touchpad sends many small steps.
+            l.pull += if precise { dy / 40.0 } else if dy > 0.0 { 1.0 } else { -1.0 }
+            if std.f32.abs(l.pull) < 1.0 { return .Nothing }
+            let by: i64 = if l.pull > 0.0 { -1 } else { 1 }
+            l.pull = 0.0
+            l.act(.Zoom(by), rtl, now_ns)
         }
         .Order(by) => { l.sort_by_column(by); l.reveal(); .Nothing }
         .Letters(t) => {
@@ -126,10 +211,10 @@ pub fn Listing.act(mut l: Listing, move what: Act, rtl: bool, now_ns: i64) -> Ou
 pub fn Listing.id_of(l: Listing, own: ui.Id, i: u64) -> ui.Id { if l.grid { own.child("rows").index(0).index(i / l.across()).index(i) } else { own.child("rows").index(i) } }
 
 /// The entry at a place in the listing, with `x` counted from where rows begin.
-fn Listing.entry_at(l: Listing, x: f32, y: f32) -> Option<u64> {
+pub fn Listing.entry_at(l: Listing, x: f32, y: f32) -> Option<u64> {
     let from = y + l.scroll - (if l.grid { 0.0 } else { HEAD })
-    if from < 0.0 || x < 0.0 || (l.grid && x >= l.across().to_f32() * CELL_W) { return .None }
-    let i = (from / l.step()).to_u64() * l.across() + (if l.grid { (x / CELL_W).to_u64() } else { 0 })
+    if from < 0.0 || x < 0.0 || (l.grid && x >= l.across().to_f32() * l.cell_w()) { return .None }
+    let i = (from / l.step()).to_u64() * l.across() + (if l.grid { (x / l.cell_w()).to_u64() } else { 0 })
     if i < l.items.len() { .Some(i) } else { .None }
 }
 
@@ -145,7 +230,7 @@ pub fn Listing.prepare(mut l: Listing, tr: i18n.Catalog, today: std.time.Date) n
     for i in from..to { if l.items[i].when == "" { let w = stamp_text(l.items[i], tr, today); l.items[i].when = w } }
 }
 
-pub fn Listing.draw<Msg>(l: Listing, mut v: ui.View<Msg>, key: str, tr: i18n.Catalog, look: kit.Palette, pics: shell.Pictures, send: |move Act| -> Msg) {
+pub fn Listing.draw<Msg>(l: Listing, mut v: ui.View<Msg>, key: str, tr: i18n.Catalog, look: kit.Palette, pics: shell.Pictures, icons: shell.Pictures, send: |move Act| -> Msg) {
     let t = look.colors()
     let across = l.across()
     let wide = l.w > 460.0
@@ -170,8 +255,8 @@ pub fn Listing.draw<Msg>(l: Listing, mut v: ui.View<Msg>, key: str, tr: i18n.Cat
                 v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first: 0, end: 1, anchor: 0, top, sticky: .None, count: 1 }) { mut v =>
                     v.col_ix(0, ui.Box { h: .Hug }) { mut v =>
                         for r in first..end {
-                            v.row_ix(r, ui.Box { h: .Fixed { pt: CELL_H } }) { mut v =>
-                                for i in r * across..std.num.min<u64>((r + 1) * across, l.items.len()) { cell(mut v, l, i, look, pics); item(mut v, l, i, l.items[i].name, { move a => send(move a) }) }
+                            v.row_ix(r, ui.Box { h: .Fixed { pt: l.cell_h() } }) { mut v =>
+                                for i in r * across..std.num.min<u64>((r + 1) * across, l.items.len()) { cell(mut v, l, i, look, pics, icons); item(mut v, l, i, l.items[i].name, { move a => send(move a) }) }
                             }
                         }
                     }
@@ -179,21 +264,23 @@ pub fn Listing.draw<Msg>(l: Listing, mut v: ui.View<Msg>, key: str, tr: i18n.Cat
                 }
             } else {
                 v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: l.rows() }) { mut v =>
-                    for i in first..end { line(mut v, l, i, tr, look, wide); item(mut v, l, i, said(l.items[i], tr), { move a => send(move a) }) }
+                    for i in first..end { line(mut v, l, i, tr, look, icons, wide); item(mut v, l, i, said(l.items[i], tr), { move a => send(move a) }) }
                 }
             }
         }
     }
-    v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel).with(.Key).with(.Text)) { move e =>
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key).with(.Text)) { move e =>
         match e.kind {
-            .Down { button, clicks } => {
+            .Move => if l.grip is .Some(_) { .Send(send(.Pull { x: e.x, y: e.y, mods: e.mods })) } else { .Pass }
+            .Up { .. } | .Cancel => if l.grip is .Some(_) { .Send(send(.Release)) } else { .Pass }
+            .Down { button, .. } => {
                 let i = l.entry_at(if tr.rtl { l.w - e.x } else { e.x }, e.y)
                 if !l.grid && e.y < HEAD { .Pass }
                 else if button is .Right { .Send(send(.Menu { i, x: e.rect.x + e.x, y: e.rect.y + e.y })) }
                 else if !(button is .Left) { .Pass }
-                else if i is .Some(n) { .Send(send(.Press { i: n, clicks, toggle: e.mods.cmd, range: e.mods.shift })) } else { .Send(send(.Beside)) }
+                else if i is .Some(n) { .Send(send(.Press { i: n, toggle: e.mods.cmd, range: e.mods.shift, x: e.x, y: e.y })) } else { .Send(send(.Beside)) }
             }
-            .Wheel { dy, precise, .. } => .Send(send(.Wheel { dy, precise }))
+            .Wheel { dy, precise, .. } => .Send(send(if e.mods.cmd { .ZoomWheel { dy, precise } } else { .Wheel { dy, precise } }))
             .Key { key: k, .. } => if takes(k, e.mods) { .Send(send(.Key { key: k, mods: e.mods })) } else { .Pass }
             .Text { text } => .Send(send(.Letters(text)))
             _ => .Pass
@@ -207,8 +294,12 @@ fn item<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, name: str, send: |move Act
     v.describe(if l.items[i].picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     // Only the entry under the cursor takes the keyboard, so Tab leaves the list with one press.
     if i != l.cursor { return }
-    v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
+    // What has a handler gets the left button too, instead of the view around it.
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Key).with(.Text)) { move e =>
         match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(send(.Press { i, toggle: e.mods.cmd, range: e.mods.shift, x: e.x, y: e.y })) } else { .Pass }
+            .Move => if l.grip is .Some(_) { .Send(send(.Pull { x: e.x, y: e.y, mods: e.mods })) } else { .Pass }
+            .Up { .. } | .Cancel => if l.grip is .Some(_) { .Send(send(.Release)) } else { .Pass }
             .Key { key: k, .. } => if takes(k, e.mods) { .Send(send(.Key { key: k, mods: e.mods })) } else { .Pass }
             .Text { text } => .Send(send(.Letters(text)))
             _ => .Pass
@@ -227,22 +318,23 @@ fn heading<Msg>(mut v: ui.View<Msg>, key: str, label: str, l: Listing, by: Sort,
 /// What a row says to a screen reader.
 fn said(e: Entry, tr: i18n.Catalog) -> str { if e.dir { "${e.name}, ${tr.t("files.folder")}" } else { "${e.name}, ${tr.size(e.size)}" } }
 
-fn back(e: Entry, look: kit.Palette) -> ui.Style {
+fn back(e: Entry, aimed: bool, look: kit.Palette) -> ui.Style {
     let t = look.colors()
+    if aimed { return ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, look.accent, 0.2)), radius: 6.0, color: .Some(t.text), border_w: 2.0, border: .Some(look.accent) } }
     let bg = if e.picked { ui.Color.over_srgb(t.bg, look.accent, 0.35) } else { t.bg }
     ui.Style { bg: .Some(bg), hover_bg: .Some(if e.picked { ui.Color.over_srgb(t.bg, look.accent, 0.42) } else { ui.Color.over_srgb(t.bg, t.text, 0.06) }), radius: 6.0, color: .Some(t.text) }
 }
 
-fn line<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, tr: i18n.Catalog, look: kit.Palette, wide: bool) {
+fn line<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, tr: i18n.Catalog, look: kit.Palette, icons: shell.Pictures, wide: bool) {
     let e = l.items[i]
     let t = look.colors()
-    v.stack_ix(i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
-        let own = v.style(back(e, look))
+    v.stack_ix(i, ui.Box { h: .Fixed { pt: l.row_h() } }) { mut v =>
+        let own = v.style(back(e, l.aim is .Some(a) && a == i, look))
         v.col("entry", ui.Box { style: own, h: .Fill }) { mut v => v.spacer("fill", .Fill, .Fill) }
         let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 } })
         v.row("over", ui.Box { style: pad, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
             v.decorative()
-            kit.icon(mut v, "icon", shell.symbol_for(e.kind), 18.0, if e.dir { look.accent_text() } else { t.muted })
+            shell.file_icon(mut v, "icon", icons, e.kind, l.row_size, if e.dir { look.accent_text() } else { t.muted })
             v.text_box("name", e.name, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
             let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
             v.text_box("size", if e.dir { "" } else { tr.size(e.size) }, .Fixed { pt: 80.0 }, .Fixed { pt: 20.0 }, small)
@@ -251,19 +343,16 @@ fn line<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, tr: i18n.Catalog, look: ki
     }
 }
 
-fn cell<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, look: kit.Palette, pics: shell.Pictures) {
+fn cell<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, look: kit.Palette, pics: shell.Pictures, icons: shell.Pictures) {
     let e = l.items[i]
     let t = look.colors()
-    v.stack_ix(i, ui.Box { w: .Fixed { pt: CELL_W }, h: .Fill }) { mut v =>
-        let own = v.style(back(e, look))
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: l.cell_w() }, h: .Fill }) { mut v =>
+        let own = v.style(back(e, l.aim is .Some(a) && a == i, look))
         v.col("entry", ui.Box { style: own, h: .Fill }) { mut v => v.spacer("fill", .Fill, .Fill) }
         let pad = v.style(ui.Style { pad: ui.Insets { left: 6.0, right: 6.0, top: 8.0, bottom: 4.0 } })
         v.col("over", ui.Box { style: pad, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
             v.decorative()
-            if !pics.draw(mut v, "picture", e.path, 96.0, 68.0) {
-                let mid = v.style(ui.Style { pad: ui.Insets.xy(22.0, 8.0) })
-                v.col("holder", ui.Box { style: mid, w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 68.0 } }) { mut v => kit.icon(mut v, "icon", shell.symbol_for(e.kind), 52.0, if e.dir { look.accent_text() } else { t.muted }) }
-            }
+            if !pics.draw(mut v, "picture", e.path, l.size, l.picture_h()) { shell.file_icon(mut v, "icon", icons, e.kind, l.picture_h(), if e.dir { look.accent_text() } else { t.muted }) }
             v.text_box("name", e.name, .Fill, .Fixed { pt: 34.0 }, v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center) }))
         }
     }
@@ -272,7 +361,7 @@ fn cell<Msg>(mut v: ui.View<Msg>, l: Listing, i: u64, look: kit.Palette, pics: s
 test "keys move through a grid and scroll it" {
     let l = Listing { grid: true }
     for i in 0u64..50u64 { l.items.push(Entry { path: "/$i", name: "$i" }) }
-    l.resize(8.0 + CELL_W * 4.0, CELL_H * 2.0)
+    l.resize(8.0 + l.cell_w() * 4.0, l.cell_h() * 2.0)
     let none = ui.Mods {}
     let _ = l.act(.Key { key: .Down, mods: none }, false, 0); assert l.cursor == 0 && l.count() == 1
     let _ = l.act(.Key { key: .Down, mods: none }, false, 0); assert l.cursor == 4
@@ -282,6 +371,49 @@ test "keys move through a grid and scroll it" {
     let _ = l.act(.Letters("1"), false, 5000000000); assert l.cursor == 1
     let _ = l.act(.Letters("7"), false, 5100000000); assert l.cursor == 17
     assert l.act(.Key { key: .Enter, mods: none }, false, 0) is .Open(17)
-    l.scroll = CELL_H; assert l.entry_at(CELL_W * 1.5, 10.0) is .Some(5) && l.entry_at(CELL_W * 4.0 + 3.0, 10.0) is .None && l.entry_at(3.0, CELL_H * 11.5) is .Some(48) && l.entry_at(CELL_W * 2.5, CELL_H * 11.5) is .None
+    let (cw, ch) = (l.cell_w(), l.cell_h())
+    l.scroll = ch; assert l.entry_at(cw * 1.5, 10.0) is .Some(5) && l.entry_at(cw * 4.0 + 3.0, 10.0) is .None && l.entry_at(3.0, ch * 11.5) is .Some(48) && l.entry_at(cw * 2.5, ch * 11.5) is .None
     let _ = l.act(.Key { key: .Home, mods: ui.Mods { shift: true } }, false, 0); assert l.count() == 18
+}
+
+test "larger icons keep what is in view" {
+    let l = Listing { grid: true }
+    for i in 0u64..200u64 { l.items.push(Entry { path: "/$i", name: "$i" }) }
+    l.resize(8.0 + 116.0 * 5.0, 400.0)
+    assert l.across() == 5 && l.level() == 3
+    l.pick(100)
+    let (from, _) = l.in_view()
+    assert l.act(.Zoom(1), false, 0) is .Zoomed
+    let (a, b) = l.in_view()
+    assert l.icon_size() == 128.0 && l.across() == 3 && a <= 100 && b > 100 && from > 0
+    let _ = l.act(.Zoom(-20), false, 0); assert l.level() == 0
+    let _ = l.act(.Zoom(20), false, 0); assert l.level() == 7 && l.across() == 2
+    let _ = l.act(.Zoom(0), false, 0); assert l.level() == 3
+    assert l.act(.ZoomWheel { dy: -10.0, precise: true }, false, 0) is .Nothing
+    assert l.act(.ZoomWheel { dy: -35.0, precise: true }, false, 0) is .Zoomed && l.level() == 4
+    l.grid = false
+    assert l.levels() == 5 && l.icon_size() == 20.0
+    l.set_level(99); assert l.icon_size() == 64.0
+}
+
+fn press(i: u64, toggle: bool) -> Act { .Press { i, toggle, range: false, x: 50.0, y: 50.0 } }
+
+test "dragging starts with what is picked" {
+    let l = Listing { grid: true }
+    for i in 0u64..9u64 { l.items.push(Entry { path: "/$i", name: "$i" }) }
+    l.resize(600.0, 400.0)
+    let none = ui.Mods {}
+    let _ = l.act(press(2, false), false, 0)
+    let _ = l.act(.Release, false, 0)
+    let _ = l.act(press(3, true), false, 0); assert l.count() == 2
+    let _ = l.act(.Release, false, 0); assert l.count() == 2
+    // A press on one of two keeps both until the button is let go.
+    assert l.act(press(2, false), false, 0) is .Nothing && l.count() == 2
+    assert l.act(.Pull { x: 53.0, y: 50.0, mods: none }, false, 0) is .Nothing
+    assert l.act(.Pull { x: 53.0, y: 57.0, mods: none }, false, 0) is .Drag(_) && l.count() == 2
+    assert l.act(.Release, false, 0) is .Nothing && l.count() == 2
+    let _ = l.act(press(2, false), false, 0)
+    assert l.act(.Release, false, 0) is .Picked && l.count() == 1
+    assert l.act(press(2, false), false, 300000000) is .Open(2)
+    assert l.act(press(2, false), false, 350000000) is .Nothing && l.act(press(2, false), false, 900000000) is .Nothing
 }

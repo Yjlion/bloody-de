@@ -320,6 +320,8 @@ guest = "En tant qu’invité"
 user = "Nom d’utilisateur"
 domain = "Domaine"
 password = "Mot de passe"
+icon_size = "Taille des icônes"
+no_clipboard = "Le presse-papiers ne peut pas être utilisé"
 
 [files.cut_done]
 one = "{n} élément sera déplacé lors du collage"

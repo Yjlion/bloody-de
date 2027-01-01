@@ -320,6 +320,8 @@ guest = "כאורח"
 user = "שם משתמש"
 domain = "תחום"
 password = "סיסמה"
+icon_size = "גודל הסמלים"
+no_clipboard = "לא ניתן להשתמש בלוח"
 
 [files.cut_done]
 one = "פריט אחד יועבר בהדבקה"

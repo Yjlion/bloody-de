@@ -2,6 +2,7 @@
 # Opens each program under tests/headless.sh, uses it, and takes pictures. BIN holds the programs.
 # LOOK=1 with UI_LANG, MODE, ACCENT and TAG only takes pictures.
 set -u
+labwc=${XDG_CONFIG_HOME:-}/labwc
 export XDG_CONFIG_HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) HOME=$(mktemp -d)
 out=${LOGS:-/tmp}; tag=${TAG:-}; code=0
 mkdir -p "$XDG_CONFIG_HOME/bloody-de"
@@ -239,6 +240,58 @@ files() {
     "$BIN/bloody-files" --choose-program "$dir/arrived.txt" & p=$!; sleep 1.5; has bloody-files Tester; tree bloody-files; shot files-with; kill $p
 }
 
+# Dragging and copying files: inside the window, and to and from a GTK program.
+drag() {
+    dir=$HOME/work; mkdir -p "$dir/Box" "$dir/Zoo" "$HOME/Documents"; got=$out/drag-gtk.txt; rm -f "$got"
+    printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    for i in 1 2 3 4; do echo "page $i" > "$dir/page $i.txt"; done; echo gtk > "$HOME/from gtk.txt"
+    cat > "$labwc/rc.xml" <<'XML'
+<labwc_config><windowRules>
+<windowRule title="GTK target"><action name="MoveTo" x="900" y="100"/></windowRule>
+<windowRule identifier="*bloody-files*"><action name="MoveTo" x="10" y="30"/><action name="ResizeTo" width="840" height="640"/></windowRule>
+</windowRules></labwc_config>
+XML
+    pkill -HUP labwc; sleep 0.5
+    python3 tests/drag.py "$got" "$HOME/from gtk.txt" & gtk=$!; sleep 1
+    "$BIN/bloody-files" "$dir" & p=$!; sleep 1.5; shot drag-start
+    row() { echo "300,$(python3 tests/a11y.py bloody-files --where 11 57 "$1" | cut -d, -f2)"; }
+    side() { echo "100,$(python3 tests/a11y.py bloody-files --where 11 57 "$1" | cut -d, -f2)"; }
+    # A file onto a folder moves, and undo takes it back.
+    $PROBE pointer 1280x720 +$(row "page 1.txt, 7 bytes") m320,300 m330,310 w200 m$(row "Box, folder") w1500 & d=$!; sleep 2.2; shot drag-over; wait $d
+    $PROBE pointer 1280x720 -$(row "Box, folder") w500; [ -e "$dir/Box/page 1.txt" ] && [ ! -e "$dir/page 1.txt" ] || fail "dragging onto a folder"
+    keys +29 44 -29 w500; [ -e "$dir/page 1.txt" ] || fail "taking a drag back"
+    # Two files onto a place at the side.
+    $PROBE type 'page 2'; keys w100 +42 108 -42 w200; has bloody-files "2 selected"
+    $PROBE pointer 1280x720 +$(row "page 2.txt, 7 bytes") m320,300 m200,250 w100 m$(side Documents) w300 -$(side Documents) w600
+    [ -e "$HOME/Documents/page 2.txt" ] && [ -e "$HOME/Documents/page 3.txt" ] && [ ! -e "$dir/page 2.txt" ] || fail "dragging two files to a place: $(ls "$dir" "$HOME/Documents")"
+    # The trash, and a place that does nothing.
+    $PROBE pointer 1280x720 +$(row "page 4.txt, 7 bytes") m320,300 w100 m$(side Trash) w300 -$(side Trash) w600; [ ! -e "$dir/page 4.txt" ] && [ -e "$XDG_DATA_HOME/Trash/files/page 4.txt" ] || fail "dragging to the trash"
+    $PROBE pointer 1280x720 +$(row "page 1.txt, 7 bytes") m320,300 m400,450 w200 -400,450 w500; [ -e "$dir/page 1.txt" ] && [ ! -e "$dir/page 1 (2).txt" ] || fail "dropping a file where it is"
+    # Ctrl copies.
+    one=$(row "page 1.txt, 7 bytes"); zoo=$(row "Zoo, folder"); keys +29 w2500 -29 & k=$!; sleep 0.5; $PROBE pointer 1280x720 "+$one" m320,300 w100 "m$zoo" w300 "-$zoo" w600; wait $k
+    [ -e "$dir/page 1.txt" ] && [ -e "$dir/Zoo/page 1.txt" ] || fail "copying with Ctrl: $(ls "$dir" "$dir/Zoo")"
+    # To and from the GTK program.
+    $PROBE pointer 1280x720 +$(row "page 1.txt, 7 bytes") m320,300 w100 m880,250 m1000,220 w300 -1000,220 w500; grep "^dropped .*work/page%201.txt" "$got" > /dev/null || fail "GTK got no file"
+    $PROBE pointer 1280x720 +1000,220 m990,240 m960,260 m880,300 w100 m$(row "Box, folder") w400 -$(row "Box, folder") w700; [ "$(cat "$dir/Box/from gtk.txt" 2>/dev/null)" = gtk ] || fail "no file came from GTK"
+    # The clipboard, in both directions.
+    $PROBE pointer 1280x720 $(row "page 1.txt, 7 bytes") w200; keys +29 46 -29 w200; $PROBE pointer 1280x720 1000,110 w300; keys 47 w500; grep "^pasted 'copy.nfile://.*page%201.txt' file://" "$got" > /dev/null || fail "GTK pasted no copied file"
+    $PROBE pointer 1280x720 $(row "page 1.txt, 7 bytes") w200; keys +29 45 -29 w200; $PROBE pointer 1280x720 1000,110 w300; keys 47 w500; grep "^pasted 'cut.nfile://.*page%201.txt' file://" "$got" > /dev/null || fail "GTK pasted no cut file"
+    echo gtk > "$HOME/from gtk.txt"; keys 46 w400; $PROBE pointer 1280x720 400,450 w200; keys +29 47 -29 w900; [ "$(cat "$dir/from gtk.txt" 2>/dev/null)" = gtk ] && [ -e "$HOME/from gtk.txt" ] || fail "pasting a file copied by GTK"
+    mv "$dir/from gtk.txt" "$dir/Zoo/"; $PROBE pointer 1280x720 1000,110 w300; keys 45 w400; $PROBE pointer 1280x720 400,450 w200; keys +29 47 -29 w900; [ "$(cat "$dir/from gtk.txt" 2>/dev/null)" = gtk ] && [ ! -e "$HOME/from gtk.txt" ] || fail "pasting a file cut by GTK"
+    # Two clicks open a folder, also when it was picked before.
+    $PROBE pointer 1280x720 $(row "Zoo, folder") w700 $(row "Zoo, folder") w10 $(row "Zoo, folder") w500; has bloody-files "2 items"; lacks bloody-files "Box, folder"
+    # From the desktop into a window, back to the desktop, and a copy that needs the file manager.
+    mkdir -p "$HOME/Desktop/Shelf"; printf 'XDG_DESKTOP_DIR="$HOME/Desktop"\n' >> "$XDG_CONFIG_HOME/user-dirs.dirs"; echo desk > "$HOME/Desktop/desk.txt"; echo other > "$dir/Zoo/desk.txt"
+    kill $p $gtk; sleep 0.3; sed -i 's/x="10"/x="400"/' "$labwc/rc.xml"; pkill -HUP labwc; sleep 0.3
+    PATH="$(realpath "$BIN"):$PATH" "$BIN/bloody-desktop" & desk=$!; "$BIN/bloody-files" "$dir" & p=$!; sleep 2; shot drag-desk
+    $PROBE pointer 1280x720 +60,150 m70,170 m300,300 w100 m700,600 w300 -700,600 w500; [ -e "$dir/desk.txt" ] && [ ! -e "$HOME/Desktop/desk.txt" ] || fail "dragging from the desktop"
+    $PROBE pointer 1280x720 +700,"$(row "desk.txt, 5 bytes" | cut -d, -f2)" m690,400 w100 m300,300 m60,60 w1500 -60,60 w500 & d=$!; sleep 1.8; shot drag-shelf; wait $d
+    [ -e "$HOME/Desktop/Shelf/desk.txt" ] && [ ! -e "$dir/desk.txt" ] || fail "dragging onto a folder on the desktop"
+    kill $p; sleep 0.3; "$BIN/bloody-files" "$HOME/Desktop/Shelf" & p=$!; sleep 1.2; mkdir "$HOME/Desktop/Shelf/in"; echo first > "$HOME/Desktop/desk.txt"; sleep 0.6
+    $PROBE pointer 1280x720 +700,"$(row "desk.txt, 5 bytes" | cut -d, -f2)" m690,400 w100 m300,300 m60,500 w300 -60,500 w1600; shot drag-ask; kill $p; sleep 0.3; has bloody-files "Already there"; pkill -f 'bloody-files --into'
+    kill $desk; cat "$got"
+}
+
 click() { $PROBE pointer 1280x720 "$(python3 tests/a11y.py bloody-settings --where 180 43 "$1")" w200; }
 who=bloody-settings
 press() { python3 tests/a11y.py $who --press "$@" || fail "pressing $*"; }
@@ -398,6 +451,6 @@ flatpaks() {
     kill $p $mock; who=bloody-settings
 }
 
-for app in ${APPS:-calc view edit terminal files settings admin packages flatpaks}; do $app; done
+for app in ${APPS:-calc view edit terminal files drag settings admin packages flatpaks}; do $app; done
 [ $code = 0 ] && echo "ok: apps"
 exit $code

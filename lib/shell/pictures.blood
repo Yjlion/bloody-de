@@ -45,6 +45,9 @@ pub fn Pictures.add(mut p: Pictures, name: str, move img: image.Image) { p.ready
 
 pub fn Pictures.waiting(p: Pictures) -> bool { p.ready.len() > 0 }
 
+/// How many pictures the window holds.
+pub fn Pictures.count(p: Pictures) -> u64 { p.slots.len() }
+
 /// Whether `name` was added, even if it is not in the window yet.
 pub fn Pictures.knows(p: Pictures, name: str) -> bool {
     if p.slots.lookup_str(name) is .Some(_) { return true }

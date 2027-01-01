@@ -9,6 +9,8 @@ UI_LINUX_DEP_LIB("wayland-client");
 #endif
 
 #include <signal.h>
+#include <stdatomic.h>
+#include <sys/eventfd.h>
 
 #include "protocols/wlr-layer-shell-unstable-v1-client-protocol.h"
 // The host and its standalone smoke driver both build this backend via shell_linux.c.
@@ -100,8 +102,8 @@ uint64_t blood_linux_session_unlock(uint64_t handle) {
 #endif
 
 #define WL_CLIP_MAX                   (4u * 1024u * 1024u)
-#define WL_CLIP_TIMEOUT_NS            100000000uLL
-#define WL_CLIP_HARD_TIMEOUT_NS       500000000uLL
+#define WL_CLIP_TIMEOUT_NS            1000000000uLL
+#define WL_CLIP_HARD_TIMEOUT_NS       3000000000uLL
 #define WL_CLIP_WRITE_TIMEOUT_NS      500000000uLL
 #define WL_CLIP_WRITE_HARD_TIMEOUT_NS 2000000000uLL
 #define WL_CLIP_POLL_SLICE_MS         50uLL
@@ -114,7 +116,28 @@ typedef struct WlClipOffer {
     char                  mime[WL_CLIP_MIME_CAP];
     int                   rank;
     uint64_t              self_token;
+    uint32_t              kinds;
 } WlClipOffer;
+
+// What an offer of files comes as.
+enum { WL_FILES_URIS = 1u, WL_FILES_GNOME = 2u, WL_FILES_KDE = 4u, WL_FILES_OWN = 8u };
+enum { WL_DRAG_NONE, WL_DRAG_OVER, WL_DRAG_DROPPED };
+enum { WL_DRAG_SRC_NONE, WL_DRAG_SRC_ACTIVE, WL_DRAG_SRC_DONE, WL_DRAG_SRC_CANCELLED };
+typedef struct WlFilesRead WlFilesRead;
+
+// Files dragged over a window, and out of it.
+typedef struct WlDrag {
+    int                    fd;
+    bool                   has_fd;
+    bool                   replied;
+    uint32_t               serial, phase, kinds, action, want;
+    double                 x, y;
+    WlFilesRead           *read;
+    struct wl_data_source *src;
+    struct wl_surface     *icon;
+    struct wl_buffer      *icon_buf;
+    uint32_t               source;
+} WlDrag;
 
 typedef struct WlClipState {
     LinuxShell                    *owner;
@@ -142,6 +165,15 @@ typedef struct WlClipState {
     uint8_t                       *pend;
     size_t                         pend_len;
     uint64_t                       pend_ns;
+    // The same selection as a list of files, kept and dropped with `buf`.
+    uint8_t                       *files;
+    size_t                         files_len;
+    bool                           files_cut;
+    uint32_t                       sel_kinds;
+    struct wl_shm                 *shm;
+    uint32_t                       press_serial;
+    bool                           has_press;
+    WlDrag                         drag;
 } WlClipState;
 
 static pthread_mutex_t g_wl_clip_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -150,6 +182,15 @@ static uint64_t        g_wl_clip_nonce = 0uLL;
 
 UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
+
+static uint32_t wl_files_kind(const char *mime);
+static uint8_t *wl_files_render(const char *mime, const uint8_t *list, size_t len, bool cut, size_t *out_len);
+static void wl_files_forget(WlClipState *cs);
+static void wl_files_drop_state(WlClipState *cs);
+static void wl_drag_tell(WlClipState *cs);
+static void wl_drag_read(WlClipState *cs);
+static void wl_drag_over(WlClipState *cs, bool finish);
+static void wl_drag_point(WlClipState *cs, wl_fixed_t x, wl_fixed_t y);
 
 // Caller holds g_wl_clip_mu.
 static WlClipState *wl_clip_find_locked(const LinuxShell *s) {
@@ -220,6 +261,8 @@ static WlClipState *wl_clip_acquire(LinuxShell *s) {
 
 static void wl_clip_release(const LinuxShell *s) {
     if (!s) return;
+    WlClipState *own = wl_clip_find(s);
+    if (own) wl_files_drop_state(own);
     pthread_mutex_lock(&g_wl_clip_mu);
     for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
         if (g_wl_clip[i].owner == s) {
@@ -235,6 +278,14 @@ static void wl_clip_set_serial(const LinuxShell *s, uint32_t ser) {
     if (!cs) return;
     cs->last_serial = ser;
     cs->has_serial = true;
+}
+
+// The serial a drag needs: that of the press it starts with.
+static void wl_clip_set_press(const LinuxShell *s, uint32_t ser) {
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs) return;
+    cs->press_serial = ser;
+    cs->has_press = true;
 }
 
 static int wl_clip_mime_rank(const char *mime) {
@@ -393,8 +444,10 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
     WlClipState *cs = (WlClipState *)d;
     if (!cs || !offer || !mime) return;
     uint64_t tok = wl_clip_parse_self_mime(mime);
+    uint32_t kind = wl_files_kind(mime);
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer == offer) {
+            cs->pending_offers[i].kinds |= kind;
             if (tok != 0uLL) cs->pending_offers[i].self_token = tok;
             else wl_clip_record_mime(
                 cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime
@@ -403,12 +456,18 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
         }
     }
     if (cs->sel_offer == offer) {
+        cs->sel_kinds |= kind;
         if (tok != 0uLL) cs->sel_token = tok;
         else wl_clip_record_mime(cs->sel_mime, WL_CLIP_MIME_CAP, &cs->sel_rank, mime);
     }
 }
 static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
-static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) {
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs || cs->dnd_offer != o) return;
+    cs->drag.action = a == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY ? 1u : a == WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE ? 2u : 0u;
+    wl_drag_tell(cs);
+}
 static const struct wl_data_offer_listener wl_clip_offer_l = {
     .offer = wl_clip_offer_ev,
     .source_actions = wl_clip_offer_src_actions,
@@ -416,13 +475,15 @@ static const struct wl_data_offer_listener wl_clip_offer_l = {
 };
 
 static bool wl_clip_take_pending(
-    WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out, uint64_t *token_out
+    WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out, uint64_t *token_out,
+    uint32_t *kinds_out
 ) {
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer == id) {
             if (mime_out) memcpy(mime_out, cs->pending_offers[i].mime, WL_CLIP_MIME_CAP);
             if (rank_out) *rank_out = cs->pending_offers[i].rank;
             if (token_out) *token_out = cs->pending_offers[i].self_token;
+            if (kinds_out) *kinds_out = cs->pending_offers[i].kinds;
             memset(&cs->pending_offers[i], 0, sizeof(cs->pending_offers[i]));
             return true;
         }
@@ -450,29 +511,49 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
 }
 
 static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
-    (void)dev; (void)sf; (void)x; (void)y;
+    (void)dev; (void)sf;
     WlClipState *cs = (WlClipState *)d;
     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
-    if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
+    wl_drag_over(cs, false);
     cs->dnd_offer = id;
-    if (id) {
-        (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL);
-        wl_data_offer_accept(id, ser, NULL);
-    }
+    if (!id) return;
+    uint32_t kinds = 0u;
+    (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL, &kinds);
+    wl_data_offer_accept(id, ser, NULL);
+    // Only programs that asked for news of drags take files.
+    if (!cs->drag.has_fd || !(kinds & WL_FILES_URIS)) return;
+    cs->drag.kinds = kinds;
+    cs->drag.serial = ser;
+    cs->drag.replied = false;
+    cs->drag.phase = WL_DRAG_OVER;
+    wl_drag_point(cs, x, y);
+    wl_drag_read(cs);
+    wl_drag_tell(cs);
 }
 
 static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
     (void)dev;
     WlClipState *cs = (WlClipState *)d;
-    if (cs && cs->dnd_offer) {
-        wl_data_offer_destroy(cs->dnd_offer);
-        cs->dnd_offer = NULL;
-    }
+    // Some compositors send this after a drop too, when the files are still needed.
+    if (!cs || cs->drag.phase == WL_DRAG_DROPPED) return;
+    wl_drag_over(cs, false);
+    wl_drag_tell(cs);
 }
 static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
-    (void)d; (void)dev; (void)tm; (void)x; (void)y;
+    (void)dev; (void)tm;
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs || cs->drag.phase != WL_DRAG_OVER) return;
+    wl_drag_point(cs, x, y);
+    wl_drag_tell(cs);
 }
-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
+    (void)dev;
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs) return;
+    if (cs->drag.phase == WL_DRAG_OVER && cs->drag.want != 0u) cs->drag.phase = WL_DRAG_DROPPED;
+    else wl_drag_over(cs, false);
+    wl_drag_tell(cs);
+}
 
 static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
     (void)dev;
@@ -483,9 +564,10 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
     cs->sel_mime[0] = '\0';
     cs->sel_rank = 0;
     cs->sel_token = 0uLL;
+    cs->sel_kinds = 0u;
     if (id) {
         cs->sel_offer = id;
-        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, &cs->sel_token);
+        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, &cs->sel_token, &cs->sel_kinds);
     }
     pthread_mutex_lock(&g_wl_clip_mu);
     wl_clip_clear_pend(cs);
@@ -494,6 +576,7 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
         free(cs->buf);
         cs->buf = NULL;
         cs->len = 0u;
+        wl_files_forget(cs);
     }
     pthread_mutex_unlock(&g_wl_clip_mu);
 }
@@ -674,7 +757,11 @@ static void wl_clip_ds_send(void *d, struct wl_data_source *src, const char *mim
     WlClipState *cs = (WlClipState *)d;
     uint8_t *snap = NULL;
     size_t snap_len = 0u;
-    if (cs && src && fd >= 0 && wl_clip_mime_rank(mime) > 0) {
+    if (cs && src && fd >= 0 && mime && wl_files_kind(mime) != 0u) {
+        pthread_mutex_lock(&g_wl_clip_mu);
+        if (cs->src == src) snap = wl_files_render(mime, cs->files, cs->files_len, cs->files_cut, &snap_len);
+        pthread_mutex_unlock(&g_wl_clip_mu);
+    } else if (cs && src && fd >= 0 && wl_clip_mime_rank(mime) > 0) {
         pthread_mutex_lock(&g_wl_clip_mu);
         if (cs->src == src && cs->buf && cs->len > 0u) {
             snap = malloc(cs->len);
@@ -705,6 +792,7 @@ static void wl_clip_ds_cancelled(void *d, struct wl_data_source *src) {
             free(cs->buf);
             cs->buf = NULL;
             cs->len = 0u;
+            wl_files_forget(cs);
             destroy = true;
         }
         pthread_mutex_unlock(&g_wl_clip_mu);
@@ -944,6 +1032,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
     (void)p; (void)t;
     LinuxShell *s = d;
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED && button == 0x110u) wl_clip_set_press(s, ser);
     uint32_t btn = 0u;
     if (wayland_button_code(button, &btn)) {
         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
@@ -1010,6 +1099,7 @@ static void touch_down(void *d, struct wl_touch *t, uint32_t ser, uint32_t ms, s
     WaylandRegistry *reg = wayland_registry(s);
     if (!reg || reg->touch_active || !sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
     wl_clip_set_serial(s, ser);
+    wl_clip_set_press(s, ser);
     double us = (double)ui_scale_of(s);
     reg->touch_id = id;
     reg->touch_active = true;
@@ -1517,13 +1607,16 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         WlClipState *cs = wl_clip_find(s);
         if (cs && !cs->mgr) {
-            uint32_t bind_ver = ver < 2u ? ver : 2u;
+            uint32_t bind_ver = ver < 3u ? ver : 3u;
             cs->mgr = wl_registry_bind(reg, name, &wl_data_device_manager_interface, bind_ver);
             if (cs->mgr) {
                 cs->mgr_ver = bind_ver;
                 wl_clip_ensure_device(s);
             }
         }
+    } else if (strcmp(iface, wl_shm_interface.name) == 0) {
+        WlClipState *cs = wl_clip_find(s);
+        if (cs && !cs->shm) cs->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat) {
         uint32_t bind_ver = ver < 5u ? ver : 5u;
         s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, bind_ver);
@@ -2018,7 +2111,7 @@ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor ne
 }
 #endif
 
-UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes) {
+static uint64_t wl_clip_write(LinuxShell *s, const uint8_t *text, size_t nbytes, const uint8_t *files, size_t files_len, bool cut) {
     if (!s || !s->wl_dpy || (nbytes > 0u && !text) || nbytes > WL_CLIP_MAX) return 0uLL;
     if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }
     WlClipState *cs = wl_clip_find(s);
@@ -2030,6 +2123,7 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
         free(cs->buf);
         cs->buf = NULL;
         cs->len = 0u;
+        wl_files_forget(cs);
         cs->owns_sel = false;
         cs->has_local = false;
         cs->src_token = 0uLL;
@@ -2079,6 +2173,9 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
     uint8_t *dup = malloc(nbytes);
     if (!dup) return 0uLL;
     memcpy(dup, text, nbytes);
+    uint8_t *list = files ? malloc(files_len) : NULL;
+    if (files && !list) { free(dup); return 0uLL; }
+    if (list) memcpy(list, files, files_len);
     struct wl_data_source *nsrc = NULL;
     uint64_t tok = 0uLL;
     if (src_q) {
@@ -2086,6 +2183,7 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
         if (!nsrc) {
             ui_linux_scrub(dup, nbytes);
             free(dup);
+            free(list);
             return 0uLL;
         }
         wl_proxy_set_queue((struct wl_proxy *)nsrc, src_q);
@@ -2099,6 +2197,11 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
                           (unsigned long)getpid(), (unsigned long long)nonce,
                           (unsigned long long)tok);
         wl_data_source_add_listener(nsrc, &wl_clip_ds_l, cs);
+        if (list) {
+            wl_data_source_offer(nsrc, "x-special/gnome-copied-files");
+            wl_data_source_offer(nsrc, "text/uri-list");
+            wl_data_source_offer(nsrc, "application/x-kde-cutselection");
+        }
         wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
         wl_data_source_offer(nsrc, "UTF8_STRING");
         wl_data_source_offer(nsrc, "text/plain");
@@ -2109,6 +2212,10 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
     free(cs->buf);
     cs->buf = dup;
     cs->len = nbytes;
+    wl_files_forget(cs);
+    cs->files = list;
+    cs->files_len = list ? files_len : 0u;
+    cs->files_cut = cut;
     cs->has_local = true;
     wl_clip_clear_pend(cs);
     if (nsrc) {
@@ -2124,6 +2231,10 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
         if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
     }
     return 1uLL;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes) {
+    return wl_clip_write(s, text, nbytes, NULL, 0u, false);
 }
 
 UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap) {
@@ -2195,6 +2306,8 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
     free(tmp);
     return ret;
 }
+
+#include "wayland_files.h"
 
 #else
 typedef int ui_linux_wayland_stub_t;

@@ -114,7 +114,7 @@ pub fn Picker.act(mut p: Picker, move what: PickAct, tr: i18n.Catalog, now_ns: i
                 p.wants = .Some(p.row_id())
             }
             .Up => p.go(xdg.parent(p.list.dir).clone())
-            .Menu { .. } | .Nothing => {
+            .Menu { .. } | .Nothing | .Zoomed | .Drag(_) => {
                 // Scrolling the entry with the keyboard out of view would lose the keyboard.
                 let (from, to) = p.list.in_view()
                 if p.list.cursor < from || p.list.cursor >= to { p.wants = .Some(p.at.child("middle").child("list")) }
@@ -220,7 +220,7 @@ pub fn draw_crumbs<Msg>(mut v: ui.View<Msg>, key: str, dir: str, tr: i18n.Catalo
 }
 
 /// The list of places at the side.
-pub fn draw_places<Msg>(mut v: ui.View<Msg>, key: str, all: [Place], here: str, width: f32, tr: i18n.Catalog, look: kit.Palette, act: |str, bool| -> Msg) {
+pub fn draw_places<Msg>(mut v: ui.View<Msg>, key: str, all: [Place], here: str, width: f32, tr: i18n.Catalog, look: kit.Palette, act: |str, bool| -> Msg, aim: str = "") {
     let t = look.colors()
     let ground = ui.Color.over_srgb(t.bg, t.text, 0.035)
     let st = v.style(ui.Style { bg: .Some(ground), pad: ui.Insets.all(8.0), clip_children: true })
@@ -228,9 +228,10 @@ pub fn draw_places<Msg>(mut v: ui.View<Msg>, key: str, all: [Place], here: str, 
         for i in 0..all.len() {
             let p = all[i]
             let on = p.path == here
-            let bg = if on { ui.Color.over_srgb(ground, look.accent, 0.28) } else { ground }
+            let aimed = aim != "" && p.path == aim
+            let bg = if aimed { ui.Color.over_srgb(ground, look.accent, 0.2) } else if on { ui.Color.over_srgb(ground, look.accent, 0.28) } else { ground }
             v.stack_ix(i, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
-                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.06)), color: .Some(t.text), radius: 6.0, font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets { left: 38.0, right: if p.eject == "" { 8.0 } else { 34.0 }, top: 7.0, bottom: 7.0 } })
+                let face = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, t.text, 0.06)), color: .Some(t.text), radius: 6.0, border_w: if aimed { 2.0 } else { 0.0 }, border: if aimed { .Some(look.accent) } else { .None }, font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets { left: 38.0, right: if p.eject == "" { 8.0 } else { 34.0 }, top: 7.0, bottom: 7.0 } })
                 v.button_box("go", p.name, .Fill, .Fill, face, act(p.path, false))
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                 let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0) })
@@ -266,7 +267,7 @@ pub fn Picker.draw<Msg>(p: Picker, mut v: ui.View<Msg>, key: str, tr: i18n.Catal
         }
         v.row("middle", ui.Box { h: .Fill }) { mut v =>
             if p.w > 640.0 { draw_places(mut v, "places", p.places, p.list.dir, SIDE, tr, look, { d, _ => send(.Go(d.clone())) }); v.describe_label(tr.t("files.places")) }
-            p.list.draw(mut v, "list", tr, look, pics, { move a => send(.List(move a)) })
+            p.list.draw(mut v, "list", tr, look, pics, pics, { move a => send(.List(move a)) })
         }
         let line = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.05)), pad: ui.Insets.xy(12.0, 12.0) })
         if p.making is .Some(name) {

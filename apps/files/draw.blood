@@ -17,14 +17,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.find is .Some(what) { finder(mut v, s, what) }
                     v.row("middle", ui.Box { h: .Fill }) { mut v =>
                         if s.w > 640.0 {
-                            let all: Vec<folder.Place> = []
-                            for p in s.places { all.push(p.clone()) }
-                            all.push(folder.Place { name: s.ctx.t("files.trash"), icon: "trash", path: TRASH })
-                            if s.gv.there() { all.push(folder.Place { name: s.ctx.t("files.connect"), icon: "globe", path: JOIN }) }
-                            folder.draw_places(mut v, "places", all, s.list.dir, SIDE, s.ctx.tr, look, { d, eject => if eject { Msg.Eject(d.clone()) } else { Msg.Go(d.clone()) } })
+                            folder.draw_places(mut v, "places", s.side, s.list.dir, SIDE, s.ctx.tr, look, { d, eject => if eject { Msg.Eject(d.clone()) } else { Msg.Go(d.clone()) } }, s.drag.place)
                             v.describe_label(s.ctx.t("files.places"))
                         }
-                        s.list.draw(mut v, "list", s.ctx.tr, look, s.pics, { move a => Msg.List(move a) })
+                        s.list.draw(mut v, "list", s.ctx.tr, look, s.pics, s.marks, { move a => Msg.List(move a) })
                     }
                     if s.slow && s.work.asking is .None { progress(mut v, s) }
                     status(mut v, s)
@@ -53,6 +49,10 @@ fn shortcuts(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'h' }, ctrl, .Hidden)
     v.key(.Char { ch: 'w' }, ctrl, .Quit)
     v.key(.Char { ch: 'q' }, ctrl, .Quit)
+    v.key(.Char { ch: '+' }, ctrl, .List(.Zoom(1)))
+    v.key(.Char { ch: '=' }, ctrl, .List(.Zoom(1)))
+    v.key(.Char { ch: '-' }, ctrl, .List(.Zoom(-1)))
+    v.key(.Char { ch: '0' }, ctrl, .List(.Zoom(0)))
     v.key(.Delete, none, .Do(.Trash))
     v.key(.Delete, ui.Mods { shift: true }, .Do(.Erase))
     v.key(.F { n: 2 }, none, .Do(.Rename))
@@ -147,6 +147,7 @@ fn status(mut v: ui.View<Msg>, s: State) {
         v.text_box("what", what, .Fixed { pt: std.num.min<f32>(v.measure_text(what, small) + 6.0, s.w * 0.6) }, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.muted), font: small }))
         v.text_box("place", if s.note != "" { s.note.clone() } else { place }, .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { color: .Some(t.text), font: small }))
         v.describe_live_polite()
+        if s.w > 560.0 { kit.slider(mut v, "size", s.ctx.t("files.icon_size"), s.list.level().to_f32(), kit.SliderSpec { min: 0.0, max: (s.list.levels() - 1).to_f32(), step: 1.0, width: 120.0 }, s.ctx.look, { n => Msg.Level(n.to_u64()) }) }
     }
 }
 

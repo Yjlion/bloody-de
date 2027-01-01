@@ -319,6 +319,8 @@ guest = "As a guest"
 user = "User name"
 domain = "Domain"
 password = "Password"
+icon_size = "Size of icons"
+no_clipboard = "The clipboard cannot be used"
 
 [files.cut_done]
 one = "{n} item will be moved when you paste"

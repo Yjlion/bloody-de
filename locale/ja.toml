@@ -316,6 +316,8 @@ guest = "ゲストとして"
 user = "ユーザー名"
 domain = "ドメイン"
 password = "パスワード"
+icon_size = "アイコンの大きさ"
+no_clipboard = "クリップボードを使えません"
 
 [files.cut_done]
 other = "貼り付けると {n} 個の項目が移動します"

@@ -320,6 +320,8 @@ guest = "Como invitado"
 user = "Nombre de usuario"
 domain = "Dominio"
 password = "Contraseña"
+icon_size = "Tamaño de los iconos"
+no_clipboard = "No se puede usar el portapapeles"
 
 [files.cut_done]
 one = "Se moverá {n} elemento al pegar"

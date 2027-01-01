@@ -1,7 +1,20 @@
 diff -ruN a/app/runner.blood b/app/runner.blood
---- a/app/runner.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/app/runner.blood	2026-12-30 19:26:26.019027804 -0500
-@@ -914,7 +914,11 @@
+--- a/app/runner.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/app/runner.blood	2026-12-31 21:41:42.095640117 -0500
+@@ -770,6 +770,12 @@
+     }
+ }
+ 
++/// Where the node `node` of window `id` is shown, in points, or `.None` if it is not.
++pub fn Runner.rect_of<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId, node: ui.Id) -> Option<ui.Rect> {
++    let .Some(ix) = find_live(r, id) else { return .None }
++    r.live[ix].session.scene.rect_of(node)
++}
++
+ /// Internal to `@inline` `Runner` helpers: returns the live slot index for `id`.
+ @budget(max_heap_allocs: 0)
+ pub fn Runner.find_slot<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> Option<u64> {
+@@ -914,7 +920,11 @@
                  } else {
                      decl_spec.kind.surface_mode(start_hidden)
                  }
@@ -15,8 +28,8 @@ diff -ruN a/app/runner.blood b/app/runner.blood
                      r.open_errs.push(ui.app.OpenError<WinId> { id: decl_id })
                  } else {
 diff -ruN a/app/spec.blood b/app/spec.blood
---- a/app/spec.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/app/spec.blood	2026-12-30 19:26:26.019027804 -0500
+--- a/app/spec.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/app/spec.blood	2026-12-31 21:41:42.095640117 -0500
 @@ -112,6 +112,8 @@
      pub motion: ui.MotionPref = ui.MotionPref.Full
      pub screen_share_private: bool = false
@@ -28,7 +41,7 @@ diff -ruN a/app/spec.blood b/app/spec.blood
  /// Value equality for `ui.tokens.Theme` (`Theme` does not currently derive `Eq`).
 diff -ruN a/edit_surface.blood b/edit_surface.blood
 --- a/edit_surface.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/edit_surface.blood	2026-12-30 19:26:26.023027962 -0500
++++ b/edit_surface.blood	2026-12-31 21:41:42.099640268 -0500
 @@ -0,0 +1,29 @@
 +/// For text areas that draw their own lines: tells screen readers and input methods what is edited.
 +namespace ui
@@ -60,8 +73,8 @@ diff -ruN a/edit_surface.blood b/edit_surface.blood
 +    v.memo_edit(node.to_u64())
 +}
 diff -ruN a/host/abi.blood b/host/abi.blood
---- a/host/abi.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/host/abi.blood	2026-12-30 19:26:26.015027647 -0500
+--- a/host/abi.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/host/abi.blood	2026-12-31 21:41:42.095640117 -0500
 @@ -493,6 +493,7 @@
      /// `HostEvent.t_ns` (`0` when no native host clock is linked or while a scripted `--headless-render` shell is open).
      fn now_ns() -> u64 = "blood_ui_now_ns"
@@ -71,8 +84,8 @@ diff -ruN a/host/abi.blood b/host/abi.blood
      /// same-thread borrow, or already closed/unknown. On macOS, closing a windowed surface off the
      /// main thread returns `ui.engine.CLOSE_WRONG_THREAD` (`UI_CLOSE_WRONG_THREAD`, `1`) without
 diff -ruN a/linux/a11y_linux.c b/linux/a11y_linux.c
---- a/linux/a11y_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/a11y_linux.c	2026-12-30 19:26:26.015027647 -0500
+--- a/linux/a11y_linux.c	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/a11y_linux.c	2026-12-31 21:41:42.091639965 -0500
 @@ -1,8 +1,8 @@
 -// Optional AT-SPI D-Bus accessibility adapter for Linux (pkg/ui/linux/a11y_linux.c).
 -// Active only when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1);
@@ -1386,7 +1399,7 @@ diff -ruN a/linux/a11y_linux.c b/linux/a11y_linux.c
  }
  #endif
 diff -ruN a/linux/hb_linux.h b/linux/hb_linux.h
---- a/linux/hb_linux.h	2026-12-30 10:42:05.000000000 -0500
+--- a/linux/hb_linux.h	2026-12-31 21:41:37.000000000 -0500
 +++ b/linux/hb_linux.h	1969-12-31 19:00:00.000000000 -0500
 @@ -1,36 +0,0 @@
 -// Shared HarfBuzz UTF-8 shaping for text_linux.c and wgpu_linux.c (header-only so wgpu_linux.c
@@ -1427,7 +1440,7 @@ diff -ruN a/linux/hb_linux.h b/linux/hb_linux.h
 -#endif
 diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 --- a/linux/runs_linux.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/runs_linux.h	2026-12-30 19:26:26.015027647 -0500
++++ b/linux/runs_linux.h	2026-12-31 21:41:42.091639965 -0500
 @@ -0,0 +1,183 @@
 +// Multilingual shaping shared by drawing (text_linux.c) and measuring (wgpu_linux.c): splits a line
 +// into runs of one direction, script and font, picks fallback fonts per character, and shapes the
@@ -1613,9 +1626,17 @@ diff -ruN a/linux/runs_linux.h b/linux/runs_linux.h
 +
 +#endif
 diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
---- a/linux/shell_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/shell_linux.c	2026-12-30 19:26:26.011027490 -0500
-@@ -16,7 +16,7 @@
+--- a/linux/shell_linux.c	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/shell_linux.c	2026-12-31 21:41:42.091639965 -0500
+@@ -3,6 +3,7 @@
+ // coalescing event inbox, wake pipe, shared XKB key decoding, scale snapping, headless runner,
+ // and public blood_linux_* / blood_ui_* entry points; delegates protocol specifics to
+ // wayland_linux.c (Wayland xdg-shell + text-input-v3) and x11_linux.c (XCB + RandR).
++#define _GNU_SOURCE
+ #define _POSIX_C_SOURCE 200809L
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
+@@ -16,7 +17,7 @@
  UI_LINUX_DEP_LIB("xcb-randr");
  #endif
  #ifndef UI_LINUX_A11Y_ENABLED
@@ -1624,7 +1645,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
  #endif
  #include "../ui_clips.h"
  #include "../ui_host_table.h"
-@@ -397,6 +397,11 @@
+@@ -397,6 +398,11 @@
      compose_reset(s);
      if (s->focused == on) return;
      s->focused = on;
@@ -1636,7 +1657,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
      push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
  }
  
-@@ -834,12 +839,10 @@
+@@ -834,12 +840,10 @@
      uint64_t ts = mono_ns();
      if (compose_key(s, sym, mods, is_repeat, ts)) return;
      int32_t named = named_key_code(sym);
@@ -1653,7 +1674,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
          if (!is_repeat) (void)toggle_fullscreen(s);
      } else if (named != 0) {
          push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .t_ns = ts });
-@@ -2206,8 +2209,6 @@
+@@ -2206,8 +2210,6 @@
      const char *wl = getenv("WAYLAND_DISPLAY");
      const char *x = getenv("DISPLAY");
      if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
@@ -1662,7 +1683,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
  #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
      caps |= UI_CAP_A11Y;
  #endif
-@@ -2346,6 +2347,11 @@
+@@ -2346,6 +2348,11 @@
          if (tl > 0u) memcpy(s->title, title, tl);
      }
      s->title[tl] = '\0';
@@ -1674,7 +1695,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
      if (s->kind == UI_SURFACE_WAYLAND) wayland_set_title(s);
      else if (s->kind == UI_SURFACE_XCB) x11_set_title(s);
      return s->dead ? 0u : 1u;
-@@ -2633,7 +2639,7 @@
+@@ -2633,7 +2640,7 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -1683,7 +1704,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
      uint64_t ok = 0u;
      if (s->a11y) {
          ok = ui_linux_a11y_update(
-@@ -2656,7 +2662,7 @@
+@@ -2656,7 +2663,7 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead || !text || text_len == 0u) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -1692,7 +1713,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
      uint64_t ok = 0u;
      if (s->a11y) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
      pthread_mutex_unlock(&g_linux_a11y_mu);
-@@ -2672,6 +2678,12 @@
+@@ -2672,6 +2679,12 @@
  uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
      BORROW_SHELL(s, host);
      if (!s || s->dead || !cursor || count == 0u) return 0u;
@@ -1705,7 +1726,7 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
  #if UI_LINUX_HAS_TEXT_INPUT
      UiImeCursor next = cursor[0];
      if (next.active == 0u) {
-@@ -3080,11 +3092,17 @@
+@@ -3080,11 +3093,17 @@
  }
  #endif
  
@@ -1726,8 +1747,8 @@ diff -ruN a/linux/shell_linux.c b/linux/shell_linux.c
 +#endif
  }
 diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
---- a/linux/shell_linux.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/shell_linux.h	2026-12-30 19:26:26.011027490 -0500
+--- a/linux/shell_linux.h	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/shell_linux.h	2026-12-31 21:41:42.091639965 -0500
 @@ -42,7 +42,7 @@
  #include <xkbcommon/xkbcommon-keysyms.h>
  
@@ -1746,8 +1767,8 @@ diff -ruN a/linux/shell_linux.h b/linux/shell_linux.h
      bool          is_panel;
      bool          is_overlay;
 diff -ruN a/linux/text_linux.c b/linux/text_linux.c
---- a/linux/text_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/text_linux.c	2026-12-30 19:26:26.011027490 -0500
+--- a/linux/text_linux.c	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/text_linux.c	2026-12-31 21:41:42.091639965 -0500
 @@ -23,7 +23,9 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -2183,7 +2204,7 @@ diff -ruN a/linux/text_linux.c b/linux/text_linux.c
              continue;
 diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/third_party/ext-session-lock-v1-client-protocol.h
 --- a/linux/third_party/ext-session-lock-v1-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-30 19:26:26.011027490 -0500
++++ b/linux/third_party/ext-session-lock-v1-client-protocol.h	2026-12-31 21:41:42.091639965 -0500
 @@ -0,0 +1,684 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2871,7 +2892,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-client-protocol.h b/linux/thir
 +#endif
 diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party/ext-session-lock-v1-protocol.c
 --- a/linux/third_party/ext-session-lock-v1-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-30 19:26:26.011027490 -0500
++++ b/linux/third_party/ext-session-lock-v1-protocol.c	2026-12-31 21:41:42.091639965 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -2972,7 +2993,7 @@ diff -ruN a/linux/third_party/ext-session-lock-v1-protocol.c b/linux/third_party
 +
 diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/third_party/text-input-unstable-v3-client-protocol.h
 --- a/linux/third_party/text-input-unstable-v3-client-protocol.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-30 19:26:26.011027490 -0500
++++ b/linux/third_party/text-input-unstable-v3-client-protocol.h	2026-12-31 21:41:42.091639965 -0500
 @@ -0,0 +1,838 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3814,7 +3835,7 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-client-protocol.h b/linux/t
 +#endif
 diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_party/text-input-unstable-v3-protocol.c
 --- a/linux/third_party/text-input-unstable-v3-protocol.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-30 19:26:26.011027490 -0500
++++ b/linux/third_party/text-input-unstable-v3-protocol.c	2026-12-31 21:41:42.091639965 -0500
 @@ -0,0 +1,97 @@
 +/* Generated by wayland-scanner 1.23.1 */
 +
@@ -3914,8 +3935,8 @@ diff -ruN a/linux/third_party/text-input-unstable-v3-protocol.c b/linux/third_pa
 +};
 +
 diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
---- a/linux/ui_linux.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/ui_linux.h	2026-12-30 19:26:26.011027490 -0500
+--- a/linux/ui_linux.h	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/ui_linux.h	2026-12-31 21:41:42.087639814 -0500
 @@ -157,7 +157,7 @@
  
  // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
@@ -3948,10 +3969,480 @@ diff -ruN a/linux/ui_linux.h b/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
  
+diff -ruN a/linux/wayland_files.h b/linux/wayland_files.h
+--- a/linux/wayland_files.h	1969-12-31 19:00:00.000000000 -0500
++++ b/linux/wayland_files.h	2026-12-31 21:41:42.091639965 -0500
+@@ -0,0 +1,459 @@
++// Lists of files on the clipboard and by drag and drop, part of wayland_linux.c.
++// A list is text: one `file://` address a line. What a drag does is kept as a state, which the program
++// reads when the descriptor from `blood_linux_drag_fd` says that something is new.
++
++#define WL_MIME_URIS  "text/uri-list"
++#define WL_MIME_GNOME "x-special/gnome-copied-files"
++#define WL_MIME_KDE   "application/x-kde-cutselection"
++#define WL_DRAG_SELF_PREFIX "application/x-blood-ui-drag-"
++#define WL_DRAG_READ_MS 5000
++
++// Another program's list, read by a thread so that a slow program does not hold up the window.
++struct WlFilesRead {
++    atomic_int refs;
++    pthread_mutex_t mu;
++    int fd, evfd;
++    uint8_t *buf;
++    size_t len;
++    bool done;
++};
++
++// The list this process is dragging, for its own windows: waiting for it on a pipe would wait forever.
++static uint8_t *g_drag_list;
++static size_t g_drag_list_len;
++
++static void wl_drag_marker(char out[WL_CLIP_SELF_CAP]) {
++    (void)snprintf(out, WL_CLIP_SELF_CAP, WL_DRAG_SELF_PREFIX "%lx-%llx", (unsigned long)getpid(), (unsigned long long)wl_clip_process_nonce());
++}
++
++static uint32_t wl_files_kind(const char *mime) {
++    if (strcmp(mime, WL_MIME_URIS) == 0) return WL_FILES_URIS;
++    if (strcmp(mime, WL_MIME_GNOME) == 0) return WL_FILES_GNOME;
++    if (strcmp(mime, WL_MIME_KDE) == 0) return WL_FILES_KDE;
++    if (strncmp(mime, WL_DRAG_SELF_PREFIX, sizeof WL_DRAG_SELF_PREFIX - 1u) == 0) {
++        char own[WL_CLIP_SELF_CAP];
++        wl_drag_marker(own);
++        if (strcmp(mime, own) == 0) return WL_FILES_OWN;
++    }
++    return 0u;
++}
++
++// The list as `mime` wants it, or NULL if that is none of ours. The caller frees it.
++static uint8_t *wl_files_render(const char *mime, const uint8_t *list, size_t len, bool cut, size_t *out_len) {
++    *out_len = 0u;
++    uint32_t kind = mime ? wl_files_kind(mime) : 0u;
++    if (!list || !kind) return NULL;
++    uint8_t *out = malloc(len * 2u + 8u);
++    if (!out) return NULL;
++    size_t n = 0u;
++    if (kind == WL_FILES_KDE) {
++        out[n++] = cut ? '1' : '0';
++    } else if (kind == WL_FILES_GNOME) {
++        memcpy(out, cut ? "cut" : "copy", cut ? 3u : 4u);
++        n = cut ? 3u : 4u;
++        // No line end after the last address: Nautilus would take it for one more file.
++        for (size_t i = 0u; i < len; i++) {
++            if (i == 0u) out[n++] = '\n';
++            if (list[i] == '\n' && i + 1u == len) break;
++            out[n++] = list[i];
++        }
++    } else if (kind == WL_FILES_URIS) {
++        for (size_t i = 0u; i < len; i++) {
++            if (list[i] == '\n') out[n++] = '\r';
++            out[n++] = list[i];
++        }
++    }
++    *out_len = n;
++    return out;
++}
++
++static void wl_files_forget(WlClipState *cs) {
++    free(cs->files);
++    cs->files = NULL;
++    cs->files_len = 0u;
++}
++
++static void wl_drag_tell(WlClipState *cs) {
++    uint64_t one = 1u;
++    if (cs->drag.has_fd && write(cs->drag.fd, &one, sizeof one) < 0) { /* It is already waiting to be read. */ }
++}
++
++static void wl_files_unref(WlFilesRead *r) {
++    if (!r || atomic_fetch_sub(&r->refs, 1) != 1) return;
++    if (r->fd >= 0) close(r->fd);
++    if (r->evfd >= 0) close(r->evfd);
++    pthread_mutex_destroy(&r->mu);
++    free(r->buf);
++    free(r);
++}
++
++static void *wl_files_reader(void *arg) {
++    WlFilesRead *r = arg;
++    uint8_t *buf = NULL;
++    size_t len = 0u, cap = 0u;
++    bool ok = false;
++    uint64_t end = wl_clip_add_ns(mono_ns(), WL_DRAG_READ_MS * 1000000uLL);
++    while (len < WL_CLIP_MAX) {
++        // Nobody else waits for it any more.
++        if (atomic_load(&r->refs) == 1) break;
++        short ready = 0;
++        uint64_t slice = wl_clip_add_ns(mono_ns(), 200000000uLL);
++        int pr = wl_clip_poll_fd(r->fd, POLLIN, slice < end ? slice : end, &ready);
++        if (pr < 0 || (pr == 0 && mono_ns() >= end)) break;
++        if (pr == 0) continue;
++        if (cap - len < 4096u) {
++            uint8_t *more = realloc(buf, cap + 65536u);
++            if (!more) break;
++            buf = more;
++            cap += 65536u;
++        }
++        ssize_t n = read(r->fd, buf + len, cap - len);
++        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
++        if (n < 0) break;
++        if (n == 0) { ok = true; break; }
++        len += (size_t)n;
++    }
++    pthread_mutex_lock(&r->mu);
++    if (ok) { r->buf = buf; r->len = len; buf = NULL; }
++    r->done = true;
++    pthread_mutex_unlock(&r->mu);
++    free(buf);
++    uint64_t one = 1u;
++    if (write(r->evfd, &one, sizeof one) < 0) { /* It is already waiting to be read. */ }
++    wl_files_unref(r);
++    return NULL;
++}
++
++// Starts reading the list of the drag over this window.
++static void wl_drag_read(WlClipState *cs) {
++    WlFilesRead *r = calloc(1u, sizeof *r);
++    if (!r) return;
++    atomic_init(&r->refs, 1);
++    pthread_mutex_init(&r->mu, NULL);
++    r->fd = -1;
++    r->evfd = -1;
++    if (cs->drag.kinds & WL_FILES_OWN) {
++        pthread_mutex_lock(&g_wl_clip_mu);
++        if (g_drag_list && (r->buf = malloc(g_drag_list_len))) {
++            memcpy(r->buf, g_drag_list, g_drag_list_len);
++            r->len = g_drag_list_len;
++        }
++        pthread_mutex_unlock(&g_wl_clip_mu);
++        r->done = true;
++        cs->drag.read = r;
++        return;
++    }
++    int fds[2];
++    if (pipe2(fds, O_CLOEXEC) != 0) { wl_files_unref(r); return; }
++    (void)fcntl(fds[0], F_SETFL, O_NONBLOCK);
++    r->fd = fds[0];
++    r->evfd = fcntl(cs->drag.fd, F_DUPFD_CLOEXEC, 3);
++    wl_data_offer_receive(cs->dnd_offer, WL_MIME_URIS, fds[1]);
++    close(fds[1]);
++    pthread_t t;
++    atomic_store(&r->refs, 2);
++    if (r->evfd < 0 || pthread_create(&t, NULL, wl_files_reader, r) != 0) {
++        atomic_store(&r->refs, 1);
++        wl_files_unref(r);
++        return;
++    }
++    (void)pthread_detach(t);
++    cs->drag.read = r;
++}
++
++// Forgets the drag over this window. `finish` says that its files were taken.
++static void wl_drag_over(WlClipState *cs, bool finish) {
++    if (cs->dnd_offer) {
++        if (finish && cs->drag.phase == WL_DRAG_DROPPED && cs->drag.action != 0u && cs->mgr_ver >= 3u) wl_data_offer_finish(cs->dnd_offer);
++        wl_data_offer_destroy(cs->dnd_offer);
++        cs->dnd_offer = NULL;
++    }
++    wl_files_unref(cs->drag.read);
++    cs->drag.read = NULL;
++    cs->drag.phase = WL_DRAG_NONE;
++    cs->drag.kinds = 0u;
++    cs->drag.action = 0u;
++    cs->drag.want = 0u;
++}
++
++static void wl_drag_point(WlClipState *cs, wl_fixed_t x, wl_fixed_t y) {
++    double us = (double)ui_scale_of(cs->owner);
++    cs->drag.x = wl_fixed_to_double(x) / us;
++    cs->drag.y = wl_fixed_to_double(y) / us;
++}
++
++// ---- Dragging files out of a window.
++
++static void wl_drag_source_gone(WlClipState *cs, uint32_t how) {
++    if (cs->drag.src) { wl_data_source_destroy(cs->drag.src); cs->drag.src = NULL; }
++    if (cs->drag.icon) { wl_surface_destroy(cs->drag.icon); cs->drag.icon = NULL; }
++    if (cs->drag.icon_buf) { wl_buffer_destroy(cs->drag.icon_buf); cs->drag.icon_buf = NULL; }
++    pthread_mutex_lock(&g_wl_clip_mu);
++    free(g_drag_list);
++    g_drag_list = NULL;
++    g_drag_list_len = 0u;
++    pthread_mutex_unlock(&g_wl_clip_mu);
++    cs->drag.source = how;
++}
++
++static void wl_drag_src_target(void *d, struct wl_data_source *src, const char *mime) { (void)d; (void)src; (void)mime; }
++static void wl_drag_src_send(void *d, struct wl_data_source *src, const char *mime, int32_t fd) {
++    (void)d; (void)src;
++    size_t n = 0u;
++    uint8_t *out = NULL;
++    pthread_mutex_lock(&g_wl_clip_mu);
++    if (mime && wl_clip_mime_rank(mime) > 0 && g_drag_list) {
++        if ((out = malloc(g_drag_list_len))) { memcpy(out, g_drag_list, g_drag_list_len); n = g_drag_list_len; }
++    } else {
++        out = wl_files_render(mime, g_drag_list, g_drag_list_len, false, &n);
++    }
++    pthread_mutex_unlock(&g_wl_clip_mu);
++    if (out) wl_clip_write_fd(fd, out, n);
++    free(out);
++    close(fd);
++}
++static void wl_drag_src_cancelled(void *d, struct wl_data_source *src) {
++    WlClipState *cs = d;
++    if (cs->drag.src == src) { wl_drag_source_gone(cs, WL_DRAG_SRC_CANCELLED); wl_drag_tell(cs); }
++}
++static void wl_drag_src_dropped(void *d, struct wl_data_source *src) { (void)d; (void)src; }
++static void wl_drag_src_finished(void *d, struct wl_data_source *src) {
++    WlClipState *cs = d;
++    if (cs->drag.src == src) { wl_drag_source_gone(cs, WL_DRAG_SRC_DONE); wl_drag_tell(cs); }
++}
++static void wl_drag_src_action(void *d, struct wl_data_source *src, uint32_t a) { (void)d; (void)src; (void)a; }
++static const struct wl_data_source_listener wl_drag_src_l = {
++    .target = wl_drag_src_target,
++    .send = wl_drag_src_send,
++    .cancelled = wl_drag_src_cancelled,
++    .dnd_drop_performed = wl_drag_src_dropped,
++    .dnd_finished = wl_drag_src_finished,
++    .action = wl_drag_src_action,
++};
++
++// Straight RGBA into a shared buffer of premultiplied ARGB.
++static struct wl_buffer *wl_drag_picture(WlClipState *cs, const uint8_t *rgba, uint32_t w, uint32_t h) {
++    size_t size = (size_t)w * h * 4u;
++    int fd = memfd_create("drag", MFD_CLOEXEC);
++    if (fd < 0) return NULL;
++    uint32_t *px = MAP_FAILED;
++    if (ftruncate(fd, (off_t)size) == 0) px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    if (px == MAP_FAILED) { close(fd); return NULL; }
++    for (size_t i = 0u; i < (size_t)w * h; i++) {
++        uint32_t a = rgba[i * 4u + 3u];
++        px[i] = a << 24 | (rgba[i * 4u] * a + 127u) / 255u << 16 | (rgba[i * 4u + 1u] * a + 127u) / 255u << 8 | (rgba[i * 4u + 2u] * a + 127u) / 255u;
++    }
++    munmap(px, size);
++    struct wl_shm_pool *pool = wl_shm_create_pool(cs->shm, fd, (int32_t)size);
++    close(fd);
++    if (!pool) return NULL;
++    struct wl_buffer *buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)w, (int32_t)h, (int32_t)w * 4, WL_SHM_FORMAT_ARGB8888);
++    wl_shm_pool_destroy(pool);
++    return buf;
++}
++
++static WlClipState *wl_files_state(LinuxShell *s) {
++    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->wl_dpy) return NULL;
++    return wl_clip_find(s);
++}
++
++static void wl_files_drop_state(WlClipState *cs) {
++    wl_drag_over(cs, false);
++    if (cs->drag.src) wl_drag_source_gone(cs, WL_DRAG_SRC_CANCELLED);
++    if (cs->drag.has_fd) close(cs->drag.fd);
++    if (cs->shm) { wl_shm_destroy(cs->shm); cs->shm = NULL; }
++    memset(&cs->drag, 0, sizeof cs->drag);
++    wl_files_forget(cs);
++}
++
++// Readable when the state of a drag is another one. Asking for it makes the window take files.
++int32_t blood_linux_drag_fd(uint64_t handle) {
++    BORROW_SHELL(s, handle);
++    WlClipState *cs = wl_files_state(s);
++    if (!cs) return -1;
++    if (!cs->drag.has_fd) {
++        cs->drag.fd = eventfd(0u, EFD_CLOEXEC | EFD_NONBLOCK);
++        cs->drag.has_fd = cs->drag.fd >= 0;
++    }
++    return cs->drag.has_fd ? cs->drag.fd : -1;
++}
++
++// Starts dragging the files of `list` from under the pressed button. `actions`: 1 copy, 2 move.
++// The picture's top left corner goes `dx`, `dy` from the pointer, in points like its `scale`.
++uint64_t blood_linux_drag_begin(uint64_t handle, const uint8_t *list, uint64_t len, const uint8_t *rgba, uint64_t rgba_len,
++                                uint32_t w, uint32_t h, uint32_t scale, int32_t dx, int32_t dy, uint32_t actions) {
++    BORROW_SHELL(s, handle);
++    WlClipState *cs = wl_files_state(s);
++    if (!cs || !cs->mgr || !cs->dev || !s->wl_surf || !cs->has_press || cs->drag.src || !list || len == 0u || len > WL_CLIP_MAX) return 0u;
++    WaylandRegistry *reg = wayland_registry(s);
++    bool finger = reg && reg->touch_active;
++    if (!finger && !(s->ptr_buttons & (1u << UI_BUTTON_LEFT))) return 0u;
++    uint8_t *own = malloc((size_t)len);
++    if (!own) return 0u;
++    memcpy(own, list, (size_t)len);
++    struct wl_data_source *src = wl_data_device_manager_create_data_source(cs->mgr);
++    if (!src) { free(own); return 0u; }
++    pthread_mutex_lock(&g_wl_clip_mu);
++    free(g_drag_list);
++    g_drag_list = own;
++    g_drag_list_len = (size_t)len;
++    pthread_mutex_unlock(&g_wl_clip_mu);
++    wl_data_source_add_listener(src, &wl_drag_src_l, cs);
++    char marker[WL_CLIP_SELF_CAP];
++    wl_drag_marker(marker);
++    wl_data_source_offer(src, WL_MIME_URIS);
++    wl_data_source_offer(src, "text/plain;charset=utf-8");
++    wl_data_source_offer(src, marker);
++    if (cs->mgr_ver >= 3u) {
++        uint32_t may = ((actions & 1u) ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : 0u) | ((actions & 2u) ? WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : 0u);
++        wl_data_source_set_actions(src, may);
++    }
++    if (scale == 0u) scale = 1u;
++    // The size of a buffer has to divide by its scale.
++    if (cs->shm && s->wl_comp && rgba && w > 0u && h > 0u && w <= 1024u && h <= 1024u && w % scale == 0u && h % scale == 0u && rgba_len == (uint64_t)w * h * 4u) {
++        cs->drag.icon_buf = wl_drag_picture(cs, rgba, w, h);
++        if (cs->drag.icon_buf) cs->drag.icon = wl_compositor_create_surface(s->wl_comp);
++    }
++    wl_data_device_start_drag(cs->dev, src, s->wl_surf, cs->drag.icon, cs->press_serial);
++    if (cs->drag.icon) {
++        if (scale > 1u && s->wl_comp_ver >= 3u) wl_surface_set_buffer_scale(cs->drag.icon, (int32_t)scale);
++        wl_surface_attach(cs->drag.icon, cs->drag.icon_buf, dx, dy);
++        wl_surface_damage(cs->drag.icon, 0, 0, INT32_MAX, INT32_MAX);
++        wl_surface_commit(cs->drag.icon);
++    }
++    cs->drag.src = src;
++    cs->drag.source = WL_DRAG_SRC_ACTIVE;
++    cs->has_press = false;
++    // The compositor keeps the release to itself: let go outside the window, so that nothing is clicked.
++    s->ptr_buttons = 0u;
++    if (finger) reg->touch_active = false;
++    push_point(s, EV_UP, xkb_mods(s->xkb_st) | (UI_BUTTON_LEFT << UI_BUTTON_SHIFT), -1.0, -1.0);
++    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
++    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return 0u; }
++    return 1u;
++}
++
++// out: phase (0 none, 1 over the window, 2 dropped), x and y in 65536ths of a point, the action agreed on
++// (1 copy, 2 move), whether the list is there, whether it comes from this process, how this window's own
++// drag stands (0 none, 1 going on, 2 done, 3 cancelled), and the modifiers held.
++uint64_t blood_linux_drag_state(uint64_t handle, int64_t *out, uint64_t cap) {
++    BORROW_SHELL(s, handle);
++    WlClipState *cs = wl_files_state(s);
++    if (!cs || !out || cap < 8u) return 0u;
++    uint64_t seen;
++    if (cs->drag.has_fd && read(cs->drag.fd, &seen, sizeof seen) < 0) { /* Nothing was waiting. */ }
++    bool there = false;
++    if (cs->drag.read) {
++        pthread_mutex_lock(&cs->drag.read->mu);
++        there = cs->drag.read->done;
++        pthread_mutex_unlock(&cs->drag.read->mu);
++    }
++    out[0] = cs->drag.phase;
++    out[1] = (int64_t)(cs->drag.x * 65536.0);
++    out[2] = (int64_t)(cs->drag.y * 65536.0);
++    out[3] = cs->mgr_ver >= 3u ? cs->drag.action : cs->drag.want;
++    out[4] = there;
++    out[5] = (cs->drag.kinds & WL_FILES_OWN) != 0u;
++    out[6] = cs->drag.source;
++    out[7] = (int64_t)xkb_mods(s->xkb_st);
++    if (cs->drag.source > WL_DRAG_SRC_ACTIVE) cs->drag.source = WL_DRAG_SRC_NONE;
++    return 1u;
++}
++
++// Copies the list of the drag over this window; without room it only returns the length.
++uint64_t blood_linux_drag_list(uint64_t handle, uint8_t *out, uint64_t cap) {
++    BORROW_SHELL(s, handle);
++    WlClipState *cs = wl_files_state(s);
++    if (!cs || !cs->drag.read) return 0u;
++    pthread_mutex_lock(&cs->drag.read->mu);
++    uint64_t n = cs->drag.read->done ? wl_clip_copy_out(cs->drag.read->buf, cs->drag.read->len, out, cap) : 0u;
++    pthread_mutex_unlock(&cs->drag.read->mu);
++    return n;
++}
++
++// Says what would happen to the files here: 0 nothing, 1 copy, 2 move.
++uint64_t blood_linux_drag_reply(uint64_t handle, uint32_t want) {
++    BORROW_SHELL(s, handle);
++    WlClipState *cs = wl_files_state(s);
++    if (!cs || !cs->dnd_offer || cs->drag.phase != WL_DRAG_OVER || want > 2u) return 0u;
++    if (cs->drag.replied && cs->drag.want == want) return 1u;
++    cs->drag.replied = true;
++    cs->drag.want = want;
++    wl_data_offer_accept(cs->dnd_offer, cs->drag.serial, want ? WL_MIME_URIS : NULL);
++    if (cs->mgr_ver >= 3u) {
++        // Both are allowed, so that the keys a compositor watches can change it.
++        wl_data_offer_set_actions(cs->dnd_offer, want ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : 0u,
++                                  want == 1u ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : want == 2u ? WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : 0u);
++    }
++    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
++    return 1u;
++}
++
++// The dropped files were taken, or not.
++uint64_t blood_linux_drag_end(uint64_t handle, uint32_t taken) {
++    BORROW_SHELL(s, handle);
++    WlClipState *cs = wl_files_state(s);
++    if (!cs || cs->drag.phase != WL_DRAG_DROPPED) return 0u;
++    wl_drag_over(cs, taken != 0u);
++    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
++    return 1u;
++}
++
++// Puts files on the clipboard; programs that only know text get `text`.
++uint64_t blood_linux_files_write(uint64_t handle, const uint8_t *list, uint64_t len, const uint8_t *text, uint64_t text_len, uint32_t cut) {
++    BORROW_SHELL(s, handle);
++    if (!wl_files_state(s) || !list || len == 0u || len > WL_CLIP_MAX || !text || text_len == 0u) return 0u;
++    return wl_clip_write(s, text, (size_t)text_len, list, (size_t)len, cut != 0u);
++}
++
++static uint8_t *wl_files_receive(LinuxShell *s, WlClipState *cs, const char *mime, size_t *len) {
++    *len = 0u;
++    int fds[2];
++    if (pipe2(fds, O_CLOEXEC) != 0) return NULL;
++    (void)fcntl(fds[0], F_SETFL, O_NONBLOCK);
++    wl_data_offer_receive(cs->sel_offer, mime, fds[1]);
++    close(fds[1]);
++    if (!wl_clip_flush_receive(s, fds[0])) return NULL;
++    uint8_t *got = wl_clip_read_fd(fds[0], len);
++    close(fds[0]);
++    return got;
++}
++
++// Reads files from the clipboard: `copy` or `cut`, then one address a line. 0 if it holds none or `cap` is too small.
++uint64_t blood_linux_files_read(uint64_t handle, uint8_t *out, uint64_t cap) {
++    BORROW_SHELL(s, handle);
++    WlClipState *cs = wl_files_state(s);
++    if (!cs || !out) return 0u;
++    if (!wl_clip_dispatch_src_pending(s) || wl_display_dispatch_pending(s->wl_dpy) < 0 || !wayland_wait(s, 0, 0) ||
++        !wl_clip_dispatch_src_pending(s) || wl_display_dispatch_pending(s->wl_dpy) < 0) {
++        shell_die(s);
++        return 0u;
++    }
++    uint64_t ret = 0u;
++    size_t n = 0u;
++    pthread_mutex_lock(&g_wl_clip_mu);
++    bool mine = cs->owns_sel || cs->has_local;
++    uint8_t *got = mine ? wl_files_render(WL_MIME_GNOME, cs->files, cs->files_len, cs->files_cut, &n) : NULL;
++    pthread_mutex_unlock(&g_wl_clip_mu);
++    if (!mine && cs->sel_offer) {
++        if (cs->sel_kinds & WL_FILES_GNOME) {
++            got = wl_files_receive(s, cs, WL_MIME_GNOME, &n);
++        } else if (cs->sel_kinds & WL_FILES_URIS) {
++            size_t mark = 0u, body = 0u;
++            uint8_t *kde = (cs->sel_kinds & WL_FILES_KDE) ? wl_files_receive(s, cs, WL_MIME_KDE, &mark) : NULL;
++            bool cut = kde && mark > 0u && kde[0] == '1';
++            free(kde);
++            uint8_t *list = cs->sel_offer ? wl_files_receive(s, cs, WL_MIME_URIS, &body) : NULL;
++            if (list && (got = malloc(body + 5u))) {
++                n = cut ? 4u : 5u;
++                memcpy(got, cut ? "cut\n" : "copy\n", n);
++                memcpy(got + n, list, body);
++                n += body;
++            }
++            free(list);
++        }
++    }
++    if (got) ret = wl_clip_copy_out(got, n, out, cap);
++    free(got);
++    return ret;
++}
 diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
---- a/linux/wayland_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wayland_linux.c	2026-12-30 19:26:26.011027490 -0500
-@@ -14,6 +14,9 @@
+--- a/linux/wayland_linux.c	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/wayland_linux.c	2026-12-31 21:41:42.091639965 -0500
+@@ -9,11 +9,16 @@
+ #endif
+ 
+ #include <signal.h>
++#include <stdatomic.h>
++#include <sys/eventfd.h>
+ 
+ #include "protocols/wlr-layer-shell-unstable-v1-client-protocol.h"
  // The host and its standalone smoke driver both build this backend via shell_linux.c.
  #include "protocols/wlr-layer-shell-unstable-v1-protocol.c"
  #undef WL_PRIVATE
@@ -3961,7 +4452,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
  
  // Matches ui.LayerRequest. Window.open_layer scopes this copy to one synchronous
  // Window.open, clearing it even if the host never tries Wayland.
-@@ -22,6 +25,8 @@
+@@ -22,6 +27,8 @@
      int32_t top, right, bottom, left, zone;
      uint32_t keyboard, output;
  } LayerRequest;
@@ -3970,7 +4461,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
  static _Thread_local LayerRequest staged_layer;
  static _Thread_local bool has_staged_layer;
  
-@@ -41,8 +46,24 @@
+@@ -41,8 +48,24 @@
      bool remapping;
      uint64_t remap_retry_ns;
      char app_id[256]; // from the opening title: later titles do not rename the app
@@ -3995,7 +4486,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
  #define WL_LAYER_REMAP_BACKOFF_NS 1000000000uLL
  
  static WaylandRegistry *wayland_registry(const LinuxShell *s) {
-@@ -56,6 +77,26 @@
+@@ -56,11 +79,31 @@
      WaylandRegistry *reg = wayland_registry(s);
      return reg && reg->manager;
  }
@@ -4022,7 +4513,251 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
  #endif
  
  #define WL_CLIP_MAX                   (4u * 1024u * 1024u)
-@@ -776,6 +817,23 @@
+-#define WL_CLIP_TIMEOUT_NS            100000000uLL
+-#define WL_CLIP_HARD_TIMEOUT_NS       500000000uLL
++#define WL_CLIP_TIMEOUT_NS            1000000000uLL
++#define WL_CLIP_HARD_TIMEOUT_NS       3000000000uLL
+ #define WL_CLIP_WRITE_TIMEOUT_NS      500000000uLL
+ #define WL_CLIP_WRITE_HARD_TIMEOUT_NS 2000000000uLL
+ #define WL_CLIP_POLL_SLICE_MS         50uLL
+@@ -73,8 +116,29 @@
+     char                  mime[WL_CLIP_MIME_CAP];
+     int                   rank;
+     uint64_t              self_token;
++    uint32_t              kinds;
+ } WlClipOffer;
+ 
++// What an offer of files comes as.
++enum { WL_FILES_URIS = 1u, WL_FILES_GNOME = 2u, WL_FILES_KDE = 4u, WL_FILES_OWN = 8u };
++enum { WL_DRAG_NONE, WL_DRAG_OVER, WL_DRAG_DROPPED };
++enum { WL_DRAG_SRC_NONE, WL_DRAG_SRC_ACTIVE, WL_DRAG_SRC_DONE, WL_DRAG_SRC_CANCELLED };
++typedef struct WlFilesRead WlFilesRead;
++
++// Files dragged over a window, and out of it.
++typedef struct WlDrag {
++    int                    fd;
++    bool                   has_fd;
++    bool                   replied;
++    uint32_t               serial, phase, kinds, action, want;
++    double                 x, y;
++    WlFilesRead           *read;
++    struct wl_data_source *src;
++    struct wl_surface     *icon;
++    struct wl_buffer      *icon_buf;
++    uint32_t               source;
++} WlDrag;
++
+ typedef struct WlClipState {
+     LinuxShell                    *owner;
+     struct wl_display             *owner_dpy;
+@@ -101,6 +165,15 @@
+     uint8_t                       *pend;
+     size_t                         pend_len;
+     uint64_t                       pend_ns;
++    // The same selection as a list of files, kept and dropped with `buf`.
++    uint8_t                       *files;
++    size_t                         files_len;
++    bool                           files_cut;
++    uint32_t                       sel_kinds;
++    struct wl_shm                 *shm;
++    uint32_t                       press_serial;
++    bool                           has_press;
++    WlDrag                         drag;
+ } WlClipState;
+ 
+ static pthread_mutex_t g_wl_clip_mu = PTHREAD_MUTEX_INITIALIZER;
+@@ -110,6 +183,15 @@
+ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
+ 
++static uint32_t wl_files_kind(const char *mime);
++static uint8_t *wl_files_render(const char *mime, const uint8_t *list, size_t len, bool cut, size_t *out_len);
++static void wl_files_forget(WlClipState *cs);
++static void wl_files_drop_state(WlClipState *cs);
++static void wl_drag_tell(WlClipState *cs);
++static void wl_drag_read(WlClipState *cs);
++static void wl_drag_over(WlClipState *cs, bool finish);
++static void wl_drag_point(WlClipState *cs, wl_fixed_t x, wl_fixed_t y);
++
+ // Caller holds g_wl_clip_mu.
+ static WlClipState *wl_clip_find_locked(const LinuxShell *s) {
+     for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
+@@ -179,6 +261,8 @@
+ 
+ static void wl_clip_release(const LinuxShell *s) {
+     if (!s) return;
++    WlClipState *own = wl_clip_find(s);
++    if (own) wl_files_drop_state(own);
+     pthread_mutex_lock(&g_wl_clip_mu);
+     for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
+         if (g_wl_clip[i].owner == s) {
+@@ -196,6 +280,14 @@
+     cs->has_serial = true;
+ }
+ 
++// The serial a drag needs: that of the press it starts with.
++static void wl_clip_set_press(const LinuxShell *s, uint32_t ser) {
++    WlClipState *cs = wl_clip_find(s);
++    if (!cs) return;
++    cs->press_serial = ser;
++    cs->has_press = true;
++}
++
+ static int wl_clip_mime_rank(const char *mime) {
+     if (!mime) return 0;
+     if (strcmp(mime, "text/plain;charset=utf-8") == 0) return 3;
+@@ -352,8 +444,10 @@
+     WlClipState *cs = (WlClipState *)d;
+     if (!cs || !offer || !mime) return;
+     uint64_t tok = wl_clip_parse_self_mime(mime);
++    uint32_t kind = wl_files_kind(mime);
+     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+         if (cs->pending_offers[i].offer == offer) {
++            cs->pending_offers[i].kinds |= kind;
+             if (tok != 0uLL) cs->pending_offers[i].self_token = tok;
+             else wl_clip_record_mime(
+                 cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime
+@@ -362,12 +456,18 @@
+         }
+     }
+     if (cs->sel_offer == offer) {
++        cs->sel_kinds |= kind;
+         if (tok != 0uLL) cs->sel_token = tok;
+         else wl_clip_record_mime(cs->sel_mime, WL_CLIP_MIME_CAP, &cs->sel_rank, mime);
+     }
+ }
+ static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+-static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
++static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) {
++    WlClipState *cs = (WlClipState *)d;
++    if (!cs || cs->dnd_offer != o) return;
++    cs->drag.action = a == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY ? 1u : a == WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE ? 2u : 0u;
++    wl_drag_tell(cs);
++}
+ static const struct wl_data_offer_listener wl_clip_offer_l = {
+     .offer = wl_clip_offer_ev,
+     .source_actions = wl_clip_offer_src_actions,
+@@ -375,13 +475,15 @@
+ };
+ 
+ static bool wl_clip_take_pending(
+-    WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out, uint64_t *token_out
++    WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out, uint64_t *token_out,
++    uint32_t *kinds_out
+ ) {
+     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+         if (cs->pending_offers[i].offer == id) {
+             if (mime_out) memcpy(mime_out, cs->pending_offers[i].mime, WL_CLIP_MIME_CAP);
+             if (rank_out) *rank_out = cs->pending_offers[i].rank;
+             if (token_out) *token_out = cs->pending_offers[i].self_token;
++            if (kinds_out) *kinds_out = cs->pending_offers[i].kinds;
+             memset(&cs->pending_offers[i], 0, sizeof(cs->pending_offers[i]));
+             return true;
+         }
+@@ -409,29 +511,49 @@
+ }
+ 
+ static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
+-    (void)dev; (void)sf; (void)x; (void)y;
++    (void)dev; (void)sf;
+     WlClipState *cs = (WlClipState *)d;
+     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
+-    if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
++    wl_drag_over(cs, false);
+     cs->dnd_offer = id;
+-    if (id) {
+-        (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL);
+-        wl_data_offer_accept(id, ser, NULL);
+-    }
++    if (!id) return;
++    uint32_t kinds = 0u;
++    (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL, &kinds);
++    wl_data_offer_accept(id, ser, NULL);
++    // Only programs that asked for news of drags take files.
++    if (!cs->drag.has_fd || !(kinds & WL_FILES_URIS)) return;
++    cs->drag.kinds = kinds;
++    cs->drag.serial = ser;
++    cs->drag.replied = false;
++    cs->drag.phase = WL_DRAG_OVER;
++    wl_drag_point(cs, x, y);
++    wl_drag_read(cs);
++    wl_drag_tell(cs);
+ }
+ 
+ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
+     (void)dev;
+     WlClipState *cs = (WlClipState *)d;
+-    if (cs && cs->dnd_offer) {
+-        wl_data_offer_destroy(cs->dnd_offer);
+-        cs->dnd_offer = NULL;
+-    }
++    // Some compositors send this after a drop too, when the files are still needed.
++    if (!cs || cs->drag.phase == WL_DRAG_DROPPED) return;
++    wl_drag_over(cs, false);
++    wl_drag_tell(cs);
+ }
+ static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
+-    (void)d; (void)dev; (void)tm; (void)x; (void)y;
++    (void)dev; (void)tm;
++    WlClipState *cs = (WlClipState *)d;
++    if (!cs || cs->drag.phase != WL_DRAG_OVER) return;
++    wl_drag_point(cs, x, y);
++    wl_drag_tell(cs);
++}
++static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
++    (void)dev;
++    WlClipState *cs = (WlClipState *)d;
++    if (!cs) return;
++    if (cs->drag.phase == WL_DRAG_OVER && cs->drag.want != 0u) cs->drag.phase = WL_DRAG_DROPPED;
++    else wl_drag_over(cs, false);
++    wl_drag_tell(cs);
+ }
+-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+ 
+ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
+     (void)dev;
+@@ -442,9 +564,10 @@
+     cs->sel_mime[0] = '\0';
+     cs->sel_rank = 0;
+     cs->sel_token = 0uLL;
++    cs->sel_kinds = 0u;
+     if (id) {
+         cs->sel_offer = id;
+-        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, &cs->sel_token);
++        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, &cs->sel_token, &cs->sel_kinds);
+     }
+     pthread_mutex_lock(&g_wl_clip_mu);
+     wl_clip_clear_pend(cs);
+@@ -453,6 +576,7 @@
+         free(cs->buf);
+         cs->buf = NULL;
+         cs->len = 0u;
++        wl_files_forget(cs);
+     }
+     pthread_mutex_unlock(&g_wl_clip_mu);
+ }
+@@ -633,7 +757,11 @@
+     WlClipState *cs = (WlClipState *)d;
+     uint8_t *snap = NULL;
+     size_t snap_len = 0u;
+-    if (cs && src && fd >= 0 && wl_clip_mime_rank(mime) > 0) {
++    if (cs && src && fd >= 0 && mime && wl_files_kind(mime) != 0u) {
++        pthread_mutex_lock(&g_wl_clip_mu);
++        if (cs->src == src) snap = wl_files_render(mime, cs->files, cs->files_len, cs->files_cut, &snap_len);
++        pthread_mutex_unlock(&g_wl_clip_mu);
++    } else if (cs && src && fd >= 0 && wl_clip_mime_rank(mime) > 0) {
+         pthread_mutex_lock(&g_wl_clip_mu);
+         if (cs->src == src && cs->buf && cs->len > 0u) {
+             snap = malloc(cs->len);
+@@ -664,6 +792,7 @@
+             free(cs->buf);
+             cs->buf = NULL;
+             cs->len = 0u;
++            wl_files_forget(cs);
+             destroy = true;
+         }
+         pthread_mutex_unlock(&g_wl_clip_mu);
+@@ -776,6 +905,23 @@
      LinuxShell *s = d;
      if (s->no_key) return;
      uint32_t kc = key + 8u;
@@ -4046,7 +4781,15 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
      if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
          wl_clip_set_serial(s, ser);
          key_down(s, kc);
-@@ -943,8 +1001,97 @@
+@@ -886,6 +1032,7 @@
+     (void)p; (void)t;
+     LinuxShell *s = d;
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
++    if (state == WL_POINTER_BUTTON_STATE_PRESSED && button == 0x110u) wl_clip_set_press(s, ser);
+     uint32_t btn = 0u;
+     if (wayland_button_code(button, &btn)) {
+         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+@@ -943,8 +1090,98 @@
      s->wl_ptr = NULL;
  }
  
@@ -4059,6 +4802,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
 +    WaylandRegistry *reg = wayland_registry(s);
 +    if (!reg || reg->touch_active || !sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
 +    wl_clip_set_serial(s, ser);
++    wl_clip_set_press(s, ser);
 +    double us = (double)ui_scale_of(s);
 +    reg->touch_id = id;
 +    reg->touch_active = true;
@@ -4144,7 +4888,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
      if (!s->no_key && (caps & WL_SEAT_CAPABILITY_KEYBOARD)) {
          if (!s->wl_kbd) {
              s->wl_kbd = wl_seat_get_keyboard(seat);
-@@ -1295,6 +1442,46 @@
+@@ -1295,6 +1532,46 @@
      return true;
  }
  
@@ -4191,7 +4935,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
  static void apply_empty_input_region(LinuxShell *s) {
      if (!s->ignores_mouse || !s->wl_comp || !s->wl_surf) return;
      struct wl_region *empty = wl_compositor_create_region(s->wl_comp);
-@@ -1308,7 +1495,9 @@
+@@ -1308,7 +1585,9 @@
      WaylandRegistry *state = d;
      LinuxShell *s = state->shell;
      // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
@@ -4202,7 +4946,25 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
          state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
      } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
          uint32_t bind_ver = ver < 4u ? ver : 4u;
-@@ -1378,6 +1567,10 @@
+@@ -1328,13 +1607,16 @@
+     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
+         WlClipState *cs = wl_clip_find(s);
+         if (cs && !cs->mgr) {
+-            uint32_t bind_ver = ver < 2u ? ver : 2u;
++            uint32_t bind_ver = ver < 3u ? ver : 3u;
+             cs->mgr = wl_registry_bind(reg, name, &wl_data_device_manager_interface, bind_ver);
+             if (cs->mgr) {
+                 cs->mgr_ver = bind_ver;
+                 wl_clip_ensure_device(s);
+             }
+         }
++    } else if (strcmp(iface, wl_shm_interface.name) == 0) {
++        WlClipState *cs = wl_clip_find(s);
++        if (cs && !cs->shm) cs->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+     } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat) {
+         uint32_t bind_ver = ver < 5u ? ver : 5u;
+         s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, bind_ver);
+@@ -1378,6 +1660,10 @@
      LinuxShell *s = ((WaylandRegistry *)d)->shell;
      for (uint32_t i = 0; i < s->out_n; i++) {
          if (s->wl_out[i] && s->out_name[i] == name) {
@@ -4213,7 +4975,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
              output_left(s, i);
              drop_output(s, i);
              break;
-@@ -1439,7 +1632,11 @@
+@@ -1439,7 +1725,11 @@
      if (s->ti_mgr) { zwp_text_input_manager_v3_destroy(s->ti_mgr); s->ti_mgr = NULL; }
  #endif
      WaylandRegistry *reg = wayland_registry(s);
@@ -4225,7 +4987,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
      if (reg && reg->manager) {
          if (zwlr_layer_shell_v1_get_version(reg->manager) >= ZWLR_LAYER_SHELL_V1_DESTROY_SINCE_VERSION)
              zwlr_layer_shell_v1_destroy(reg->manager);
-@@ -1490,9 +1687,12 @@
+@@ -1490,9 +1780,12 @@
      WaylandRegistry *reg = calloc(1, sizeof(*reg));
      if (!reg) goto fail;
      reg->shell = s;
@@ -4239,7 +5001,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
      int32_t sc = 1;
      if (s->wl_comp_ver >= 3u) {
          for (uint32_t i = 0; i < s->out_n; i++) if (s->out_scale[i] > sc) sc = s->out_scale[i];
-@@ -1509,7 +1709,9 @@
+@@ -1509,7 +1802,9 @@
          s->wl_buffer_scale = sc;
      }
      app_id_of(s->title, reg->app_id, sizeof(reg->app_id));
@@ -4250,7 +5012,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
          reg->request = has_staged_layer ? staged_layer : (LayerRequest){
              .layer = s->is_overlay ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_TOP,
              .keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND,
-@@ -1526,9 +1728,9 @@
+@@ -1526,9 +1821,9 @@
      }
  #endif
      apply_empty_input_region(s);
@@ -4262,7 +5024,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
      }
      if (!s->configured) goto fail;
      float es = effective_scale(s);
-@@ -1665,6 +1867,7 @@
+@@ -1665,6 +1960,7 @@
  
  UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
      WaylandRegistry *reg = wayland_registry(s);
@@ -4270,7 +5032,7 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
      if (!ui_shell_core_is_visible(&s->core)) {
          if (reg) reg->remap_retry_ns = 0uLL;
          // Let the last presentation finish before unmapping. Otherwise the
-@@ -1793,6 +1996,9 @@
+@@ -1793,6 +2089,9 @@
      if (next.active != 0u) {
          float ui_sc = ui_scale_of(s);
          zwp_text_input_v3_enable(s->ti);
@@ -4280,19 +5042,112 @@ diff -ruN a/linux/wayland_linux.c b/linux/wayland_linux.c
          float cx = isfinite(next.x) ? fminf(fmaxf(next.x * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
          float cy = isfinite(next.y) ? fminf(fmaxf(next.y * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
          float cw_in = (isfinite(next.w) && next.w > 0.0f) ? next.w : 1.0f;
+@@ -1812,7 +2111,7 @@
+ }
+ #endif
+ 
+-UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes) {
++static uint64_t wl_clip_write(LinuxShell *s, const uint8_t *text, size_t nbytes, const uint8_t *files, size_t files_len, bool cut) {
+     if (!s || !s->wl_dpy || (nbytes > 0u && !text) || nbytes > WL_CLIP_MAX) return 0uLL;
+     if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }
+     WlClipState *cs = wl_clip_find(s);
+@@ -1824,6 +2123,7 @@
+         free(cs->buf);
+         cs->buf = NULL;
+         cs->len = 0u;
++        wl_files_forget(cs);
+         cs->owns_sel = false;
+         cs->has_local = false;
+         cs->src_token = 0uLL;
+@@ -1873,6 +2173,9 @@
+     uint8_t *dup = malloc(nbytes);
+     if (!dup) return 0uLL;
+     memcpy(dup, text, nbytes);
++    uint8_t *list = files ? malloc(files_len) : NULL;
++    if (files && !list) { free(dup); return 0uLL; }
++    if (list) memcpy(list, files, files_len);
+     struct wl_data_source *nsrc = NULL;
+     uint64_t tok = 0uLL;
+     if (src_q) {
+@@ -1880,6 +2183,7 @@
+         if (!nsrc) {
+             ui_linux_scrub(dup, nbytes);
+             free(dup);
++            free(list);
+             return 0uLL;
+         }
+         wl_proxy_set_queue((struct wl_proxy *)nsrc, src_q);
+@@ -1893,6 +2197,11 @@
+                           (unsigned long)getpid(), (unsigned long long)nonce,
+                           (unsigned long long)tok);
+         wl_data_source_add_listener(nsrc, &wl_clip_ds_l, cs);
++        if (list) {
++            wl_data_source_offer(nsrc, "x-special/gnome-copied-files");
++            wl_data_source_offer(nsrc, "text/uri-list");
++            wl_data_source_offer(nsrc, "application/x-kde-cutselection");
++        }
+         wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
+         wl_data_source_offer(nsrc, "UTF8_STRING");
+         wl_data_source_offer(nsrc, "text/plain");
+@@ -1903,6 +2212,10 @@
+     free(cs->buf);
+     cs->buf = dup;
+     cs->len = nbytes;
++    wl_files_forget(cs);
++    cs->files = list;
++    cs->files_len = list ? files_len : 0u;
++    cs->files_cut = cut;
+     cs->has_local = true;
+     wl_clip_clear_pend(cs);
+     if (nsrc) {
+@@ -1920,6 +2233,10 @@
+     return 1uLL;
+ }
+ 
++UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes) {
++    return wl_clip_write(s, text, nbytes, NULL, 0u, false);
++}
++
+ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap) {
+     if (!s || !s->wl_dpy) return 0uLL;
+     if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }
+@@ -1990,6 +2307,8 @@
+     return ret;
+ }
+ 
++#include "wayland_files.h"
++
+ #else
+ typedef int ui_linux_wayland_stub_t;
+ #endif
 diff -ruN a/linux/wayland_stubs.c b/linux/wayland_stubs.c
---- a/linux/wayland_stubs.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wayland_stubs.c	2026-12-30 19:26:26.011027490 -0500
-@@ -13,4 +13,6 @@
+--- a/linux/wayland_stubs.c	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/wayland_stubs.c	2026-12-31 21:41:42.087639814 -0500
+@@ -13,4 +13,21 @@
      (void)handle;
      return 0;
  }
 +uint64_t blood_linux_session_locked(uint64_t handle) { (void)handle; return 0; }
 +uint64_t blood_linux_session_unlock(uint64_t handle) { (void)handle; return 0; }
++int32_t blood_linux_drag_fd(uint64_t handle) { (void)handle; return -1; }
++uint64_t blood_linux_drag_begin(uint64_t handle, const uint8_t *list, uint64_t len, const uint8_t *rgba, uint64_t rgba_len,
++                                uint32_t w, uint32_t h, uint32_t scale, int32_t dx, int32_t dy, uint32_t actions) {
++    (void)handle; (void)list; (void)len; (void)rgba; (void)rgba_len; (void)w; (void)h; (void)scale; (void)dx; (void)dy; (void)actions;
++    return 0;
++}
++uint64_t blood_linux_drag_state(uint64_t handle, int64_t *out, uint64_t cap) { (void)handle; (void)out; (void)cap; return 0; }
++uint64_t blood_linux_drag_list(uint64_t handle, uint8_t *out, uint64_t cap) { (void)handle; (void)out; (void)cap; return 0; }
++uint64_t blood_linux_drag_reply(uint64_t handle, uint32_t want) { (void)handle; (void)want; return 0; }
++uint64_t blood_linux_drag_end(uint64_t handle, uint32_t taken) { (void)handle; (void)taken; return 0; }
++uint64_t blood_linux_files_write(uint64_t handle, const uint8_t *list, uint64_t len, const uint8_t *text, uint64_t text_len, uint32_t cut) {
++    (void)handle; (void)list; (void)len; (void)text; (void)text_len; (void)cut;
++    return 0;
++}
++uint64_t blood_linux_files_read(uint64_t handle, uint8_t *out, uint64_t cap) { (void)handle; (void)out; (void)cap; return 0; }
  #endif
 diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
---- a/linux/wgpu_linux.c	2026-12-30 10:42:05.000000000 -0500
-+++ b/linux/wgpu_linux.c	2026-12-30 19:26:26.011027490 -0500
+--- a/linux/wgpu_linux.c	2026-12-31 21:41:37.000000000 -0500
++++ b/linux/wgpu_linux.c	2026-12-31 21:41:42.087639814 -0500
 @@ -2243,7 +2243,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
@@ -4475,8 +5330,8 @@ diff -ruN a/linux/wgpu_linux.c b/linux/wgpu_linux.c
      if (cacheable) {
          ui_measure_width_store(
 diff -ruN a/package.blood b/package.blood
---- a/package.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/package.blood	2026-12-30 19:26:26.007027332 -0500
+--- a/package.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/package.blood	2026-12-31 21:41:42.087639814 -0500
 @@ -6,17 +6,16 @@
      caps: []
      test_caps: [.Env, .Fs, .Process, .Stdio]
@@ -4508,8 +5363,8 @@ diff -ruN a/package.blood b/package.blood
              ]
              ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
 diff -ruN a/render_plan/package.blood b/render_plan/package.blood
---- a/render_plan/package.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/render_plan/package.blood	2026-12-30 19:26:26.019027804 -0500
+--- a/render_plan/package.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/render_plan/package.blood	2026-12-31 21:41:42.099640268 -0500
 @@ -2,5 +2,5 @@
  Package {
      name: "ui.render_plan"
@@ -4518,8 +5373,8 @@ diff -ruN a/render_plan/package.blood b/render_plan/package.blood
 +    deps: [Dep { name: "gpu", source: .Blood }]
  }
 diff -ruN a/sem.blood b/sem.blood
---- a/sem.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/sem.blood	2026-12-30 19:26:26.007027332 -0500
+--- a/sem.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/sem.blood	2026-12-31 21:41:42.087639814 -0500
 @@ -8,3 +8,5 @@
  pub const DISABLED: u8 = 8u8
  pub const SELECTABLE: u8 = 16u8
@@ -4527,8 +5382,8 @@ diff -ruN a/sem.blood b/sem.blood
 +/// A password field: screen readers must not echo it and input methods must not learn from it.
 +pub const SECRET: u8 = 64u8
 diff -ruN a/slab/field.blood b/slab/field.blood
---- a/slab/field.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/slab/field.blood	2026-12-30 19:26:26.007027332 -0500
+--- a/slab/field.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/slab/field.blood	2026-12-31 21:41:42.087639814 -0500
 @@ -300,6 +300,10 @@
      shown.ime_cursor = ui.ImeCursor.inactive()
      let carried_scroll = shown.field_scroll
@@ -4561,8 +5416,8 @@ diff -ruN a/slab/field.blood b/slab/field.blood
  
  @budget(max_heap_allocs: 0)
 diff -ruN a/slab/slab.blood b/slab/slab.blood
---- a/slab/slab.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/slab/slab.blood	2026-12-30 19:26:26.007027332 -0500
+--- a/slab/slab.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/slab/slab.blood	2026-12-31 21:41:42.083639663 -0500
 @@ -242,6 +242,8 @@
      live_boxes: Vec<ui.engine.LiveAt> = []
      paints: Vec<ui.engine.PaintAt> = []
@@ -4581,8 +5436,8 @@ diff -ruN a/slab/slab.blood b/slab/slab.blood
      d.palette.reset()
      d.canvases.clear()
 diff -ruN a/step.blood b/step.blood
---- a/step.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/step.blood	2026-12-30 19:26:26.023027962 -0500
+--- a/step.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/step.blood	2026-12-31 21:41:42.099640268 -0500
 @@ -1430,6 +1430,10 @@
      h = mix_decl(h, d.tris.len() ^ (d.slides.len() << 32u64))
      h = mix_decl(h, d.live_boxes.len() ^ (d.paints.len() << 32u64))
@@ -4606,8 +5461,8 @@ diff -ruN a/step.blood b/step.blood
          return true
      }
 diff -ruN a/ui_host_abi.h b/ui_host_abi.h
---- a/ui_host_abi.h	2026-12-30 10:42:05.000000000 -0500
-+++ b/ui_host_abi.h	2026-12-30 19:26:26.007027332 -0500
+--- a/ui_host_abi.h	2026-12-31 21:41:37.000000000 -0500
++++ b/ui_host_abi.h	2026-12-31 21:41:42.083639663 -0500
 @@ -156,6 +156,7 @@
  #define UI_A11Y_FLAG_DISABLED 8u
  #define UI_A11Y_FLAG_SELECTABLE 16u
@@ -4617,8 +5472,8 @@ diff -ruN a/ui_host_abi.h b/ui_host_abi.h
  // Modifier bits blood_ui_register_hotkey and HostEvent.mods share (bits 0..3).
  // EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
 diff -ruN a/wayland.blood b/wayland.blood
---- a/wayland.blood	2026-12-30 10:42:05.000000000 -0500
-+++ b/wayland.blood	2026-12-30 19:26:26.003027174 -0500
+--- a/wayland.blood	2026-12-31 21:41:37.000000000 -0500
++++ b/wayland.blood	2026-12-31 21:41:42.083639663 -0500
 @@ -3,7 +3,8 @@
  
  /// Stacking order, from wallpaper to the topmost overlay.
@@ -4629,16 +5484,24 @@ diff -ruN a/wayland.blood b/wayland.blood
  
  /// Only key-capable panels may take focus. OnDemand needs layer-shell v4;
  /// older compositors receive None. Exclusive can take focus from other apps.
-@@ -44,6 +45,8 @@
+@@ -44,6 +45,16 @@
  pub extern service WaylandHost {
      priv fn stage(request: [LayerRequest]) = "blood_linux_stage_layer"
      priv fn active(handle: u64) -> u64 = "blood_linux_layer_active"
 +    priv fn session_locked(handle: u64) -> u64 = "blood_linux_session_locked"
 +    priv fn session_unlock(handle: u64) -> u64 = "blood_linux_session_unlock"
++    priv fn drag_fd(handle: u64) -> i32 = "blood_linux_drag_fd"
++    priv fn drag_begin(handle: u64, list: [u8], rgba: [u8], w: u32, h: u32, scale: u32, dx: i32, dy: i32, actions: u32) -> u64 = "blood_linux_drag_begin"
++    priv fn drag_state(handle: u64, mut out: [i64]) -> u64 = "blood_linux_drag_state"
++    priv fn drag_list(handle: u64, mut out: [u8]) -> u64 = "blood_linux_drag_list"
++    priv fn drag_reply(handle: u64, want: u32) -> u64 = "blood_linux_drag_reply"
++    priv fn drag_end(handle: u64, taken: u32) -> u64 = "blood_linux_drag_end"
++    priv fn files_write(handle: u64, list: [u8], text: [u8], cut: u32) -> u64 = "blood_linux_files_write"
++    priv fn files_read(handle: u64, mut out: [u8]) -> u64 = "blood_linux_files_read"
  }
  
  priv fn layer_request(mode: ui.SurfaceMode, options: ui.WaylandOptions) -> LayerRequest {
-@@ -52,6 +55,7 @@
+@@ -52,6 +63,7 @@
          .Some(.Bottom) => 1
          .Some(.Top) => 2
          .Some(.Overlay) => 3
@@ -4646,7 +5509,7 @@ diff -ruN a/wayland.blood b/wayland.blood
          .None => if mode is .OverlayHud { 3 } else { 2 }
      }
      let anchors: u32 = 0
-@@ -88,6 +92,24 @@
+@@ -88,8 +100,109 @@
      ui.Window.open(w, h, title, theme, mode)
  }
  
@@ -4671,3 +5534,88 @@ diff -ruN a/wayland.blood b/wayland.blood
  /// True only for a live Wayland window using the layer-shell role (including while hidden).
  pub fn Window.uses_layer_shell(sh: ui.Window) -> bool needs { ui.WaylandHost } {
      let handle = sh.core.host_handle()
+     handle != 0 && ui.WaylandHost.active(handle) != 0
+ }
++
++/// What becomes of dragged or copied files.
++@derive(Copy, Eq, Show)
++pub enum FileAction { Nothing, Copy, Move }
++
++priv fn action_code(a: ui.FileAction) -> u32 { match a { .Nothing => 0, .Copy => 1, .Move => 2 } }
++
++/// How a drag of files stands for one window, from `ui.drag_state`.
++@derive(Copy)
++pub struct FileDrag {
++    /// Files are over the window, at `x`, `y` in points.
++    pub over: bool = false
++    /// They were dropped there. Read them with `ui.dragged_files` once `ready`, then call `ui.drag_end`.
++    pub dropped: bool = false
++    pub ready: bool = false
++    pub x: f32 = 0.0
++    pub y: f32 = 0.0
++    /// What both sides agreed on.
++    pub action: ui.FileAction = .Nothing
++    /// They come from this program.
++    pub own: bool = false
++    /// A drag that this window started goes on, or has just ended.
++    pub leaving: bool = false
++    pub left: bool = false
++}
++
++/// The picture under the pointer during a drag: straight RGBA at `scale` pixels a point, its corner
++/// `dx`, `dy` points from the pointer.
++pub struct DragPicture { pub rgba: Vec<u8> = [], pub w: u32 = 0, pub h: u32 = 0, pub scale: u32 = 1, pub dx: i32 = 0, pub dy: i32 = 0 }
++
++/// Makes the window `handle` take dragged files. Wait for the descriptor with `sh.fd`, then call
++/// `ui.drag_state`. -1 where files cannot be dragged.
++pub fn drag_fd(handle: u64) -> i32 needs { ui.WaylandHost } { if handle == 0 { -1 } else { ui.WaylandHost.drag_fd(handle) } }
++
++/// Starts dragging files from under the pressed button. `uris` holds one address a line.
++pub fn drag_begin(handle: u64, uris: str, picture: ui.DragPicture, copy: bool, move_: bool) -> bool needs { ui.WaylandHost } {
++    if handle == 0 { return false }
++    ui.WaylandHost.drag_begin(handle, std.bytes.of_str(uris), picture.rgba, picture.w, picture.h, picture.scale, picture.dx, picture.dy, (if copy { 1u32 } else { 0u32 }) + (if move_ { 2u32 } else { 0u32 })) != 0
++}
++
++pub fn drag_state(handle: u64) -> ui.FileDrag needs { ui.WaylandHost } {
++    let raw: Vec<i64> = Vec.filled(8, 0)
++    if handle == 0 || ui.WaylandHost.drag_state(handle, mut raw.items.slice_mut(0, 8)) == 0 { return ui.FileDrag {} }
++    ui.FileDrag {
++        over: raw[0] == 1, dropped: raw[0] == 2, ready: raw[4] != 0, own: raw[5] != 0
++        x: (raw[1].to_f64() / 65536.0).to_f32(), y: (raw[2].to_f64() / 65536.0).to_f32()
++        action: match raw[3] { 1 => .Copy, 2 => .Move, _ => .Nothing }
++        leaving: raw[6] == 1, left: raw[6] > 1
++    }
++}
++
++/// The files over the window, one address a line.
++pub fn dragged_files(handle: u64) -> Option<str> needs { ui.WaylandHost } {
++    if handle == 0 { return .None }
++    let none: Vec<u8> = []
++    let n = ui.WaylandHost.drag_list(handle, mut none.items.slice_mut(0, 0))
++    if n == 0 { return .None }
++    let out: Vec<u8> = Vec.filled(n, 0)
++    if ui.WaylandHost.drag_list(handle, mut out.items.slice_mut(0, n)) != n { return .None }
++    .Some(std.text.from_utf8_lossy(out))
++}
++
++/// Tells the other side what a drop at this place would do.
++pub fn drag_reply(handle: u64, want: ui.FileAction) needs { ui.WaylandHost } { if handle != 0 { let _ = ui.WaylandHost.drag_reply(handle, action_code(want)) } }
++
++/// Ends a drop, after its files were read.
++pub fn drag_end(handle: u64, taken: bool) needs { ui.WaylandHost } { if handle != 0 { let _ = ui.WaylandHost.drag_end(handle, if taken { 1 } else { 0 }) } }
++
++/// Puts files on the clipboard, to be copied or moved; programs that only know text get `text`.
++pub fn clipboard_write_files(handle: u64, uris: str, text: str, cut: bool) -> bool needs { ui.WaylandHost } {
++    handle != 0 && ui.WaylandHost.files_write(handle, std.bytes.of_str(uris), std.bytes.of_str(text), if cut { 1 } else { 0 }) != 0
++}
++
++/// The files on the clipboard, one address a line, and whether they are to be moved.
++pub fn clipboard_read_files(handle: u64) -> Option<(str, bool)> needs { ui.WaylandHost } {
++    if handle == 0 { return .None }
++    let out: Vec<u8> = Vec.filled(4194320, 0)
++    let n = ui.WaylandHost.files_read(handle, mut out.items.slice_mut(0, 4194320))
++    if n == 0 { return .None }
++    let text = std.text.from_utf8_lossy(out[0..n])
++    let first = text.find("\n") catch { _ => return .None }
++    .Some((text[first + 1..text.len()].clone(), text[0..first].trim() == "cut"))
++}

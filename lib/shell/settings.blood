@@ -34,6 +34,8 @@ pub struct Settings {
     pub screen_reader: bool = false
     pub show_hidden: bool = false
     pub files_grid: bool = false
+    pub files_icons: f32 = 96.0
+    pub files_row_icons: f32 = 20.0
     /// Addresses of servers to be offered again, without passwords.
     pub servers: Vec<str> = []
     pub calc_scientific: bool = false
@@ -129,6 +131,8 @@ pub fn Settings.read(mut s: Settings, text: str) fails { toml.Error } {
     t = table(doc, "files")
     if t.get_bool("show_hidden") is .Some(v) { s.show_hidden = v }
     if t.get_bool("grid") is .Some(v) { s.files_grid = v }
+    if number(t, "icon_size") is .Some(v) { s.files_icons = std.num.clamp(v, 48.0, 256.0).to_f32() }
+    if number(t, "row_icon_size") is .Some(v) { s.files_row_icons = std.num.clamp(v, 20.0, 64.0).to_f32() }
     if t.get_array("servers") is .Some(list) { s.servers.clear(); for item in list { if item is .Str { v } { s.servers.push(v.clone()) } } }
     t = table(doc, "proxy")
     if t.get_str("mode") is .Some(v) && (v == "none" || v == "manual" || v == "auto") { s.proxy_mode = v }

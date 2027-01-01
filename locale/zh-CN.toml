@@ -316,6 +316,8 @@ guest = "作为访客"
 user = "用户名"
 domain = "域"
 password = "密码"
+icon_size = "图标大小"
+no_clipboard = "无法使用剪贴板"
 
 [files.cut_done]
 other = "粘贴时将移动 {n} 个项目"

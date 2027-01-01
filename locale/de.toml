@@ -318,6 +318,8 @@ guest = "Als Gast"
 user = "Benutzername"
 domain = "Domäne"
 password = "Passwort"
+icon_size = "Größe der Symbole"
+no_clipboard = "Die Zwischenablage kann nicht benutzt werden"
 
 [files.cut_done]
 one = "{n} Objekt wird beim Einfügen verschoben"

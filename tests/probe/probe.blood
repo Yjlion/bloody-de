@@ -3,7 +3,7 @@
 /// `probe keys TOKEN...`: evdev codes to tap (`15`), press (`+42`), release (`-42`); `w500` waits 500 ms.
 /// `probe ime DRAFT TEXT`: waits for a text field, composes DRAFT, then replaces it with TEXT.
 /// `probe type TEXT`: types any characters. `probe idle`: prints idle and active changes for 3 s.
-/// `probe pointer WIDTHxHEIGHT TOKEN...`: `X,Y` clicks, `rX,Y` right-clicks, `+X,Y` presses, `-X,Y` releases, `sX,Y` turns the wheel down, `w500` waits.
+/// `probe pointer WIDTHxHEIGHT TOKEN...`: `X,Y` clicks, `rX,Y` right-clicks, `+X,Y` presses, `-X,Y` releases, `mX,Y` only moves, `sX,Y` turns the wheel down, `w500` waits.
 /// `probe sheet OUT.png SIZE COLUMNS FOLDER`: every SVG file of a folder on a chequered page, half light and half dark.
 namespace probe
 
@@ -54,6 +54,15 @@ fn pointer(tokens: [str]) needs { ipc.Sock, std.sys.Env, std.sys.Clock } fails {
             c.request(id, 3, [wl.Arg.Uint(t), wl.Arg.Uint(0), wl.Arg.Int(153600)])?
             c.request(id, 4, [])?
             c.sync()?
+            continue
+        }
+        if tok.starts_with("m") {
+            let (x, y) = pair(tok[1..tok.len()].clone(), ",")
+            t += 10
+            c.request(id, 1, [wl.Arg.Uint(t), wl.Arg.Uint(x), wl.Arg.Uint(y), wl.Arg.Uint(w), wl.Arg.Uint(h)])?
+            c.request(id, 4, [])?
+            c.sync()?
+            std.sys.Clock.sleep(std.time.millis(60))
             continue
         }
         let right = tok.starts_with("r")
